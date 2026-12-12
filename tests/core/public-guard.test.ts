@@ -29,11 +29,11 @@ test.each([
   expect(guardPublic(text, { projectLabels: labels, extraTerms: [] })).toEqual({ ok: false, reason: 'project' })
 })
 
-test('short terms and codex match whole tokens, longer keywords match inside words', () => {
+test('terms under five characters match whole tokens, longer terms match inside words', () => {
   const terms = { projectLabels: ['codex', 'ai', 'x'], extraTerms: ['day', 'red-fox'] }
-  for (const text of ['We shipped codex all year', 'AI-powered', 'a_day!', 'x', 'infraREDfoxes'])
+  for (const text of ['We shipped codex all year', 'codexify', 'preCo-dexed', 'AI-powered', 'a_day!', 'x', 'infraREDfoxes'])
     expect(guardPublic(text, terms).ok, text).toBe(false)
-  for (const text of ['codexify', 'today', 'explained'])
+  for (const text of ['today', 'explained'])
     expect(guardPublic(text, terms).ok, text).toBe(true)
 })
 

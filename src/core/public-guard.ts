@@ -24,8 +24,7 @@ function matches(value: ReturnType<typeof forms>, terms: string[]) {
     const needle = forms(fold(term))
     // A symbol-only label has no word tokens. Keep it hideable without matching empty terms.
     if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal)
-    // Match the source name codex as a token so codexify remains usable.
-    if ([...needle.compact].length < 5 || needle.literal === 'codex')
+    if ([...needle.compact].length < 5)
       return value.words.includes(needle.words)
     return value.compact.includes(needle.compact)
   })

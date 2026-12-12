@@ -35,7 +35,7 @@ export function rapidLines(s: Stats, transcripts: boolean) {
 const modelNames = new Map([
   ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
   ['claude-haiku', 'Claude Haiku'], ['claude-fable', 'Claude Fable'],
-  ['gpt-astra', 'GPT Astra'], ['gpt-sol', 'GPT Sol'], ['gpt', 'GPT'], ['o', 'OpenAI o'],
+  ['gpt-astra', 'GPT Astra'], ['gpt-sol', 'GPT Sol'], ['gpt', 'GPT'], ['o', 'OpenAI o-series'],
 ])
 
 const clockHour = (hour: number) => number(hour).padStart(2, '0')

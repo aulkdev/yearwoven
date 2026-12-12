@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
-import { copy } from '../../src/core/copy.js'
+import { copy, fallbackTitle } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { derive } from '../../src/core/derive.js'
 
@@ -226,18 +226,19 @@ test('project and keyword matches guard enrichment only, with stable slot ids an
   for (const id of ['bigOne', 'growth']) expect(scene(id).data.guarded).toEqual(['line'])
   expect(scene('bigOne').texts.line).toBe(scene('bigOne').texts.biggest)
   expect(scene('growth').texts.line).toBe(copy.growthLine(y.stats))
-  expect(scene('title').texts.title).toBe('codexify')
-  expect(scene('title').data.guarded).toEqual(['why'])
+  expect(scene('title').texts.title).toBe(fallbackTitle(y.stats))
+  expect(scene('title').data.guarded).toEqual(['title', 'why'])
+  expect(scene('summary').data.guarded).toEqual(['title'])
 })
 
 test('crew uses only fixed public family names and keeps raw names in visible Reveal rows', () => {
   const y = fixture()
   const model = y.stats.models[0]
-  y.stats.models = ['claude-opus', 'claude-sonnet', 'gpt-astra', 'gpt-sol', 'private-family']
+  y.stats.models = ['claude-opus', 'claude-sonnet', 'gpt-astra', 'gpt-sol', 'o', 'private-family']
     .map((family, i) => ({ ...model, family, name: 'raw-model-' + i }))
   y.stats.models.push({ ...model, name: 'another-version', family: 'claude-opus' })
   const crew = (o: ViewOptions) => buildViewModel(y, o).find(v => v.id === 'crew')!.data.models
-  expect(strings(crew(options))).toEqual(['Claude Opus', 'Claude Sonnet', 'GPT Astra', 'GPT Sol', 'Other'])
+  expect(strings(crew(options))).toEqual(['Claude Opus', 'Claude Sonnet', 'GPT Astra', 'GPT Sol', 'OpenAI o-series', 'Other'])
   const total = Object.values(model.tokens).reduce((sum, n) => sum + n, 0)
   expect(crew(options)).toContainEqual({ name: 'Claude Opus', messages: 2 * model.messages, tokens: 2 * total })
   expect(strings(crew(reveal))).toEqual(y.stats.models.map(m => m.name))
