@@ -82,7 +82,7 @@ function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
     for (const date of days) {
       const day = raw.days[date]
       if (!day) continue
-      for (const key of day.sessions) sessions.add(key)
+      for (const key of day.sessions) if (raw.sessions[key]?.prompts > 0) sessions.add(key)
       minutes += day.minutes
       prompts += day.prompts
       tools += day.tools
@@ -103,6 +103,12 @@ function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
   }
 }
 
+export function countSessions(raw: RawAggregates) {
+  const runs = Object.values(raw.sessions)
+  const sessions = runs.filter(s => s.prompts > 0).length
+  return { sessions, agentRuns: runs.length - sessions }
+}
+
 function activity(raw: RawAggregates) {
   const dates = calendar(raw.year)
   const observed = Object.keys(raw.days).sort()
@@ -117,7 +123,7 @@ function activity(raw: RawAggregates) {
   let longestStreak = { days: 0, from: '', to: '' }
   let biggestDay = { date: '', prompts: 0, minutes: 0 }
   const bySource = Object.fromEntries(sources.map(source =>
-    [source, { prompts: 0, sessions: 0, share: 0 }])) as Stats['bySource']
+    [source, { prompts: 0, sessions: 0, agentRuns: 0, share: 0 }])) as Stats['bySource']
 
   for (const [i, date] of dates.entries()) {
     const day = raw.days[date]
@@ -141,8 +147,11 @@ function activity(raw: RawAggregates) {
   }
 
   let longestSession: Stats['longestSession'] = { minutes: 0, prompts: 0 }
-  const sessions = Object.values(raw.sessions)
-  for (const { source, minutes = 0, prompts, project } of sessions) {
+  for (const { source, minutes = 0, prompts, project } of Object.values(raw.sessions)) {
+    if (prompts === 0) {
+      bySource[source].agentRuns++
+      continue
+    }
     bySource[source].sessions++
     if (minutes > longestSession.minutes || (minutes === longestSession.minutes && prompts > longestSession.prompts))
       longestSession = { minutes, prompts, project }
@@ -152,7 +161,7 @@ function activity(raw: RawAggregates) {
   const peakHours: [number, number] = [start, (start + 3) % 24]
   return {
     daily, months, activeDays, midnightDays, prompts, toolCalls, interrupts, currentStreak,
-    longestStreak, biggestDay, bySource, sessions: sessions.length, longestSession,
+    longestStreak, biggestDay, bySource, ...countSessions(raw), longestSession,
     hours: raw.hours, peakHours, growth: growth(raw, covered),
   }
 }
@@ -165,7 +174,8 @@ export function derive(raw: RawAggregates, pricing: PricingTable): Stats {
     commits.added += p.added
     commits.deleted += p.deleted
     return {
-      label, sessions: p.sessions.length, activeDays: p.days.length, prompts: p.prompts,
+      label, sessions: p.sessions.filter(key => raw.sessions[key]?.prompts > 0).length,
+      activeDays: p.days.length, prompts: p.prompts,
       commits: p.commitKeys.length, added: p.added, deleted: p.deleted,
       peakHour: peak(p.hours, 1), costUsd: cost.byProject[label],
     }

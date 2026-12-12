@@ -68,7 +68,27 @@ test('uses active minutes for longest session and prompt share for sources', () 
   const s = stats(b)
   expect(s.longestSession).toEqual({ minutes: 30, prompts: 3, project: 'multi' })
   expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, minutes: 40 })
-  expect(s.bySource.chatgpt).toEqual({ sessions: 1, prompts: 3, share: 0.5 })
+  expect(s.bySource.chatgpt).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
   expect(s.projects.map(p => p.label)).toEqual(['multi', 'single'])
   expect(s.currentStreak).toBe(2)
+})
+
+test('agent runs contribute usage but no human sessions or minutes', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  const agent = { ...prompt, project: 'demo', sessionKey: 'agent' }
+  const tokens = { input: 100, output: 0, cacheRead: 0, cacheWrite: 0 }
+  b.add({ ...agent, kind: 'assistant', model: 'demo', tokens })
+  for (const min of [30, 60]) b.add({ ...agent, kind: 'tool', ts: prompt.ts + min * 60000 })
+  b.add({ ...prompt, project: 'demo' })
+  b.add({ ...prompt, ts: prompt.ts + 10 * 60000 })
+  const raw = b.result()
+  // Even an older file with a recorded agent duration must not win longest session.
+  raw.sessions.agent.minutes = 60
+  const s = derive(raw, { asOf: '', models: [{ ...tokens, match: 'demo', source: 'test' }] })
+  expect(s).toMatchObject({
+    sessions: 1, agentRuns: 1, bySource: { codex: { sessions: 1, agentRuns: 1 } },
+    longestSession: { minutes: 10 }, biggestDay: { minutes: 10 },
+    growth: { sessionMinutes: { early: 10, late: 10 } }, projects: [{ sessions: 1 }],
+    tokens: { total: 100 }, toolCalls: 2, models: [{ name: 'demo' }], cost: { usd: 0.01 },
+  })
 })

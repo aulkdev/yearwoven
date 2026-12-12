@@ -5,6 +5,9 @@ import { merge } from './merge.js'
 async function main(argv: string[]) {
   const args = parseArgs(argv)
   switch (args.command) {
+    case 'help':
+      console.log(usage)
+      return 0
     case 'collect':
       if (args.imports.length) {
         console.error('imports arrive in a later version')

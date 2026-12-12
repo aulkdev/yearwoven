@@ -19,10 +19,10 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-async function collect(includeText = false) {
+async function collect(includeText = false, sourceDir = dir) {
   const builder = new StatsBuilder(2026, Intl.DateTimeFormat().resolvedOptions().timeZone)
   const events: ActivityEvent[] = []
-  for await (const event of claudeCodeEvents(dir, {
+  for await (const event of claudeCodeEvents(sourceDir, {
     year: 2026, includeText, labels: new Map(),
     onWarn: m => builder.warn(m),
     onCoverage: c => builder.setCoverage('claude-code', c),
@@ -32,6 +32,18 @@ async function collect(includeText = false) {
   }
   return { events, raw: builder.result() }
 }
+
+it('preserves raw Unicode line and paragraph separators without warnings', async () => {
+  const text = 'first\u2028second\u2029third'
+  const fixture = await makeClaudeCodeFixture(new Date(2026, 11, 12), false)
+  try {
+    const { events, raw } = await collect(true, fixture.dir)
+    expect(events.filter(e => e.text === text)).toHaveLength(1)
+    expect(raw.warnings).toEqual([])
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true })
+  }
+})
 
 it('transcripts: prompts exclude tool_result lines; interrupts detected; tokens deduped by message.id', async () => {
   const { events, raw } = await collect(true)
@@ -126,12 +138,13 @@ it.each(['projects', 'history.jsonl', 'projects/sample/nested/two.jsonl'])('foll
 
 it('streams JSONL with physical line numbers and recovers after errors', async () => {
   const path = join(home, 'sample.jsonl')
-  await writeFile(path, '1\r\n{bad\r\nfalse')
+  const large = 'x'.repeat(65534) + '\u2028tail'
+  await writeFile(path, JSON.stringify(large) + '\r\n\n{bad\r\nfalse')
   const bad: number[] = []
   const rows: unknown[] = []
   for await (const row of readJsonl(path, n => bad.push(n))) rows.push(row)
-  expect(rows).toEqual([1, false])
-  expect(bad).toEqual([2])
+  expect(rows).toEqual([large, false])
+  expect(bad).toEqual([3])
 })
 
 it('handles absent optional files and corrupt cache without leaking the path', async () => {

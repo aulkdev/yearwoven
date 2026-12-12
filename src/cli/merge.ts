@@ -1,3 +1,4 @@
+import { countSessions } from '../core/derive.js'
 import { mergeStatsFiles } from '../core/merge.js'
 import { readStatsFile } from '../core/stats-file.js'
 import type { Args } from './args.js'
@@ -17,5 +18,6 @@ export async function merge(args: Extract<Args, { command: 'merge' }>) {
   const files = await Promise.all(args.files.map(readInput))
   const raw = mergeStatsFiles(files)
   await saveStats(raw, args.out, 'merge')
-  console.error(`Files merged: ${files.length}\nSessions: ${Object.keys(raw.sessions).length}\nWarnings: ${raw.warnings.length}`)
+  const { sessions, agentRuns } = countSessions(raw)
+  console.error(`Files merged: ${files.length}\nSessions: ${sessions}\nAgent runs: ${agentRuns}\nWarnings: ${raw.warnings.length}`)
 }

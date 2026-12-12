@@ -143,6 +143,7 @@ export class StatsBuilder {
   result(): RawAggregates {
     for (const day of Object.values(this.raw.days)) day.minutes = 0
     for (const [key, times] of this.times) {
+      if (!this.raw.sessions[key].prompts) continue
       times.sort((a, b) => a - b)
       let active = 0
       for (let i = 1; i < times.length; i++) {

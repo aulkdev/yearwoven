@@ -1,25 +1,33 @@
 import { createReadStream } from 'node:fs'
-import { createInterface } from 'node:readline'
+
+// Only LF delimits records. Unicode line and paragraph separators are valid JSON string content.
+async function* lines(path: string) {
+  let pending = ''
+  for await (const chunk of createReadStream(path, { encoding: 'utf8' })) {
+    let start = 0
+    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+      yield pending + chunk.slice(start, end)
+      pending = ''
+      start = end + 1
+    }
+    pending += chunk.slice(start)
+  }
+  if (pending) yield pending
+}
 
 export async function* readJsonl(path: string, onBad: (lineNo: number) => void): AsyncGenerator<unknown> {
-  const input = createReadStream(path)
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  try {
-    let lineNo = 0
-    for await (const line of lines) {
-      lineNo++
-      if (!line.trim()) continue
-      let record: unknown
-      try {
-        record = JSON.parse(line)
-      } catch {
-        onBad(lineNo)
-        continue
-      }
-      yield record
+  let lineNo = 0
+  for await (const line of lines(path)) {
+    lineNo++
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line
+    if (!text.trim()) continue
+    let record: unknown
+    try {
+      record = JSON.parse(text)
+    } catch {
+      onBad(lineNo)
+      continue
     }
-  } finally {
-    lines.close()
-    input.destroy()
+    yield record
   }
 }

@@ -41,3 +41,12 @@ test('keeps coverage, warnings and phrase counts without raw text', () => {
   expect(raw).toMatchObject({ coverage: { codex: coverage }, warnings: ['missing date'], phrases: { thanks: 2 } })
   expect(JSON.stringify(raw)).not.toContain('private sample')
 })
+
+test('only sessions with prompts accrue active minutes, including events before the first prompt', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const min of [0, 30, 60]) b.add({ ...prompt, kind: 'tool', ts: prompt.ts + min * 60000 })
+  expect(b.result().days['2026-01-01'].minutes).toBe(0)
+  expect(b.result().sessions.s.minutes).toBe(0)
+  b.add({ ...prompt, ts: prompt.ts + 60 * 60000 })
+  expect(b.result().days['2026-01-01'].minutes).toBe(60)
+})

@@ -93,6 +93,7 @@ export interface Stats {
   longestStreak: { days: number; from: string; to: string }
   currentStreak: number
   sessions: number
+  agentRuns: number
   prompts: number
   toolCalls: number
   interrupts: number
@@ -102,7 +103,7 @@ export interface Stats {
   midnightDays?: number
   biggestDay: { date: string; prompts: number; minutes: number }
   longestSession: { minutes: number; prompts: number; project?: string }
-  bySource: Record<SourceId, { sessions: number; prompts: number; share: number }>
+  bySource: Record<SourceId, { sessions: number; agentRuns: number; prompts: number; share: number }>
   models: { name: string; family: string; tokens: Tokens; messages: number }[]
   tokens: Tokens & { total: number }
   cost: {

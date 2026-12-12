@@ -142,3 +142,27 @@ it('warns once when git is missing', async () => {
   expect(raw.warnings).toHaveLength(1)
   expect(raw.warnings[0]).toMatch(/git.*unavailable/i)
 })
+
+it('emits each commit once across linked worktrees and includes unvisited local branches', async () => {
+  const base = await commit('base')
+  const left = join(home, 'left'), right = join(home, 'right')
+  await git(['worktree', 'add', '-b', 'left', left])
+  await git(['worktree', 'add', '-b', 'right', right])
+  await git(['switch', '-c', 'unvisited'])
+  const branchOnly = await commit('topic')
+  await git(['switch', 'main'])
+  const { events } = await collect([left, right])
+  expect(events.map(e => e.commit?.key).sort()).toEqual([base, branchOnly].sort())
+  expect(events.map(e => e.project)).toEqual(['shared', 'shared'])
+})
+
+it('uses the first worktree to label a repository with a separate Git directory', async () => {
+  await commit('base')
+  const bare = join(home, 'archive.git')
+  await git(['clone', '--bare', repo, bare])
+  const first = join(home, 'first'), second = join(home, 'second')
+  await git(['--git-dir', bare, 'worktree', 'add', '-b', 'one', first])
+  await git(['--git-dir', bare, 'worktree', 'add', '-b', 'two', second])
+  expect((await collect([first, second])).events.map(e => e.project)).toEqual(['first'])
+  expect((await collect([bare])).events.map(e => e.project)).toEqual(['archive.git'])
+})

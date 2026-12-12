@@ -21,6 +21,7 @@ function isCommand(name3) {
   return Object.hasOwn(options, name3);
 }
 function parseArgs(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
   const [command = "collect", ...args] = argv;
   if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
   const allowed = options[command];
@@ -99,12 +100,6 @@ import { readFile as readFile3 } from "node:fs/promises";
 import { homedir as homedir5 } from "node:os";
 import { join as join4 } from "node:path";
 
-// src/core/sources/claude-code.ts
-import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
-
 // src/core/phrases.ts
 var patterns = {
   thanks: /\b(?:thanks|thank\s+you|ty)\b/gi,
@@ -125,20 +120,6 @@ function countPhrases(text) {
     if (count3) hits[key] = count3;
   }
   return hits;
-}
-
-// src/core/project-label.ts
-import { resolve, win32 } from "node:path";
-function projectLabel(cwd, home, seen) {
-  const path = resolve(cwd);
-  const known = seen.get(path);
-  if (known) return known;
-  const base = path === resolve(home) ? "home" : win32.basename(path) || "root";
-  const used = new Set(seen.values());
-  let label = base;
-  for (let i = 2; used.has(label); i++) label = base + "\xB7" + i;
-  seen.set(path, label);
-  return label;
 }
 
 // src/core/time.ts
@@ -165,29 +146,225 @@ function calendar(year) {
   return dates;
 }
 
+// src/core/stats-builder.ts
+var hours = () => Array(24).fill(0);
+var emptyTokens = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+function addTokens(target, delta) {
+  target.input += delta.input;
+  target.output += delta.output;
+  target.cacheWrite += delta.cacheWrite;
+  target.cacheRead += delta.cacheRead;
+}
+function newDay() {
+  return {
+    prompts: 0,
+    assistant: 0,
+    tools: 0,
+    interrupts: 0,
+    sessions: [],
+    minutes: 0,
+    midnightPrompt: false,
+    tokens: emptyTokens(),
+    bySource: { "claude-code": 0, codex: 0, "claude-web": 0, chatgpt: 0 }
+  };
+}
+function newProject() {
+  return {
+    sessions: [],
+    days: [],
+    prompts: 0,
+    tools: 0,
+    commitKeys: [],
+    added: 0,
+    deleted: 0,
+    hours: hours(),
+    tokensByModel: /* @__PURE__ */ Object.create(null)
+  };
+}
+var StatsBuilder = class {
+  clock;
+  raw;
+  times = /* @__PURE__ */ new Map();
+  messages = /* @__PURE__ */ new Set();
+  commits = /* @__PURE__ */ new Set();
+  members = /* @__PURE__ */ new Map();
+  constructor(year, timeZone) {
+    this.clock = localClock(timeZone);
+    this.raw = {
+      year,
+      timeZone,
+      days: {},
+      hours: hours(),
+      sessions: /* @__PURE__ */ Object.create(null),
+      projects: /* @__PURE__ */ Object.create(null),
+      models: /* @__PURE__ */ Object.create(null),
+      tools: /* @__PURE__ */ Object.create(null),
+      tokensBySource: {},
+      coverage: {},
+      warnings: [],
+      phrases: { thanks: 0, please: 0, sorry: 0, wait: 0, perfect: 0, wtf: 0, lgtm: 0, again: 0 }
+    };
+  }
+  setCoverage(source3, coverage) {
+    this.raw.coverage[source3] = { ...coverage };
+  }
+  warn(msg) {
+    this.raw.warnings.push(msg);
+  }
+  include(list, key) {
+    let seen = this.members.get(list);
+    if (!seen) this.members.set(list, seen = /* @__PURE__ */ new Set());
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(key);
+  }
+  add(e) {
+    const { date, hour } = this.clock(e.ts);
+    const raw = this.raw;
+    if (!date.startsWith(`${raw.year}-`)) return;
+    if (e.kind === "commit") {
+      if (!e.commit || this.commits.has(e.commit.key)) return;
+      this.commits.add(e.commit.key);
+      const project2 = raw.projects[e.project ?? "unknown"] ??= newProject();
+      project2.commitKeys.push(e.commit.key);
+      project2.added += e.commit.added;
+      project2.deleted += e.commit.deleted;
+      return;
+    }
+    if (e.kind === "assistant" && e.messageKey !== void 0) {
+      const key = e.source + ":" + e.messageKey;
+      if (this.messages.has(key)) return;
+      this.messages.add(key);
+    }
+    const { sessionKey, ts, source: source3 } = e;
+    const day = raw.days[date] ??= newDay();
+    const session = raw.sessions[sessionKey] ??= { source: source3, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 };
+    session.first = Math.min(session.first, ts);
+    session.last = Math.max(session.last, ts);
+    if (e.project !== void 0) session.project ??= e.project;
+    let times = this.times.get(sessionKey);
+    if (!times) this.times.set(sessionKey, times = []);
+    times.push(ts);
+    this.include(day.sessions, sessionKey);
+    const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
+    if (project) this.include(project.sessions, sessionKey);
+    switch (e.kind) {
+      case "prompt":
+        day.prompts++;
+        day.bySource[source3]++;
+        if (hour < 5) day.midnightPrompt = true;
+        raw.hours[hour]++;
+        session.prompts++;
+        if (project) {
+          this.include(project.days, date);
+          project.prompts++;
+          project.hours[hour]++;
+        }
+        if (e.phraseHits) {
+          for (const key of phraseKeys) raw.phrases[key] += e.phraseHits[key] ?? 0;
+        }
+        break;
+      case "tool": {
+        const name3 = e.tool ?? "other";
+        raw.tools[name3] = (raw.tools[name3] ?? 0) + 1;
+        day.tools++;
+        session.tools++;
+        if (project) project.tools++;
+        break;
+      }
+      case "interrupt":
+        day.interrupts++;
+        break;
+      case "assistant": {
+        day.assistant++;
+        if (!e.model && !e.tokens) break;
+        const model = e.model ?? "unknown";
+        const usage2 = raw.models[model] ??= { ...emptyTokens(), messages: 0 };
+        usage2.messages++;
+        if (!e.tokens) break;
+        addTokens(usage2, e.tokens);
+        addTokens(day.tokens, e.tokens);
+        const sourceModels = raw.tokensBySource[source3] ??= /* @__PURE__ */ Object.create(null);
+        addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
+        if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens);
+        break;
+      }
+    }
+  }
+  result() {
+    for (const day of Object.values(this.raw.days)) day.minutes = 0;
+    for (const [key, times] of this.times) {
+      if (!this.raw.sessions[key].prompts) continue;
+      times.sort((a, b) => a - b);
+      let active = 0;
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i] - times[i - 1];
+        if (gap === 0 || gap > 30 * 6e4) continue;
+        active += gap;
+        this.raw.days[this.clock(times[i]).date].minutes += gap / 6e4;
+      }
+      this.raw.sessions[key].minutes = active / 6e4;
+    }
+    return this.raw;
+  }
+};
+
+// src/core/derive.ts
+function countSessions(raw) {
+  const runs = Object.values(raw.sessions);
+  const sessions = runs.filter((s) => s.prompts > 0).length;
+  return { sessions, agentRuns: runs.length - sessions };
+}
+
+// src/core/sources/claude-code.ts
+import { createHash } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+
+// src/core/project-label.ts
+import { resolve, win32 } from "node:path";
+function projectLabel(cwd, home, seen) {
+  const path = resolve(cwd);
+  const known = seen.get(path);
+  if (known) return known;
+  const base = path === resolve(home) ? "home" : win32.basename(path) || "root";
+  const used = new Set(seen.values());
+  let label = base;
+  for (let i = 2; used.has(label); i++) label = base + "\xB7" + i;
+  seen.set(path, label);
+  return label;
+}
+
 // src/core/sources/jsonl.ts
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
-async function* readJsonl(path, onBad) {
-  const input = createReadStream(path);
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  try {
-    let lineNo = 0;
-    for await (const line of lines) {
-      lineNo++;
-      if (!line.trim()) continue;
-      let record;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        onBad(lineNo);
-        continue;
-      }
-      yield record;
+async function* lines(path) {
+  let pending = "";
+  for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield pending + chunk.slice(start, end);
+      pending = "";
+      start = end + 1;
     }
-  } finally {
-    lines.close();
-    input.destroy();
+    pending += chunk.slice(start);
+  }
+  if (pending) yield pending;
+}
+async function* readJsonl(path, onBad) {
+  let lineNo = 0;
+  for await (const line of lines(path)) {
+    lineNo++;
+    const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!text.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(text);
+    } catch {
+      onBad(lineNo);
+      continue;
+    }
+    yield record;
   }
 }
 
@@ -531,8 +708,9 @@ async function* codexEvents(codexDir, opts) {
 
 // src/core/sources/git.ts
 import { execFile } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { resolve as resolve2 } from "node:path";
+import { basename as basename3, dirname as dirname3, resolve as resolve2 } from "node:path";
 import { promisify } from "node:util";
 var run = promisify(execFile);
 async function git(args, maxBuffer = 64 * 1024 * 1024) {
@@ -564,8 +742,32 @@ function* commits(log, project) {
   }
   if (event) yield event;
 }
-async function* gitEvents(cwds, emails, opts) {
-  if (!cwds.length) return;
+async function resolveProjectRoots(cwds, labels) {
+  const repos = /* @__PURE__ */ new Map();
+  let skipped = 0;
+  for (const cwd of new Set(cwds.map((path) => resolve2(path)))) {
+    try {
+      const revParse = (flag) => git(["-C", cwd, "rev-parse", "--path-format=absolute", flag]);
+      const common = await realpath(await revParse("--git-common-dir"));
+      let label = repos.get(common);
+      if (!label) {
+        let root = dirname3(common);
+        if (basename3(common) !== ".git") {
+          root = await revParse("--is-bare-repository") === "true" ? common : await revParse("--show-toplevel");
+        }
+        label = projectLabel(root, homedir3(), labels);
+        repos.set(common, label);
+      }
+      labels.set(cwd, label);
+    } catch {
+      skipped++;
+    }
+  }
+  return { repos, skipped };
+}
+async function* gitEvents(locations, emails, opts) {
+  const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations;
+  if (!roots.repos.size && !roots.skipped) return;
   const authors = new Set(emails.map((email) => email.trim()).filter(Boolean));
   try {
     const email = (await git(["config", "--global", "user.email"])).trim();
@@ -584,6 +786,7 @@ async function* gitEvents(cwds, emails, opts) {
   const end = Date.UTC(opts.year + 1, 0, 2);
   const args = [
     "log",
+    "--branches",
     "--no-merges",
     "--since=" + (opts.year - 1) + "-01-01T00:00:00Z",
     "--fixed-strings",
@@ -591,23 +794,18 @@ async function* gitEvents(cwds, emails, opts) {
     "--pretty=%H%x09%at",
     "--numstat"
   ];
-  const seen = /* @__PURE__ */ new Set();
-  let skipped = 0;
+  let skipped = roots.skipped;
   let oversized = 0;
-  for (const cwd of new Set(cwds)) {
-    let root;
+  for (const [common, label] of roots.repos) {
     let log;
     try {
-      root = await git(["-C", resolve2(cwd), "rev-parse", "--show-toplevel"]);
-      if (seen.has(root)) continue;
-      seen.add(root);
-      log = await git(["-C", root, ...args], opts.logMaxBuffer);
+      log = await git(["--git-dir", common, ...args], opts.logMaxBuffer);
     } catch (error) {
       if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
       else skipped++;
       continue;
     }
-    for (const event of commits(log, projectLabel(root, homedir3(), opts.labels))) {
+    for (const event of commits(log, label)) {
       if (event.ts >= start && event.ts < end) yield event;
     }
   }
@@ -615,172 +813,10 @@ async function* gitEvents(cwds, emails, opts) {
   if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
 }
 
-// src/core/stats-builder.ts
-var hours = () => Array(24).fill(0);
-var emptyTokens = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
-function addTokens(target, delta) {
-  target.input += delta.input;
-  target.output += delta.output;
-  target.cacheWrite += delta.cacheWrite;
-  target.cacheRead += delta.cacheRead;
-}
-function newDay() {
-  return {
-    prompts: 0,
-    assistant: 0,
-    tools: 0,
-    interrupts: 0,
-    sessions: [],
-    minutes: 0,
-    midnightPrompt: false,
-    tokens: emptyTokens(),
-    bySource: { "claude-code": 0, codex: 0, "claude-web": 0, chatgpt: 0 }
-  };
-}
-function newProject() {
-  return {
-    sessions: [],
-    days: [],
-    prompts: 0,
-    tools: 0,
-    commitKeys: [],
-    added: 0,
-    deleted: 0,
-    hours: hours(),
-    tokensByModel: /* @__PURE__ */ Object.create(null)
-  };
-}
-var StatsBuilder = class {
-  clock;
-  raw;
-  times = /* @__PURE__ */ new Map();
-  messages = /* @__PURE__ */ new Set();
-  commits = /* @__PURE__ */ new Set();
-  members = /* @__PURE__ */ new Map();
-  constructor(year, timeZone) {
-    this.clock = localClock(timeZone);
-    this.raw = {
-      year,
-      timeZone,
-      days: {},
-      hours: hours(),
-      sessions: /* @__PURE__ */ Object.create(null),
-      projects: /* @__PURE__ */ Object.create(null),
-      models: /* @__PURE__ */ Object.create(null),
-      tools: /* @__PURE__ */ Object.create(null),
-      tokensBySource: {},
-      coverage: {},
-      warnings: [],
-      phrases: { thanks: 0, please: 0, sorry: 0, wait: 0, perfect: 0, wtf: 0, lgtm: 0, again: 0 }
-    };
-  }
-  setCoverage(source3, coverage) {
-    this.raw.coverage[source3] = { ...coverage };
-  }
-  warn(msg) {
-    this.raw.warnings.push(msg);
-  }
-  include(list, key) {
-    let seen = this.members.get(list);
-    if (!seen) this.members.set(list, seen = /* @__PURE__ */ new Set());
-    if (seen.has(key)) return;
-    seen.add(key);
-    list.push(key);
-  }
-  add(e) {
-    const { date, hour } = this.clock(e.ts);
-    const raw = this.raw;
-    if (!date.startsWith(`${raw.year}-`)) return;
-    if (e.kind === "commit") {
-      if (!e.commit || this.commits.has(e.commit.key)) return;
-      this.commits.add(e.commit.key);
-      const project2 = raw.projects[e.project ?? "unknown"] ??= newProject();
-      project2.commitKeys.push(e.commit.key);
-      project2.added += e.commit.added;
-      project2.deleted += e.commit.deleted;
-      return;
-    }
-    if (e.kind === "assistant" && e.messageKey !== void 0) {
-      const key = e.source + ":" + e.messageKey;
-      if (this.messages.has(key)) return;
-      this.messages.add(key);
-    }
-    const { sessionKey, ts, source: source3 } = e;
-    const day = raw.days[date] ??= newDay();
-    const session = raw.sessions[sessionKey] ??= { source: source3, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 };
-    session.first = Math.min(session.first, ts);
-    session.last = Math.max(session.last, ts);
-    if (e.project !== void 0) session.project ??= e.project;
-    let times = this.times.get(sessionKey);
-    if (!times) this.times.set(sessionKey, times = []);
-    times.push(ts);
-    this.include(day.sessions, sessionKey);
-    const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
-    if (project) this.include(project.sessions, sessionKey);
-    switch (e.kind) {
-      case "prompt":
-        day.prompts++;
-        day.bySource[source3]++;
-        if (hour < 5) day.midnightPrompt = true;
-        raw.hours[hour]++;
-        session.prompts++;
-        if (project) {
-          this.include(project.days, date);
-          project.prompts++;
-          project.hours[hour]++;
-        }
-        if (e.phraseHits) {
-          for (const key of phraseKeys) raw.phrases[key] += e.phraseHits[key] ?? 0;
-        }
-        break;
-      case "tool": {
-        const name3 = e.tool ?? "other";
-        raw.tools[name3] = (raw.tools[name3] ?? 0) + 1;
-        day.tools++;
-        session.tools++;
-        if (project) project.tools++;
-        break;
-      }
-      case "interrupt":
-        day.interrupts++;
-        break;
-      case "assistant": {
-        day.assistant++;
-        if (!e.model && !e.tokens) break;
-        const model = e.model ?? "unknown";
-        const usage2 = raw.models[model] ??= { ...emptyTokens(), messages: 0 };
-        usage2.messages++;
-        if (!e.tokens) break;
-        addTokens(usage2, e.tokens);
-        addTokens(day.tokens, e.tokens);
-        const sourceModels = raw.tokensBySource[source3] ??= /* @__PURE__ */ Object.create(null);
-        addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
-        if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens);
-        break;
-      }
-    }
-  }
-  result() {
-    for (const day of Object.values(this.raw.days)) day.minutes = 0;
-    for (const [key, times] of this.times) {
-      times.sort((a, b) => a - b);
-      let active = 0;
-      for (let i = 1; i < times.length; i++) {
-        const gap = times[i] - times[i - 1];
-        if (gap === 0 || gap > 30 * 6e4) continue;
-        active += gap;
-        this.raw.days[this.clock(times[i]).date].minutes += gap / 6e4;
-      }
-      this.raw.sessions[key].minutes = active / 6e4;
-    }
-    return this.raw;
-  }
-};
-
 // src/cli/paths.ts
 import { mkdir } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname3, join as join3 } from "node:path";
+import { dirname as dirname4, join as join3 } from "node:path";
 
 // src/core/stats-file.ts
 import { createHash as createHash3 } from "node:crypto";
@@ -818,7 +854,7 @@ async function saveStats(raw, out, command) {
   const file = createStatsFile(raw, "yearwoven");
   const name3 = command === "collect" ? `stats.${file.machine}.json` : "stats.json";
   const path = out ?? join3(outputDir(raw.year), name3);
-  await mkdir(dirname3(path), { recursive: true, mode: 448 });
+  await mkdir(dirname4(path), { recursive: true, mode: 448 });
   await writeStatsFile(path, file);
   return path;
 }
@@ -839,6 +875,10 @@ async function collect(args) {
   const codexDir = args.codexDir ?? join4(homedir5(), ".codex");
   const builder = new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone);
   const labels = /* @__PURE__ */ new Map();
+  const roots = args.noGit ? void 0 : await resolveProjectRoots([
+    ...await claudeCodeCwds(claudeDir),
+    ...await codexCwds(codexDir, year)
+  ], labels);
   const options2 = (source3) => ({
     year,
     labels,
@@ -848,12 +888,11 @@ async function collect(args) {
   });
   for await (const event of claudeCodeEvents(claudeDir, options2("claude-code"))) builder.add(event);
   for await (const event of codexEvents(codexDir, options2("codex"))) builder.add(event);
-  if (!args.noGit) {
-    const cwds = [...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)];
-    for await (const event of gitEvents(cwds, args.gitEmails, options2("claude-code"))) builder.add(event);
+  if (roots) {
+    for await (const event of gitEvents(roots, args.gitEmails, options2("claude-code"))) builder.add(event);
   }
-  const tip = await needsCleanupTip(claudeDir, builder);
   const raw = builder.result();
+  const tip = raw.coverage["claude-code"] && await needsCleanupTip(claudeDir, builder);
   const path = await saveStats(raw, args.out, "collect");
   const sources = Object.entries(raw.coverage);
   console.error("Sources: " + sources.length);
@@ -861,7 +900,9 @@ async function collect(args) {
     const transcript = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
     console.error(`${source3}: ${dates.from} to ${dates.to}${transcript}`);
   }
-  console.error("Sessions: " + Object.keys(raw.sessions).length);
+  const { sessions, agentRuns } = countSessions(raw);
+  console.error("Sessions: " + sessions);
+  console.error("Agent runs: " + agentRuns);
   console.error("Commits: " + Object.values(raw.projects).reduce((sum, p) => sum + p.commitKeys.length, 0));
   console.error("Warnings: " + raw.warnings.length);
   if (tip) console.error("Tip: Raise cleanupPeriodDays above 365 in Claude Code settings to keep a full year of transcripts.");
@@ -992,8 +1033,10 @@ async function merge(args) {
   const files = await Promise.all(args.files.map(readInput));
   const raw = mergeStatsFiles(files);
   await saveStats(raw, args.out, "merge");
+  const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
-Sessions: ${Object.keys(raw.sessions).length}
+Sessions: ${sessions}
+Agent runs: ${agentRuns}
 Warnings: ${raw.warnings.length}`);
 }
 
@@ -1001,6 +1044,9 @@ Warnings: ${raw.warnings.length}`);
 async function main(argv) {
   const args = parseArgs(argv);
   switch (args.command) {
+    case "help":
+      console.log(usage);
+      return 0;
     case "collect":
       if (args.imports.length) {
         console.error("imports arrive in a later version");

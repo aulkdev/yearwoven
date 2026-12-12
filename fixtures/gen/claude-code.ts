@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function makeClaudeCodeFixture(now = new Date()) {
+export async function makeClaudeCodeFixture(now = new Date(), corrupt = true) {
   const home = await mkdtemp(join(tmpdir(), 'yearwoven-'))
   const dir = join(home, '.claude')
   const project = join(dir, 'projects', 'sample')
@@ -40,7 +40,7 @@ export async function makeClaudeCodeFixture(now = new Date()) {
     { ...base, type: 'credential', value: 'private-credential' },
     { ...base, type: 'provider', value: 'private-provider' },
     { ...base, type: 'route', value: 'private-route' },
-  ) + '{private-corruption\n' + lines(
+  ) + (corrupt ? '{private-corruption\n' : lines(user('first\u2028second\u2029third'))) + lines(
     user('[Request interrupted by user for tool use]'),
     user([{ type: 'text', text: '[Request interrupted by user]' }]),
     { ...user('Please process notification'), origin: { kind: 'task-notification' } },

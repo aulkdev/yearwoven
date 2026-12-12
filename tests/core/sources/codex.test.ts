@@ -19,11 +19,11 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-async function collect(includeText = false) {
+async function collect(includeText = false, sourceDir = dir) {
   const builder = new StatsBuilder(2026, Intl.DateTimeFormat().resolvedOptions().timeZone)
   const events: ActivityEvent[] = []
   const progress: number[] = []
-  for await (const event of codexEvents(dir, {
+  for await (const event of codexEvents(sourceDir, {
     year: 2026, includeText, labels: new Map(),
     onWarn: m => builder.warn(m),
     onCoverage: c => builder.setCoverage('codex', c),
@@ -34,6 +34,18 @@ async function collect(includeText = false) {
   }
   return { events, raw: builder.result(), progress }
 }
+
+it('preserves raw Unicode line and paragraph separators without warnings', async () => {
+  const text = 'first\u2028second\u2029third'
+  const fixture = await makeCodexFixture(false)
+  try {
+    const { events, raw } = await collect(true, fixture.dir)
+    expect(events.filter(e => e.text === text)).toHaveLength(1)
+    expect(raw.warnings).toEqual([])
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true })
+  }
+})
 
 it('token_count events are cumulative per session: emit deltas, never double count', async () => {
   const { events, raw } = await collect()

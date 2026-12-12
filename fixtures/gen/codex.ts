@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function makeCodexFixture() {
+export async function makeCodexFixture(corrupt = true) {
   const home = await mkdtemp(join(tmpdir(), 'yearwoven-'))
   const dir = join(home, '.codex')
   async function rollout(day: string, file: string, ...rows: unknown[]) {
@@ -41,7 +41,7 @@ export async function makeCodexFixture() {
     meta('session-one', '/u/a/web'), context('model-a'),
     message('user', 'Please check this'), user('Please check this'),
     event('token_count', { info: null }), usage(100, 70, 5), usage(100, 70, 5),
-    '{private-corruption',
+    corrupt ? '{private-corruption' : user('first\u2028second\u2029third'),
     row('response_item', { type: 'function_call', name: 'exec_command', arguments: 'private-args' }),
     row('response_item', { type: 'function_call_output', output: 'private-output' }),
     row('response_item', { type: 'custom_tool_call', name: 'apply_patch', input: 'private-input' }),

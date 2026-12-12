@@ -1,5 +1,5 @@
-import { spawnSync } from 'node:child_process'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
@@ -38,7 +38,8 @@ function cli(...args: string[]) {
       GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     },
   })
-  expect(stdout).toBe('')
+  if (args.includes('-h') || args.includes('--help')) expect(stdout).toContain('Usage:')
+  else expect(stdout).toBe('')
   return { status, stderr }
 }
 
@@ -57,7 +58,10 @@ test('collect over synthetic ~/.claude + ~/.codex writes a valid StatsFile', asy
     expect(stderr).toContain(dates.from)
     expect(stderr).toContain(dates.to)
   }
-  expect(stderr).toContain('Sessions: ' + Object.keys(raw.sessions).length)
+  const stats = derive(raw, defaultPricing)
+  expect(stats).toMatchObject({ sessions: 5, agentRuns: 3 })
+  expect(stderr).toContain('Sessions: ' + stats.sessions)
+  expect(stderr).toContain('Agent runs: ' + stats.agentRuns)
   expect(stderr).toContain('Warnings: ' + raw.warnings.length)
   expect(stderr).not.toMatch(/web|archive|private|Invalid|\/u\//)
   expect(stderr).not.toContain(home)
@@ -69,6 +73,7 @@ test('Git discovery runs by default and counts warnings without printing them', 
   const { raw } = await readStatsFile(join(home, 'git.json'))
   expect(raw.warnings).toContain('No Git email configured, skipping commits')
   expect(stderr).not.toContain('No Git email')
+  expect(stderr).not.toContain('cleanupPeriodDays')
 })
 
 test('absent codex dir → codex omitted from coverage, exit 0', async () => {
@@ -79,10 +84,12 @@ test('absent codex dir → codex omitted from coverage, exit 0', async () => {
 })
 
 test('cleanupPeriodDays tip shown when unset or at most 365', async () => {
-  const run = () => cli(...collect, '--claude-dir', claude.dir, '--out', 'tip.json').stderr
+  const dir = join(home, 'retention')
+  await cp(claude.dir, dir, { recursive: true })
+  const run = () => cli(...collect, '--claude-dir', dir, '--out', 'tip.json').stderr
   expect(run()).toContain('cleanupPeriodDays')
   for (const cleanupPeriodDays of [365, 366]) {
-    await writeFile(join(claude.dir, 'settings.json'), JSON.stringify({ cleanupPeriodDays }))
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ cleanupPeriodDays }))
     expect(run().includes('cleanupPeriodDays')).toBe(cleanupPeriodDays === 365)
   }
 })
@@ -90,9 +97,12 @@ test('cleanupPeriodDays tip shown when unset or at most 365', async () => {
 test('merge two files → one file; derive works', async () => {
   expect(cli(...collect, '--claude-dir', claude.dir, '--out', 'a.json').status).toBe(0)
   expect(cli(...collect, '--codex-dir', codex.dir, '--out', 'b.json').status).toBe(0)
-  expect(cli('merge', 'a.json', 'b.json', '--out', 'merged.json').status).toBe(0)
+  const result = cli('merge', 'a.json', 'b.json', '--out', 'merged.json')
+  expect(result.status).toBe(0)
   const { raw } = await readStatsFile(join(home, 'merged.json'))
   const stats = derive(raw, defaultPricing)
+  expect(result.stderr).toContain('Sessions: ' + stats.sessions)
+  expect(result.stderr).toContain('Agent runs: ' + stats.agentRuns)
   expect(stats.bySource['claude-code'].sessions).toBeGreaterThan(0)
   expect(stats.bySource.codex.sessions).toBeGreaterThan(0)
   expect(cli('merge', 'a.json', 'b.json', 'a.json').status).toBe(0)
@@ -154,4 +164,49 @@ test('malformed merge input reports its filename without JSON content or stack',
   expect(stderr.trim().split('\n')).toHaveLength(1)
   expect(stderr).toContain('bad.json')
   expect(stderr).not.toContain('private-data')
+})
+
+test('help prints usage on stdout and succeeds', () => {
+  for (const flag of ['--help', '-h']) {
+    expect(cli(flag)).toEqual({ status: 0, stderr: '' })
+    expect(cli('collect', flag)).toEqual({ status: 0, stderr: '' })
+  }
+})
+
+test('Claude Code and Codex worktree sessions share the main project with Git', async () => {
+  const repo = join(home, 'main-project')
+  const left = join(home, 'left'), right = join(home, 'right')
+  const timestamp = '2026-06-01T12:00:00Z'
+  const email = 'dev@example.com'
+  await mkdir(repo)
+  function git(...args: string[]) {
+    execFileSync('git', ['-c', 'user.name=Developer', '-c', 'user.email=' + email, ...args], {
+      cwd: repo, stdio: 'pipe',
+      env: {
+        HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp,
+      },
+    })
+  }
+  git('init', '-b', 'main')
+  git('commit', '--allow-empty', '-m', 'base')
+  git('worktree', 'add', '-b', 'left', left)
+  git('worktree', 'add', '-b', 'right', right)
+  git('commit', '--allow-empty', '-m', 'only on main')
+  const dir = join(home, 'linked')
+  await mkdir(join(dir, 'projects'), { recursive: true })
+  await mkdir(join(dir, 'sessions/2026'), { recursive: true })
+  await writeFile(join(dir, 'projects/one.jsonl'), JSON.stringify({
+    type: 'user', sessionId: 'one', cwd: left, timestamp, message: { content: 'hello' },
+  }))
+  await writeFile(join(dir, 'sessions/2026/two.jsonl'), [
+    { type: 'session_meta', payload: { id: 'two', cwd: right, originator: 'codex-tui' } },
+    { type: 'event_msg', timestamp, payload: { type: 'user_message', message: 'hello' } },
+  ].map(row => JSON.stringify(row)).join('\n'))
+  expect(cli('collect', '--year', '2026', '--git-email', email, '--claude-dir', dir,
+    '--codex-dir', dir, '--out', 'linked.json').status).toBe(0)
+  const { raw } = await readStatsFile(join(home, 'linked.json'))
+  expect(Object.keys(raw.projects)).toEqual(['main-project'])
+  expect(raw.projects['main-project'].commitKeys).toHaveLength(2)
+  expect(Object.values(raw.sessions).map(s => s.project)).toEqual(['main-project', 'main-project'])
 })

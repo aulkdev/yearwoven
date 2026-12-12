@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { countSessions } from '../core/derive.js'
 import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
 import { codexCwds, codexEvents } from '../core/sources/codex.js'
-import { gitEvents } from '../core/sources/git.js'
+import { gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import { StatsBuilder } from '../core/stats-builder.js'
 import type { Args } from './args.js'
 import { saveStats } from './paths.js'
@@ -26,6 +27,9 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   const codexDir = args.codexDir ?? join(homedir(), '.codex')
   const builder = new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
   const labels = new Map<string, string>()
+  const roots = args.noGit ? undefined : await resolveProjectRoots([
+    ...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year),
+  ], labels)
   const options = (source: 'claude-code' | 'codex'): SourceOpts => ({
     year, labels,
     onWarn: message => builder.warn(message),
@@ -34,12 +38,11 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   })
   for await (const event of claudeCodeEvents(claudeDir, options('claude-code'))) builder.add(event)
   for await (const event of codexEvents(codexDir, options('codex'))) builder.add(event)
-  if (!args.noGit) {
-    const cwds = [...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)]
-    for await (const event of gitEvents(cwds, args.gitEmails, options('claude-code'))) builder.add(event)
+  if (roots) {
+    for await (const event of gitEvents(roots, args.gitEmails, options('claude-code'))) builder.add(event)
   }
-  const tip = await needsCleanupTip(claudeDir, builder)
   const raw = builder.result()
+  const tip = raw.coverage['claude-code'] && await needsCleanupTip(claudeDir, builder)
   const path = await saveStats(raw, args.out, 'collect')
   const sources = Object.entries(raw.coverage)
   console.error('Sources: ' + sources.length)
@@ -47,7 +50,9 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
     const transcript = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : ''
     console.error(`${source}: ${dates.from} to ${dates.to}${transcript}`)
   }
-  console.error('Sessions: ' + Object.keys(raw.sessions).length)
+  const { sessions, agentRuns } = countSessions(raw)
+  console.error('Sessions: ' + sessions)
+  console.error('Agent runs: ' + agentRuns)
   console.error('Commits: ' + Object.values(raw.projects).reduce((sum, p) => sum + p.commitKeys.length, 0))
   console.error('Warnings: ' + raw.warnings.length)
   if (tip) console.error('Tip: Raise cleanupPeriodDays above 365 in Claude Code settings to keep a full year of transcripts.')

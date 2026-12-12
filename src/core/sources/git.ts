@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
+import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { projectLabel } from '../project-label.js'
 import type { ActivityEvent } from '../types.js'
@@ -37,10 +38,38 @@ function* commits(log: string, project: string): Generator<ActivityEvent> {
   if (event) yield event
 }
 
+export async function resolveProjectRoots(cwds: string[], labels: Map<string, string>) {
+  const repos = new Map<string, string>()
+  let skipped = 0
+  for (const cwd of new Set(cwds.map(path => resolve(path)))) {
+    try {
+      const revParse = (flag: string) => git(['-C', cwd, 'rev-parse', '--path-format=absolute', flag])
+      const common = await realpath(await revParse('--git-common-dir'))
+      let label = repos.get(common)
+      if (!label) {
+        let root = dirname(common)
+        if (basename(common) !== '.git') {
+          root = await revParse('--is-bare-repository') === 'true' ? common : await revParse('--show-toplevel')
+        }
+        label = projectLabel(root, homedir(), labels)
+        repos.set(common, label)
+      }
+      labels.set(cwd, label)
+    } catch {
+      // Deleted and non-repository locations keep their ordinary labels. Report only the count.
+      skipped++
+    }
+  }
+  return { repos, skipped }
+}
+
+type ProjectRoots = Awaited<ReturnType<typeof resolveProjectRoots>>
+
 export async function* gitEvents(
-  cwds: string[], emails: string[], opts: SourceOpts & { logMaxBuffer?: number },
+  locations: string[] | ProjectRoots, emails: string[], opts: SourceOpts & { logMaxBuffer?: number },
 ): AsyncGenerator<ActivityEvent> {
-  if (!cwds.length) return
+  const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations
+  if (!roots.repos.size && !roots.skipped) return
   const authors = new Set(emails.map(email => email.trim()).filter(Boolean))
   try {
     const email = (await git(['config', '--global', 'user.email'])).trim()
@@ -62,28 +91,23 @@ export async function* gitEvents(
   const start = Date.UTC(opts.year - 1, 11, 31)
   const end = Date.UTC(opts.year + 1, 0, 2)
   const args = [
-    'log', '--no-merges', '--since=' + (opts.year - 1) + '-01-01T00:00:00Z',
+    'log', '--branches', '--no-merges', '--since=' + (opts.year - 1) + '-01-01T00:00:00Z',
     '--fixed-strings', ...Array.from(authors, email => '--author=<' + email + '>'),
     '--pretty=%H%x09%at', '--numstat',
   ]
-  const seen = new Set<string>()
-  let skipped = 0
+  let skipped = roots.skipped
   let oversized = 0
-  for (const cwd of new Set(cwds)) {
-    let root: string
+  for (const [common, label] of roots.repos) {
     let log: string
     try {
-      root = await git(['-C', resolve(cwd), 'rev-parse', '--show-toplevel'])
-      if (seen.has(root)) continue
-      seen.add(root)
-      log = await git(['-C', root, ...args], opts.logMaxBuffer)
+      log = await git(['--git-dir', common, ...args], opts.logMaxBuffer)
     } catch (error) {
       // Summarize failures without exposing paths or Git diagnostics.
       if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') oversized++
       else skipped++
       continue
     }
-    for (const event of commits(log, projectLabel(root, homedir(), opts.labels))) {
+    for (const event of commits(log, label)) {
       if (event.ts >= start && event.ts < end) yield event
     }
   }

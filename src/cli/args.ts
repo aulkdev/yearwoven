@@ -21,6 +21,7 @@ function isCommand(name: string): name is keyof typeof options {
 }
 
 export function parseArgs(argv: string[]) {
+  if (argv.includes('--help') || argv.includes('-h')) return { command: 'help' } as const
   const [command = 'collect', ...args] = argv
   if (!isCommand(command)) throw new UsageError('Unknown command: ' + command)
   const allowed = options[command]
