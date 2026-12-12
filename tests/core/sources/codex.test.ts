@@ -178,3 +178,14 @@ it('streams a 200k-line file under 150 MB RSS', async () => {
   expect(calls).toBe(199_999)
   expect(peak - start).toBeLessThan(150_000_000)
 }, 10_000)
+
+it('includes Jan 3 resumption in a December 20 rollout and discovers its cwd', async () => {
+  const folder = join(dir, 'sessions/2025/12/20')
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(folder, 'rollout.jsonl'), [
+    { type: 'session_meta', payload: { id: 'older', cwd: '/old', originator: 'codex-tui' } },
+    { type: 'event_msg', timestamp: '2026-01-03T12:00:00Z', payload: { type: 'user_message', message: 'Resumed' } },
+  ].map(row => JSON.stringify(row)).join('\n'))
+  expect((await collect()).raw.days['2026-01-03']?.prompts).toBe(1)
+  expect(await codexCwds(dir, 2026)).toContain('/old')
+})

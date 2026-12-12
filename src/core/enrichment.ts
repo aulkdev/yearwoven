@@ -1,5 +1,5 @@
 import { copy, fallbackTitle, interpolate } from './copy.js'
-import { guardContext, guardPublic, matchingWord, type GuardContext } from './public-guard.js'
+import { guardContext, guardPublic, matchingWord, sensitiveWords, type GuardContext } from './public-guard.js'
 import { canonicalStat, statKeys, statValues } from './stat-values.js'
 import type { Enrichment, Stats, Tiered } from './types.js'
 
@@ -7,13 +7,7 @@ export type { Enrichment, Tiered } from './types.js'
 export interface Drop { path: string; reason: string }
 export const enrichmentLimit = 256 * 1024
 const emojiPattern = new RegExp('^\\p{RGI_Emoji}$', 'v')
-export const sensitiveWords = [
-  'health', 'medical', 'diagnosis', 'therapy', 'medication', 'legal', 'lawyer', 'lawsuit', 'divorce',
-  'diagnoses', 'therapies', 'medications', 'lawyers', 'lawsuits', 'divorces',
-  'finance', 'financial', 'salary', 'debt', 'bank', 'employer', 'client', 'relationship', 'dating', 'pregnancy',
-  'finances', 'salaries', 'debts', 'banks', 'banking', 'employers', 'clients', 'relationships', 'pregnancies',
-  'money', 'loan', 'loans', 'tax', 'taxes',
-]
+export { sensitiveWords } from './public-guard.js'
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -192,10 +186,18 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
 export function applyEnrichment(stats: Stats, e: Enrichment, guard: GuardContext,
   dropped: Drop[] = [], paths?: ReadonlyMap<object, string>,
   onMatch?: (path: string, term: string) => void): Enrichment {
-  const values = statValues(stats, true)
+  const values = statValues(stats)
   const context = guardContext(stats, e, guard.extraTerms)
   context.projectLabels.push(...guard.projectLabels)
+  function available(input: string, path: string) {
+    if ([...input.matchAll(/\{([^{}]+)\}/g)].some(m => !values.get(m[1]))) {
+      dropped.push({ path, reason: 'stat not available' })
+      return false
+    }
+    return true
+  }
   function safe(input: string, path: string, fallback: string) {
+    if (!available(input, path)) return fallback
     const report = (term: string) => onMatch?.(path, term)
     let result = guardPublic(input, context, report)
     // Local identities are unavailable in the viewer. Check what it will actually display too.
@@ -205,7 +207,10 @@ export function applyEnrichment(stats: Stats, e: Enrichment, guard: GuardContext
     return fallback
   }
   function tier(input: Tiered, path: string, fallback: string) {
-    return { public: safe(input.public, path + '.public', fallback), reveal: input.reveal }
+    return {
+      public: safe(input.public, path + '.public', fallback),
+      reveal: available(input.reveal, path + '.reveal') ? input.reveal : '',
+    }
   }
   const topics = e.topics.map((topic, i) => {
     const path = (paths?.get(topic) ?? `topics[${i}]`) + '.category'

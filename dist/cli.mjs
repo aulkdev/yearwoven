@@ -1,7 +1,66 @@
 #!/usr/bin/env node
+/*!
+# Third-party notices
+
+## fflate
+
+MIT License
+
+Copyright (c) 2026 Arjun Barrett
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## @streamparser/json
+
+MIT License
+
+Copyright (c) 2020 Juanjo Diaz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## Fonts
+
+[Bricolage Grotesque](src/viewer/fonts/bricolage/OFL.txt) and
+[Geist Mono](src/viewer/fonts/geist/OFL.txt) ship under the SIL Open Font
+License 1.1. The linked notices include the copyright holders and full license
+texts. The viewer embeds both notices and the site distributes them alongside
+the fonts.
+*/
 
 // src/cli/apply.ts
-import { mkdir as mkdir4, open as open2 } from "node:fs/promises";
+import { mkdir as mkdir4, open as open3 } from "node:fs/promises";
 import { homedir as homedir6 } from "node:os";
 import { dirname as dirname6, join as join7 } from "node:path";
 
@@ -17,8 +76,8 @@ var titles = [
   ["The Evening Explorer", "The After-Hours Builder", "The Twilight Shipper"]
 ];
 function fallbackTitle(s) {
-  const hour = s.peakHours[0];
-  const row = hour < 5 ? 0 : hour < 9 ? 1 : hour < 18 ? 2 : 3;
+  const hour2 = s.peakHours[0];
+  const row = hour2 < 5 ? 0 : hour2 < 9 ? 1 : hour2 < 18 ? 2 : 3;
   const col = s.activeDays < 60 ? 0 : s.activeDays < 150 ? 1 : 2;
   return titles[row][col] + (s.badges.some((b) => b.id === "bilingual") ? " (Claude + Codex edition)" : "");
 }
@@ -43,7 +102,7 @@ var modelNames = /* @__PURE__ */ new Map([
   ["gpt", "GPT"],
   ["o", "OpenAI o-series"]
 ]);
-var clockHour = (hour) => number(hour).padStart(2, "0");
+var clockHour = (hour2) => number(hour2).padStart(2, "0");
 var copy = {
   cover: "Your year with AI",
   showingUp: "Showing up",
@@ -64,7 +123,7 @@ var copy = {
   topModels: "Your top models",
   topProjects: "Your top projects",
   topTopics: "Your top topics",
-  share: (source3, share) => sourceNames[source3] + " " + Math.round(share * 100) + "%",
+  share: (source4, share) => sourceNames[source4] + " " + Math.round(share * 100) + "%",
   moveLabel: (category) => moves.get(category) ?? "other tools",
   months: "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" "),
   weekdays: "Sun Mon Tue Wed Thu Fri Sat".split(" "),
@@ -121,18 +180,18 @@ var copy = {
 function interpolate(line, values, stat3) {
   if (new RegExp("\\p{N}", "u").test(line)) return "";
   let used = false;
-  let valid = true;
-  const text = line.replace(/\{([^{}]+)\}/g, (_, key2) => {
+  let valid2 = true;
+  const text2 = line.replace(/\{([^{}]+)\}/g, (_, key2) => {
     const name4 = key2 === "stat" && stat3 ? stat3 : key2;
     const value = values.get(name4);
     if (value === void 0 || stat3 !== void 0 && stat3 !== name4) {
-      valid = false;
+      valid2 = false;
       return "";
     }
     used = true;
     return number(value);
   });
-  return valid && (stat3 === void 0 || used) && !/[{}]/.test(text) ? text : "";
+  return valid2 && (stat3 === void 0 || used) && !/[{}]/.test(text2) ? text2 : "";
 }
 
 // src/core/common-words.ts
@@ -407,153 +466,14 @@ workflows working workspace workspaces world worn worse worst worth worthy would
 wrist write writer writing written wrong wrote yard yards year yearbook years yellow yes yesterday yet
 you young younger youngest your yours yourself yourselves youth
 `.trim().split(/\s+/));
-function commonProject(label) {
-  const tokens = label.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[-_./\s]+/).filter(Boolean);
-  return tokens.length > 0 && tokens.every((token2) => common.has(token2));
+function projectTokens(label) {
+  return label.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[-_./\s]+/).filter(Boolean);
+}
+function commonWord(word) {
+  return common.has(word.toLowerCase());
 }
 
 // src/core/public-guard.ts
-function guardContext(s, e, hidden) {
-  return {
-    projectLabels: [.../* @__PURE__ */ new Set([
-      ...s.projects.map((p) => p.label),
-      ...Object.keys(s.cost.byProject),
-      s.longestSession.project ?? ""
-    ])],
-    extraTerms: [...hidden, ...e?.topics.map((t) => t.label) ?? []]
-  };
-}
-var lookalikes = /* @__PURE__ */ new Map();
-for (const [latin, variants] of Object.entries({
-  a: "\u0430\u03B1",
-  b: "\u0432\u03B2",
-  c: "\u0441\u03F2",
-  d: "\u0501",
-  e: "\u0435\u03B5",
-  h: "\u043D\u03B7",
-  i: "\u0456\u03B9",
-  j: "\u0458",
-  k: "\u043A\u03BA",
-  l: "\u04CF",
-  m: "\u043C\u03BC",
-  n: "\u043F",
-  o: "\u043E\u03BF",
-  p: "\u0440\u03C1",
-  s: "\u0455",
-  t: "\u0442\u03C4",
-  v: "\u03BD",
-  x: "\u0445\u03C7",
-  y: "\u0443\u03C5",
-  z: "\u03B6"
-})) {
-  for (const variant of variants) lookalikes.set(variant, latin);
-}
-function fold(text) {
-  return text.normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (ch) => lookalikes.get(ch) ?? ch);
-}
-function forms(text) {
-  const words = text.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  return { literal: text.trim(), words: " " + words + " ", compact: words.replaceAll(" ", "") };
-}
-function matchingTerm(value, terms, projects = false) {
-  return terms.find((term) => {
-    const needle = forms(fold(term));
-    if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal);
-    const found = [...needle.compact].length < 5 ? value.words.includes(needle.words) : value.compact.includes(needle.compact);
-    return found && !(projects && commonProject(term));
-  });
-}
-function matchingWord(text, terms) {
-  const words = forms(fold(text)).words;
-  return terms.find((term) => words.includes(" " + term + " "));
-}
-var url = /\bwww\.|[\p{L}\d-]+\.(?:com|net|org|io|dev|ai|co|app|me|de|uk|fr|eu|us|ca|au|info|biz|xyz|gg|sh)\b|\w+:\/\//iu;
-var sensitive = /diagnos|therapy|lawsuit|divorce|salary|debt|pregnan|medicat|client|employer/i;
-var key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|bearer\s+)[\w-]{6,}/i;
-var token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i;
-function guardPublic(text, ctx, onMatch) {
-  const value = fold(text);
-  const normalized = forms(value);
-  function reject(reason, term) {
-    onMatch?.(term);
-    return { ok: false, reason };
-  }
-  const project = matchingTerm(normalized, ctx.projectLabels, true);
-  if (project) return reject("project", project);
-  const topic = matchingTerm(normalized, ctx.extraTerms) ?? value.match(sensitive)?.[0];
-  if (topic) return reject("topic", topic);
-  if (value.includes("@")) return reject("email", "@");
-  if (key.test(value) || token.test(value)) return reject("key", "[redacted]");
-  const link = value.match(url);
-  if (link) return reject("url", link[0]);
-  const slash = value.match(/[\\/]/);
-  if (slash) return reject("path", slash[0]);
-  const tool = value.match(/mcp(?:__|\s*:)/i);
-  if (tool) return reject("tool", tool[0]);
-  return { ok: true };
-}
-
-// src/core/phrases.ts
-var patterns = {
-  thanks: /\b(?:thanks|thank\s+you|ty)\b/gi,
-  please: /\b(?:please|pls)\b/gi,
-  sorry: /\bsorry\b/gi,
-  wait: /\bwait\b/gi,
-  perfect: /\bperfect\b/gi,
-  wtf: /\bwtf\b/gi,
-  lgtm: /\blgtm\b/gi,
-  again: /\bagain\b/gi
-};
-var phraseKeys = Object.keys(patterns);
-function countPhrases(text) {
-  const prose = text.split("```").filter((_, i2) => i2 % 2 === 0).join(" ");
-  const hits = {};
-  for (const key2 of phraseKeys) {
-    const count3 = prose.match(patterns[key2])?.length;
-    if (count3) hits[key2] = count3;
-  }
-  return hits;
-}
-
-// src/core/stat-values.ts
-var basic = {
-  prompts: (s) => s.prompts,
-  sessions: (s) => s.sessions,
-  activeDays: (s) => s.activeDays,
-  "longestStreak.days": (s) => s.longestStreak.days,
-  "biggestDay.prompts": (s) => s.biggestDay.prompts,
-  commits: (s) => s.commits.count,
-  "tokens.total": (s) => s.tokens.total
-};
-for (const key2 of phraseKeys) basic[key2] = (s) => s.phrases[key2];
-var transcript = {
-  interrupts: (s) => s.interrupts,
-  toolCalls: (s) => s.toolCalls,
-  activeHours: (s) => s.activeHours,
-  "longestSession.minutes": (s) => s.longestSession.minutes
-};
-var aliases = /* @__PURE__ */ new Map([
-  ["longestStreak", "longestStreak.days"],
-  ["biggestDay", "biggestDay.prompts"],
-  ["commits.count", "commits"],
-  ["tools", "toolCalls"]
-]);
-for (const key2 of phraseKeys) aliases.set("phrases." + key2, key2);
-var canonicalStatKeys = Object.keys({ ...basic, ...transcript });
-var statKeys = [...canonicalStatKeys, ...aliases.keys()];
-var canonicalStat = (key2) => aliases.get(key2) ?? key2;
-function statValues(s, transcripts3) {
-  const values = new Map(Object.entries(transcripts3 ? { ...basic, ...transcript } : basic).map(([key2, read]) => [key2, read(s)]));
-  for (const [alias, key2] of aliases) {
-    const value = values.get(key2);
-    if (value !== void 0) values.set(alias, value);
-  }
-  return values;
-}
-
-// src/core/enrichment.ts
-var enrichmentLimit = 256 * 1024;
-var emojiPattern = new RegExp("^\\p{RGI_Emoji}$", "v");
 var sensitiveWords = [
   "health",
   "medical",
@@ -595,6 +515,157 @@ var sensitiveWords = [
   "tax",
   "taxes"
 ];
+function guardContext(s, e, hidden) {
+  return {
+    projectLabels: [.../* @__PURE__ */ new Set([
+      ...s.projects.map((p) => p.label),
+      ...Object.keys(s.cost.byProject),
+      s.longestSession.project ?? ""
+    ])],
+    extraTerms: [...hidden, ...e?.topics.flatMap((t) => [t.label, ...t.match.filter((word) => !commonWord(word))]) ?? []]
+  };
+}
+var lookalikes = /* @__PURE__ */ new Map();
+for (const [latin, variants] of Object.entries({
+  a: "\u0430\u03B1",
+  b: "\u0432\u03B2",
+  c: "\u0441\u03F2",
+  d: "\u0501",
+  e: "\u0435\u03B5",
+  h: "\u043D\u03B7",
+  i: "\u0456\u03B9",
+  j: "\u0458",
+  k: "\u043A\u03BA",
+  l: "\u04CF",
+  m: "\u043C\u03BC",
+  n: "\u043F",
+  o: "\u043E\u03BF",
+  p: "\u0440\u03C1",
+  s: "\u0455",
+  t: "\u0442\u03C4",
+  v: "\u03BD",
+  x: "\u0445\u03C7",
+  y: "\u0443\u03C5",
+  z: "\u03B6"
+})) {
+  for (const variant of variants) lookalikes.set(variant, latin);
+}
+function fold(text2) {
+  return text2.normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (ch) => lookalikes.get(ch) ?? ch);
+}
+function forms(text2) {
+  const words = text2.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return { literal: text2.trim(), words: " " + words + " ", compact: words.replaceAll(" ", "") };
+}
+function matchingTerm(value, terms, projects = false) {
+  return terms.find((term) => {
+    const needle = forms(fold(term));
+    if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal);
+    const found = [...needle.compact].length < 5 ? value.words.includes(needle.words) || projects && value.words.includes(" " + needle.compact + " ") : value.compact.includes(needle.compact);
+    if (found || !projects) return found;
+    return projectTokens(term).some((token2) => [...token2].length >= 4 && !commonWord(token2) && value.words.includes(forms(fold(token2)).words));
+  });
+}
+function matchingWord(text2, terms) {
+  const words = forms(fold(text2)).words;
+  return terms.find((term) => words.includes(" " + term + " "));
+}
+var url = /\bwww\.|[\p{L}\d-]+\.(?:com|net|org|io|dev|ai|co|app|me|de|uk|fr|eu|us|ca|au|info|biz|xyz|gg|sh)\b|\w+:\/\//iu;
+var sensitive = /diagnos|therapy|lawsuit|divorce|salary|debt|pregnan|medicat|client|employer/i;
+var key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|bearer\s+)[\w-]{6,}/i;
+var token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i;
+function guardPublic(text2, ctx, onMatch) {
+  const value = fold(text2);
+  const normalized = forms(value);
+  function reject(reason, term) {
+    onMatch?.(term);
+    return { ok: false, reason };
+  }
+  const project = matchingTerm(normalized, ctx.projectLabels, true);
+  if (project) return reject("project", project);
+  const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0];
+  if (topic) return reject("topic", topic);
+  if (value.includes("@")) return reject("email", "@");
+  if (key.test(value) || token.test(value)) return reject("key", "[redacted]");
+  const link = value.match(url);
+  if (link) return reject("url", link[0]);
+  const slash = value.match(/[\\/]/);
+  if (slash) return reject("path", slash[0]);
+  const tool = value.match(/mcp(?:__|\s*:)/i);
+  if (tool) return reject("tool", tool[0]);
+  return { ok: true };
+}
+
+// src/core/phrases.ts
+var patterns = {
+  thanks: /\b(?:thanks|thank\s+you|ty)\b/gi,
+  please: /\b(?:please|pls)\b/gi,
+  sorry: /\bsorry\b/gi,
+  wait: /\bwait\b/gi,
+  perfect: /\bperfect\b/gi,
+  wtf: /\bwtf\b/gi,
+  lgtm: /\blgtm\b/gi,
+  again: /\bagain\b/gi
+};
+var phraseKeys = Object.keys(patterns);
+function countPhrases(text2) {
+  const prose = text2.split("```").filter((_, i2) => i2 % 2 === 0).join(" ");
+  const hits = {};
+  for (const key2 of phraseKeys) {
+    const count3 = prose.match(patterns[key2])?.length;
+    if (count3) hits[key2] = count3;
+  }
+  return hits;
+}
+
+// src/core/stat-values.ts
+var basic = {
+  prompts: (s) => s.prompts,
+  sessions: (s) => s.sessions,
+  activeDays: (s) => s.activeDays,
+  "longestStreak.days": (s) => s.longestStreak.days,
+  "biggestDay.prompts": (s) => s.biggestDay.prompts,
+  commits: (s) => s.commits.count,
+  "tokens.total": (s) => s.tokens.total
+};
+for (const key2 of phraseKeys) basic[key2] = (s) => s.phrases[key2];
+var transcript = {
+  interrupts: (s) => s.interrupts,
+  toolCalls: (s) => s.toolCalls,
+  activeHours: (s) => s.activeHours,
+  "longestSession.minutes": (s) => s.longestSession.minutes
+};
+var aliases = /* @__PURE__ */ new Map([
+  ["longestStreak", "longestStreak.days"],
+  ["biggestDay", "biggestDay.prompts"],
+  ["commits.count", "commits"],
+  ["tools", "toolCalls"]
+]);
+for (const key2 of phraseKeys) aliases.set("phrases." + key2, key2);
+var canonicalStatKeys = Object.keys({ ...basic, ...transcript });
+var statKeys = [...canonicalStatKeys, ...aliases.keys()];
+var canonicalStat = (key2) => aliases.get(key2) ?? key2;
+var growthDays = 90;
+function transcriptCoverage(coverage2) {
+  const ranges = [coverage2["claude-code"], coverage2.codex].filter((c) => c?.transcriptFrom);
+  const since = ranges.map((c) => c.transcriptFrom).sort().at(-1) ?? "";
+  const until = ranges.map((c) => c.transcriptTo ?? c.to).sort()[0] ?? "";
+  const days = (Date.parse(until) - Date.parse(since)) / 864e5 + 1;
+  return { since, until, available: days >= 30, comparable: days >= 2 * growthDays };
+}
+function statValues(s, coverage2 = s.coverage) {
+  const transcripts3 = transcriptCoverage(coverage2).available;
+  const values = new Map(Object.entries(transcripts3 ? { ...basic, ...transcript } : basic).map(([key2, read]) => [key2, read(s)]));
+  for (const [alias, key2] of aliases) {
+    const value = values.get(key2);
+    if (value !== void 0) values.set(alias, value);
+  }
+  return values;
+}
+
+// src/core/enrichment.ts
+var enrichmentLimit = 256 * 1024;
+var emojiPattern = new RegExp("^\\p{RGI_Emoji}$", "v");
 function record(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -649,7 +720,7 @@ function parseEnrichment(raw, year, paths) {
     dropped.push({ path, reason });
     return void 0;
   }
-  function text(input, path, max2, min = 1, truncate = false) {
+  function text2(input, path, max2, min = 1, truncate = false) {
     if (typeof input !== "string") return drop(path, "expected text");
     const clean = cleanText(input);
     const length = [...clean].length;
@@ -661,49 +732,49 @@ function parseEnrichment(raw, year, paths) {
     return clean;
   }
   function line(input, path, max2, stat3, truncate = false) {
-    const clean = text(input, path, max2, 1, truncate);
+    const clean = text2(input, path, max2, 1, truncate);
     if (!clean) return;
-    const keys = [...clean.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
-    if (keys.some((key2) => !statKeys.includes(key2))) return drop(path, "unknown stat key");
-    if (stat3 && (!keys.length || keys.some((key2) => key2 !== stat3))) return drop(path, "expected placeholder for declared stat");
+    const keys2 = [...clean.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
+    if (keys2.some((key2) => !statKeys.includes(key2))) return drop(path, "unknown stat key");
+    if (stat3 && (!keys2.length || keys2.some((key2) => key2 !== stat3))) return drop(path, "expected placeholder for declared stat");
     const rest = clean.replace(/\{[^{}]+\}/g, "");
     if (/[{}]/.test(rest)) return drop(path, "invalid placeholder");
     if (new RegExp("\\p{N}", "u").test(rest)) return drop(path, "digits outside placeholders");
     return clean;
   }
-  function tier(input, path, max2 = 140, stat3) {
+  function tier2(input, path, max2 = 140, stat3) {
     if (!record(input)) return drop(path, "expected public and reveal lines");
     const broad = line(input.public, path + ".public", max2, stat3);
     const reveal = line(input.reveal, path + ".reveal", max2, stat3, max2 === 48);
     if (broad && reveal) return { public: broad, reveal };
   }
-  function add(list, item, path) {
+  function add(list2, item, path) {
     paths?.set(item, path);
-    list.push(item);
+    list2.push(item);
   }
   const totals = { topics: 0, eras: 0, rapidFire: 0 };
   function items(key2, cap, visit) {
-    const list = data[key2];
-    if (!Array.isArray(list)) return drop(key2, "expected array");
-    totals[key2] = list.length;
-    if (list.length > cap) drop(key2, "ignored entries after " + cap);
-    list.slice(0, cap).forEach((item, i2) => {
+    const list2 = data[key2];
+    if (!Array.isArray(list2)) return drop(key2, "expected array");
+    totals[key2] = list2.length;
+    if (list2.length > cap) drop(key2, "ignored entries after " + cap);
+    list2.slice(0, cap).forEach((item, i2) => {
       const path = key2 + "[" + i2 + "]";
       if (record(item)) visit(item, path);
       else drop(path, "expected object");
     });
   }
   items("topics", 32, (item, path) => {
-    const category = text(item.category, path + ".category", 48);
+    const category = text2(item.category, path + ".category", 48);
     if (category && new RegExp("[{}]|(?<!\\p{L})\\p{N}(?!\\p{L})|\\p{N}[^\\p{L}]*\\p{N}", "u").test(category.normalize("NFKC")))
       return drop(path + ".category", "invalid category");
-    const label = text(item.label, path + ".label", 48, 1, true);
+    const label = text2(item.label, path + ".label", 48, 1, true);
     const keywords = item.match;
     if (!Array.isArray(keywords)) return drop(path + ".match", "expected keyword array");
     if (keywords.length > 12) drop(path + ".match", "ignored entries after 12");
     const match = /* @__PURE__ */ new Set();
     keywords.slice(0, 12).forEach((entry, i2) => {
-      const word = text(entry, path + ".match[" + i2 + "]", 48, 3);
+      const word = text2(entry, path + ".match[" + i2 + "]", 48, 3);
       if (word) match.add(word);
     });
     if (!match.size) return drop(path + ".match", "no valid keywords");
@@ -714,19 +785,19 @@ function parseEnrichment(raw, year, paths) {
     if (!date2(from, year) || !date2(to, year) || from.slice(0, 4) !== to.slice(0, 4) || from > to)
       return drop(path, "expected an ISO date range within the year");
     if (value.eras.some((era) => from <= era.to && to >= era.from)) return drop(path, "overlapping era");
-    const names = tier(label, path + ".label", 48);
+    const names = tier2(label, path + ".label", 48);
     if (names) add(value.eras, { from, to, label: names }, path);
   });
   value.eras.sort((a, b) => a.from.localeCompare(b.from));
   items("rapidFire", 6, ({ stat: stat3, line: line2 }, path) => {
     if (typeof stat3 !== "string" || !statKeys.includes(stat3)) return drop(path + ".stat", "unknown stat key");
-    const lines2 = tier(line2, path + ".line", 140, stat3);
+    const lines2 = tier2(line2, path + ".line", 140, stat3);
     if (lines2) add(value.rapidFire, { stat: stat3, line: lines2 }, path);
   });
   const title = data.title;
   if (record(title)) {
     const name4 = line(title.text, "title.text", 40);
-    const why = tier(title.why, "title.why");
+    const why = tier2(title.why, "title.why");
     if (name4 && why) {
       value.title = { text: name4, why };
       if (title.emoji !== void 0) {
@@ -737,16 +808,24 @@ function parseEnrichment(raw, year, paths) {
   } else if (title !== void 0) drop("title", "expected object");
   for (const key2 of ["growth", "bigOne"]) {
     if (data[key2] === void 0) continue;
-    const lines2 = tier(data[key2], key2);
+    const lines2 = tier2(data[key2], key2);
     if (lines2) value[key2] = lines2;
   }
   return { value, dropped, totals };
 }
-function applyEnrichment(stats, e, guard, dropped = [], paths, onMatch) {
-  const values = statValues(stats, true);
-  const context = guardContext(stats, e, guard.extraTerms);
+function applyEnrichment(stats2, e, guard, dropped = [], paths, onMatch) {
+  const values = statValues(stats2);
+  const context = guardContext(stats2, e, guard.extraTerms);
   context.projectLabels.push(...guard.projectLabels);
+  function available(input, path) {
+    if ([...input.matchAll(/\{([^{}]+)\}/g)].some((m) => !values.get(m[1]))) {
+      dropped.push({ path, reason: "stat not available" });
+      return false;
+    }
+    return true;
+  }
   function safe(input, path, fallback) {
+    if (!available(input, path)) return fallback;
     const report = (term) => onMatch?.(path, term);
     let result2 = guardPublic(input, context, report);
     if (result2.ok && input.includes("{")) result2 = guardPublic(interpolate(input, values), context, report);
@@ -754,8 +833,11 @@ function applyEnrichment(stats, e, guard, dropped = [], paths, onMatch) {
     dropped.push({ path, reason: result2.reason });
     return fallback;
   }
-  function tier(input, path, fallback) {
-    return { public: safe(input.public, path + ".public", fallback), reveal: input.reveal };
+  function tier2(input, path, fallback) {
+    return {
+      public: safe(input.public, path + ".public", fallback),
+      reveal: available(input.reveal, path + ".reveal") ? input.reveal : ""
+    };
   }
   const topics = e.topics.map((topic, i2) => {
     const path = (paths?.get(topic) ?? `topics[${i2}]`) + ".category";
@@ -767,7 +849,7 @@ function applyEnrichment(stats, e, guard, dropped = [], paths, onMatch) {
     }
     return { ...topic, category: safe(topic.category, path, copy.category) };
   });
-  const year = stats.biggestDay.date.slice(0, 4);
+  const year = stats2.biggestDay.date.slice(0, 4);
   const eras = [];
   e.eras.forEach((era, i2) => {
     const path = paths?.get(era) ?? `eras[${i2}]`;
@@ -775,7 +857,7 @@ function applyEnrichment(stats, e, guard, dropped = [], paths, onMatch) {
       dropped.push({ path, reason: "outside the stats year" });
       return;
     }
-    eras.push({ ...era, label: tier(era.label, path + ".label", copy.era(eras.length)) });
+    eras.push({ ...era, label: tier2(era.label, path + ".label", copy.era(eras.length)) });
   });
   if (eras.length) {
     eras[0].from = eras[0].from.slice(0, 4) + "-01-01";
@@ -799,18 +881,18 @@ function applyEnrichment(stats, e, guard, dropped = [], paths, onMatch) {
       return;
     }
     seen.add(key2);
-    rapidFire.push({ stat: fact.stat, line: tier(fact.line, path + ".line", "") });
+    rapidFire.push({ stat: fact.stat, line: tier2(fact.line, path + ".line", "") });
   });
   const result = { schemaVersion: 1, topics, eras, rapidFire };
   if (e.title) {
     result.title = {
-      text: safe(e.title.text, "title.text", fallbackTitle(stats)),
-      why: tier(e.title.why, "title.why", "")
+      text: safe(e.title.text, "title.text", fallbackTitle(stats2)),
+      why: tier2(e.title.why, "title.why", "")
     };
     if (e.title.emoji) result.title.emoji = safe(e.title.emoji, "title.emoji", copy.emoji);
   }
-  if (e.growth) result.growth = tier(e.growth, "growth", "");
-  if (e.bigOne) result.bigOne = tier(e.bigOne, "bigOne", "");
+  if (e.growth) result.growth = tier2(e.growth, "growth", "");
+  if (e.bigOne) result.bigOne = tier2(e.bigOne, "bigOne", "");
   return result;
 }
 
@@ -846,10 +928,10 @@ function localClock(timeZone) {
     hourCycle: "h23"
   });
   return (ts) => {
-    const { year, month, day, hour, minute } = Object.fromEntries(
+    const { year, month, day, hour: hour2, minute } = Object.fromEntries(
       format.formatToParts(ts).map((part) => [part.type, part.value])
     );
-    return { date: `${year}-${month}-${day}`, hour: Number(hour), minute: Number(minute) };
+    return { date: `${year}-${month}-${day}`, hour: Number(hour2), minute: Number(minute) };
   };
 }
 function calendar(year) {
@@ -878,16 +960,16 @@ async function* readJsonl(path, onBad) {
   let lineNo = 0;
   for await (const line of lines(path)) {
     lineNo++;
-    const text = line.endsWith("\r") ? line.slice(0, -1) : line;
-    if (!text.trim()) continue;
-    let record3;
+    const text2 = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!text2.trim()) continue;
+    let record4;
     try {
-      record3 = JSON.parse(text);
+      record4 = JSON.parse(text2);
     } catch {
       onBad(lineNo);
       continue;
     }
-    yield record3;
+    yield record4;
   }
 }
 
@@ -896,35 +978,51 @@ var source = "claude-code";
 var isRow = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var count = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
 var name = (v) => typeof v === "string" && v.length ? v : void 0;
-async function* transcripts(dir) {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+function unreadable(error, warn) {
+  if (!isRow(error) || error.code !== "ELOOP" && error.code !== "EACCES") throw error;
+  warn("Skipped unreadable Claude Code source");
+}
+async function* transcripts(dir, warn) {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error) => {
+    unreadable(error, warn);
+    return [];
+  });
+  for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* transcripts(path);
-    else if (entry.name.endsWith(".jsonl") && (entry.isFile() || await isSource(path))) yield path;
+    if (entry.isDirectory()) yield* transcripts(path, warn);
+    else if (entry.name.endsWith(".jsonl") && (entry.isFile() || await isSource(path, warn))) yield path;
   }
 }
-async function isSource(path, directory = false) {
+async function isSource(path, warn, directory = false) {
   try {
     const info = await stat(path);
     return directory ? info.isDirectory() : info.isFile();
   } catch (error) {
     if (isRow(error) && error.code === "ENOENT") return false;
-    throw error;
+    unreadable(error, warn);
+    return false;
   }
 }
 async function* records(dir, warn) {
+  async function* rows(path, kind) {
+    try {
+      yield* readJsonl(path, (n) => warn("Invalid Claude Code " + kind + " line " + n));
+    } catch (error) {
+      unreadable(error, warn);
+    }
+  }
   const projects = join(dir, "projects");
   const history = join(dir, "history.jsonl");
-  if (await isSource(projects, true)) {
-    for await (const path of transcripts(projects)) {
-      for await (const row of readJsonl(path, (n) => warn("Invalid Claude Code transcript line " + n))) {
+  if (await isSource(projects, warn, true)) {
+    for await (const path of transcripts(projects, warn)) {
+      for await (const row of rows(path, "transcript")) {
         if (isRow(row) && (row.type === "user" || row.type === "assistant"))
           yield { row, history: false, cwd: name(row.cwd) };
       }
     }
   }
-  if (await isSource(history)) {
-    for await (const row of readJsonl(history, (n) => warn("Invalid Claude Code history line " + n))) {
+  if (await isSource(history, warn)) {
+    for await (const row of rows(history, "history")) {
       if (isRow(row) && typeof row.display === "string")
         yield { row, history: true, cwd: name(row.project) };
     }
@@ -952,13 +1050,13 @@ function* assistantEvents(base, message, messages3, tools) {
   if (messageKey && !messages3.has(messageKey)) {
     messages3.add(messageKey);
     const usage3 = message.usage;
-    const tokens = isRow(usage3) ? {
+    const tokens2 = isRow(usage3) ? {
       input: count(usage3.input_tokens),
       output: count(usage3.output_tokens),
       cacheWrite: count(usage3.cache_creation_input_tokens),
       cacheRead: count(usage3.cache_read_input_tokens)
     } : void 0;
-    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens };
+    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens: tokens2 };
   }
   if (!Array.isArray(message.content)) return;
   for (const item of message.content) {
@@ -984,7 +1082,7 @@ function splitTokens(total, usage3) {
 }
 async function* cacheEvents(dir, opts, transcriptDates, covered) {
   const path = join(dir, "stats-cache.json");
-  if (!await isSource(path)) return;
+  if (!await isSource(path, opts.onWarn)) return;
   let cache;
   try {
     cache = JSON.parse(await readFile(path, "utf8"));
@@ -994,7 +1092,7 @@ async function* cacheEvents(dir, opts, transcriptDates, covered) {
   }
   if (!isRow(cache)) return;
   const usage3 = isRow(cache.modelUsage) ? cache.modelUsage : {};
-  const available = new Set(calendar(opts.year).filter((date3) => !transcriptDates.has(date3)));
+  const available = new Set(calendar(opts.year).filter((date4) => !transcriptDates.has(date4)));
   function* days(rows) {
     if (!Array.isArray(rows)) return;
     for (const row of rows) {
@@ -1004,18 +1102,19 @@ async function* cacheEvents(dir, opts, transcriptDates, covered) {
       yield { row, base, date: row.date };
     }
   }
-  for (const { row, base, date: date3 } of days(cache.dailyModelTokens)) {
+  for (const { row, base, date: date4 } of days(cache.dailyModelTokens)) {
     if (!isRow(row.tokensByModel)) continue;
     for (const [model, amount] of Object.entries(row.tokensByModel)) {
+      if (model === "<synthetic>") continue;
       const total = count(amount);
       if (!total) continue;
-      covered.add(date3);
+      covered.add(date4);
       yield { ...base, kind: "assistant", model, tokens: splitTokens(total, usage3[model]) };
     }
   }
-  for (const { row, base, date: date3 } of days(cache.dailyActivity)) {
+  for (const { row, base, date: date4 } of days(cache.dailyActivity)) {
     const calls = count(row.toolCallCount);
-    if (calls || count(row.sessionCount)) covered.add(date3);
+    if (calls || count(row.sessionCount)) covered.add(date4);
     for (let i2 = 0; i2 < calls; i2++) yield { ...base, kind: "tool", tool: "other" };
   }
 }
@@ -1034,7 +1133,7 @@ async function* claudeCodeEvents(claudeDir, opts) {
     if (typeof row.timestamp !== "string" && typeof row.timestamp !== "number") continue;
     const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : row.timestamp;
     if (new Date(ts).getFullYear() !== opts.year) continue;
-    const { date: date3 } = clock(ts);
+    const { date: date4 } = clock(ts);
     const base = {
       source,
       ts,
@@ -1043,7 +1142,7 @@ async function* claudeCodeEvents(claudeDir, opts) {
     };
     const message = !history && isRow(row.message) ? row.message : void 0;
     if (!history && row.type === "assistant") {
-      if (!message) continue;
+      if (!message || message.model === "<synthetic>") continue;
       let emitted = false;
       for (const event of assistantEvents(base, message, messages3, tools)) {
         emitted = true;
@@ -1056,30 +1155,37 @@ async function* claudeCodeEvents(claudeDir, opts) {
         const origin = isRow(row.origin) ? row.origin.kind : void 0;
         if (origin !== void 0 && origin !== "human") continue;
       }
-      const text = userText(history ? row.display : message?.content);
-      const start = text.trimStart();
+      const text2 = userText(history ? row.display : message?.content);
+      const start = text2.trimStart();
       if (!start || /^<(command-name|local-command-stdout|task-notification|command-message)>/.test(start)) continue;
       if (start.startsWith("[Request interrupted by user")) {
         if (history) continue;
         yield { ...base, kind: "interrupt" };
       } else {
-        yield { ...base, kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
+        yield { ...base, kind: "prompt", ...history && { historyOnly: true }, phraseHits: countPhrases(text2), ...opts.includeText ? { text: text2 } : {} };
       }
     }
-    covered.add(date3);
-    if (!history) transcriptDates.add(date3);
+    covered.add(date4);
+    if (!history) transcriptDates.add(date4);
   }
   yield* cacheEvents(claudeDir, opts, transcriptDates, covered);
   if (covered.size) {
     const sorted = [...covered].sort();
-    const transcriptFrom = sorted.find((date3) => transcriptDates.has(date3));
-    opts.onCoverage({ from: sorted[0], to: sorted[sorted.length - 1], ...transcriptFrom && { transcriptFrom } });
+    const transcriptFrom = sorted.find((date4) => transcriptDates.has(date4));
+    const to = sorted[sorted.length - 1];
+    const transcriptTo = [...transcriptDates].sort().at(-1);
+    opts.onCoverage({
+      from: sorted[0],
+      to,
+      ...transcriptFrom && { transcriptFrom },
+      ...transcriptTo && transcriptTo < to && { transcriptTo }
+    });
   }
 }
 
 // src/core/sources/codex.ts
 import { createHash as createHash2 } from "node:crypto";
-import { readdir as readdir2 } from "node:fs/promises";
+import { open, readdir as readdir2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { basename as basename2, dirname as dirname2, join as join2 } from "node:path";
 var source2 = "codex";
@@ -1098,11 +1204,36 @@ async function* transcripts2(dir) {
     else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield path;
   }
 }
+async function mayReachYear(path, year) {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    const bytes3 = Buffer.alloc(Math.min(size, 8192));
+    const { bytesRead } = await file.read(bytes3, 0, bytes3.length, size - bytes3.length);
+    const line = bytes3.toString("utf8", 0, bytesRead).trimEnd().split("\n").at(-1);
+    if (!line || bytesRead !== bytes3.length) return true;
+    try {
+      const row = JSON.parse(line);
+      if (isRow2(row) && typeof row.timestamp === "string")
+        return !(new Date(row.timestamp).getFullYear() < year);
+    } catch {
+    }
+    return true;
+  } finally {
+    await file.close();
+  }
+}
 async function* rollouts(dir, year) {
   const sessions = join2(dir, "sessions");
-  for (let day = 25; day <= 31; day++)
-    yield* transcripts2(join2(sessions, String(year - 1), "12", String(day)));
-  yield* transcripts2(join2(sessions, String(year)));
+  const years = await readdir2(sessions).catch((error) => {
+    if (isRow2(error) && error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const folder of years.sort()) {
+    if (!/^\d{4}$/.test(folder) || Number(folder) > year) continue;
+    for await (const path of transcripts2(join2(sessions, folder)))
+      if (Number(folder) === year || await mayReachYear(path, year)) yield path;
+  }
 }
 async function codexCwds(codexDir, year = (/* @__PURE__ */ new Date()).getFullYear()) {
   const paths = /* @__PURE__ */ new Set();
@@ -1186,13 +1317,13 @@ async function* fileEvents(path, home, opts, totals) {
       reviewing = payload.type === "entered_review_mode";
       continue;
     }
-    const tokens = event && payload.type === "token_count" ? usageDelta(payload.info, sessionKey, totals) : void 0;
+    const tokens2 = event && payload.type === "token_count" ? usageDelta(payload.info, sessionKey, totals) : void 0;
     if (typeof row.timestamp !== "string") continue;
     const ts = Date.parse(row.timestamp);
     if (new Date(ts).getFullYear() !== opts.year) continue;
     let detail;
-    if (tokens) {
-      detail = { kind: "assistant", model, tokens };
+    if (tokens2) {
+      detail = { kind: "assistant", model, tokens: tokens2 };
     } else if (!event && (payload.type === "function_call" || payload.type === "custom_tool_call")) {
       detail = { kind: "tool", tool: name2(payload.name) ?? "other" };
     } else if (!event && (payload.type === "web_search_call" || payload.type === "tool_search_call")) {
@@ -1201,9 +1332,9 @@ async function* fileEvents(path, home, opts, totals) {
       detail = { kind: "interrupt" };
     } else {
       if (!event || !interactive || !userTurn || spawned || reviewing) continue;
-      const text = userText2(payload);
-      if (!text?.trim() || injected.test(text.trimStart())) continue;
-      detail = { kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
+      const text2 = userText2(payload);
+      if (!text2?.trim() || injected.test(text2.trimStart())) continue;
+      detail = { kind: "prompt", phraseHits: countPhrases(text2), ...opts.includeText ? { text: text2 } : {} };
     }
     yield { source: source2, sessionKey, ts, project: cwd ? projectLabel(cwd, home, opts.labels) : void 0, ...detail };
   }
@@ -1238,6 +1369,7 @@ function matcher(keywords) {
 async function countTopics(e, events) {
   const topics = e.topics.map((topic) => ({ ...topic, count: 0 }));
   if (!topics.length) return { ...e, topics };
+  const categories2 = /* @__PURE__ */ new Map();
   const counters = topics.map((topic) => ({ topic, pattern: matcher(topic.match), seen: /* @__PURE__ */ new Set() }));
   for await (const event of events) {
     if (event.kind !== "prompt") continue;
@@ -1246,9 +1378,13 @@ async function countTopics(e, events) {
       if (!pattern.test(event.text ?? "") && !pattern.test(event.title ?? "")) continue;
       seen.add(event.sessionKey);
       topic.count++;
+      const keys2 = categories2.get(topic.category) ?? /* @__PURE__ */ new Set();
+      keys2.add(event.sessionKey);
+      categories2.set(topic.category, keys2);
     }
   }
-  return { ...e, topics };
+  const categoryCounts = Object.fromEntries([...categories2].map(([category, keys2]) => [category, keys2.size]));
+  return { ...e, topics, categoryCounts };
 }
 
 // node_modules/.pnpm/@streamparser+json@0.0.26/node_modules/@streamparser/json/dist/mjs/utils/bufferedString.js
@@ -3598,12 +3734,12 @@ async function hash(value) {
   const digest2 = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest2, 0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function* webEvents(source3, input, opts, read) {
+async function* webEvents(source4, input, opts, read) {
   const ranges = /* @__PURE__ */ new Map();
   for await (const row of conversationRows(input)) {
     const conversation = isRow3(row) && read(row, opts);
     if (!conversation) {
-      opts.onWarn("Invalid " + source3 + " conversation");
+      opts.onWarn("Invalid " + source4 + " conversation");
       continue;
     }
     const seen = /* @__PURE__ */ new Set();
@@ -3613,20 +3749,20 @@ async function* webEvents(source3, input, opts, read) {
       const { ts, kind, id } = message;
       const year = new Date(ts).getFullYear();
       if (!Number.isFinite(year)) {
-        opts.onWarn("Invalid " + source3 + " timestamp");
+        opts.onWarn("Invalid " + source4 + " timestamp");
         continue;
       }
       if (opts.year !== "all" && year !== opts.year) continue;
       if (seen.has(id)) continue;
       seen.add(id);
-      sessionKey ??= await hash(source3 + ":" + conversation.id);
-      const range = ranges.get(year);
-      if (range) {
-        range.first = Math.min(range.first, ts);
-        range.last = Math.max(range.last, ts);
+      sessionKey ??= await hash(source4 + ":" + conversation.id);
+      const range2 = ranges.get(year);
+      if (range2) {
+        range2.first = Math.min(range2.first, ts);
+        range2.last = Math.max(range2.last, ts);
       } else ranges.set(year, { first: ts, last: ts });
-      const messageKey = await hash(JSON.stringify([salt, source3, conversation.id, id]));
-      const event = { source: source3, sessionKey, ts, kind, messageKey };
+      const messageKey = await hash(JSON.stringify([salt, source4, conversation.id, id]));
+      const event = { source: source4, sessionKey, ts, kind, messageKey };
       if (kind === "assistant") {
         if (message.model) event.model = message.model;
       } else if (opts.includeText) {
@@ -3727,12 +3863,12 @@ async function* importEvents(files, options2) {
     let onCoverage2 = function({ from, to }) {
       dates = from + " to " + to;
       const previous = ranges.get(kind);
-      const coverage = {
+      const coverage2 = {
         from: previous && previous.from < from ? previous.from : from,
         to: previous && previous.to > to ? previous.to : to
       };
-      ranges.set(kind, coverage);
-      opts.onCoverage(coverage);
+      ranges.set(kind, coverage2);
+      opts.onCoverage(coverage2);
     };
     var onCoverage = onCoverage2;
     const { kind, conversations } = await openExport(exportInput(file));
@@ -3754,26 +3890,39 @@ async function* importEvents(files, options2) {
 }
 
 // src/cli/build.ts
-import { mkdir as mkdir3, readFile as readFile4, writeFile as writeFile2 } from "node:fs/promises";
+import { chmod, mkdir as mkdir3, readFile as readFile4 } from "node:fs/promises";
 import { join as join6 } from "node:path";
 
 // src/core/badges.ts
+var badgeNames = /* @__PURE__ */ new Map([
+  ["streak7", "Seven Day Streak"],
+  ["streak30", "Thirty Day Streak"],
+  ["centurion", "Centurion"],
+  ["fullCalendar", "Full Calendar"],
+  ["midnightOil", "Midnight Oil"],
+  ["longHaul", "Long Haul"],
+  ["modelCollector", "Model Collector"],
+  ["toolbox", "Toolbox"],
+  ["bilingual", "Bilingual"],
+  ["commitMachine", "Commit Machine"],
+  ["polite", "Polite"]
+]);
 function computeBadges(s) {
   const badges = [];
-  function award(id, name4, value, threshold) {
-    if (value >= threshold) badges.push({ id, name: name4, value });
+  function award(id, value, threshold) {
+    if (value >= threshold) badges.push({ id, name: badgeNames.get(id), value });
   }
-  award("streak7", "Seven Day Streak", s.longestStreak.days, 7);
-  award("streak30", "Thirty Day Streak", s.longestStreak.days, 30);
-  award("centurion", "Centurion", s.activeDays, 100);
-  award("fullCalendar", "Full Calendar", s.months.filter((n) => n > 0).length, 12);
-  award("midnightOil", "Midnight Oil", s.midnightDays ?? 0, 20);
-  award("longHaul", "Long Haul", s.longestSession.minutes, 240);
-  award("modelCollector", "Model Collector", new Set(s.models.filter((m) => m.name !== "unknown").map((m) => m.family)).size, 4);
-  award("toolbox", "Toolbox", s.toolCalls, 1e3);
-  award("bilingual", "Bilingual", [s.bySource["claude-code"], s.bySource.codex].filter((x2) => x2.sessions > 0).length, 2);
-  award("commitMachine", "Commit Machine", s.commits.count, 1e3);
-  if (s.prompts) award("polite", "Polite", 100 * s.phrases.thanks / s.prompts, 5);
+  award("streak7", s.longestStreak.days, 7);
+  award("streak30", s.longestStreak.days, 30);
+  award("centurion", s.activeDays, 100);
+  award("fullCalendar", s.months.filter((n) => n > 0).length, 12);
+  award("midnightOil", s.midnightDays ?? 0, 20);
+  award("longHaul", s.longestSession.minutes, 240);
+  award("modelCollector", new Set(s.models.filter((m) => m.name !== "unknown").map((m) => m.family)).size, 4);
+  award("toolbox", s.toolCalls, 1e3);
+  award("bilingual", [s.bySource["claude-code"], s.bySource.codex].filter((x2) => x2.sessions > 0).length, 2);
+  award("commitMachine", s.commits.count, 1e3);
+  if (s.prompts) award("polite", 100 * s.phrases.thanks / s.prompts, 5);
   return badges;
 }
 
@@ -4037,8 +4186,8 @@ var defaultPricing = pricing_default;
 function priceFor(model, t) {
   return t.models.find((row) => new RegExp(row.match, "i").test(model));
 }
-function costUsd(tokens, p) {
-  return (tokens.input * p.input + tokens.output * p.output + tokens.cacheWrite * p.cacheWrite + tokens.cacheRead * p.cacheRead) / 1e6;
+function costUsd(tokens2, p) {
+  return (tokens2.input * p.input + tokens2.output * p.output + tokens2.cacheWrite * p.cacheWrite + tokens2.cacheRead * p.cacheRead) / 1e6;
 }
 
 // src/core/stats-builder.ts
@@ -4101,28 +4250,31 @@ var StatsBuilder = class {
       phrases: { thanks: 0, please: 0, sorry: 0, wait: 0, perfect: 0, wtf: 0, lgtm: 0, again: 0 }
     };
   }
-  setCoverage(source3, coverage) {
-    this.raw.coverage[source3] = { ...coverage };
+  setCoverage(source4, coverage2) {
+    this.raw.coverage[source4] = { ...coverage2 };
   }
   warn(msg) {
     this.raw.warnings.push(msg);
   }
-  include(list, key2) {
-    let seen = this.members.get(list);
-    if (!seen) this.members.set(list, seen = /* @__PURE__ */ new Set());
+  include(list2, key2) {
+    let seen = this.members.get(list2);
+    if (!seen) this.members.set(list2, seen = /* @__PURE__ */ new Set());
     if (seen.has(key2)) return;
     seen.add(key2);
-    list.push(key2);
+    list2.push(key2);
   }
   add(e) {
-    const { date: date3, hour } = this.clock(e.ts);
+    const { date: date4, hour: hour2 } = this.clock(e.ts);
     const raw = this.raw;
-    if (!date3.startsWith(`${raw.year}-`)) return;
+    if (!date4.startsWith(`${raw.year}-`)) return;
     if (e.kind === "commit") {
       if (!e.commit || this.commits.has(e.commit.key)) return;
       this.commits.add(e.commit.key);
       const project2 = raw.projects[e.project ?? "unknown"] ??= newProject();
       project2.commitKeys.push(e.commit.key);
+      const { added, deleted } = e.commit;
+      const lines2 = project2.commitLines ??= /* @__PURE__ */ Object.create(null);
+      lines2[e.commit.key] = { added, deleted };
       project2.added += e.commit.added;
       project2.deleted += e.commit.deleted;
       return;
@@ -4132,9 +4284,9 @@ var StatsBuilder = class {
       if (this.messages.has(key2)) return;
       this.messages.add(key2);
     }
-    const { sessionKey, ts, source: source3 } = e;
-    const day = raw.days[date3] ??= newDay();
-    const session = raw.sessions[sessionKey] ??= { source: source3, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 };
+    const { sessionKey, ts, source: source4 } = e;
+    const day = raw.days[date4] ??= newDay();
+    const session = raw.sessions[sessionKey] ??= { source: source4, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 };
     session.first = Math.min(session.first, ts);
     session.last = Math.max(session.last, ts);
     if (e.project !== void 0) session.project ??= e.project;
@@ -4147,14 +4299,15 @@ var StatsBuilder = class {
     switch (e.kind) {
       case "prompt":
         day.prompts++;
-        day.bySource[source3]++;
-        if (hour < 5) day.midnightPrompt = true;
-        raw.hours[hour]++;
+        day.bySource[source4]++;
+        if (hour2 < 5) day.midnightPrompt = true;
+        raw.hours[hour2]++;
         session.prompts++;
+        if (e.historyOnly) session.historyOnly = true;
         if (project) {
-          this.include(project.days, date3);
+          this.include(project.days, date4);
           project.prompts++;
-          project.hours[hour]++;
+          project.hours[hour2]++;
         }
         if (e.phraseHits) {
           for (const key2 of phraseKeys) raw.phrases[key2] += e.phraseHits[key2] ?? 0;
@@ -4170,6 +4323,7 @@ var StatsBuilder = class {
       }
       case "interrupt":
         day.interrupts++;
+        session.interrupts = (session.interrupts ?? 0) + 1;
         break;
       case "assistant": {
         day.assistant++;
@@ -4180,7 +4334,7 @@ var StatsBuilder = class {
         if (!e.tokens) break;
         addTokens(usage3, e.tokens);
         addTokens(day.tokens, e.tokens);
-        const sourceModels = raw.tokensBySource[source3] ??= /* @__PURE__ */ Object.create(null);
+        const sourceModels = raw.tokensBySource[source4] ??= /* @__PURE__ */ Object.create(null);
         addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
         if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens);
         break;
@@ -4195,18 +4349,18 @@ var StatsBuilder = class {
       times.sort((a, b) => a - b);
       let active = 0;
       for (let i2 = 0; i2 < times.length; i2++) {
-        const { date: date3, hour, minute } = this.clock(times[i2]);
-        const slot = hour * 4 + Math.floor(minute / 15);
-        slots.set(date3, (slots.get(date3) ?? 0n) | 1n << BigInt(slot));
+        const { date: date4, hour: hour2, minute } = this.clock(times[i2]);
+        const slot = hour2 * 4 + Math.floor(minute / 15);
+        slots.set(date4, (slots.get(date4) ?? 0n) | 1n << BigInt(slot));
         if (!i2) continue;
         const gap = times[i2] - times[i2 - 1];
         if (gap === 0 || gap > 30 * 6e4) continue;
         active += gap;
-        this.raw.days[date3].minutes += gap / 6e4;
+        this.raw.days[date4].minutes += gap / 6e4;
       }
       this.raw.sessions[key2].minutes = active / 6e4;
     }
-    for (const [date3, bits2] of slots) this.raw.days[date3].slots = bits2.toString(16).padStart(24, "0");
+    for (const [date4, bits2] of slots) this.raw.days[date4].slots = bits2.toString(16).padStart(24, "0");
     return this.raw;
   }
 };
@@ -4221,7 +4375,7 @@ var families = [
   [/^gpt-.*-sol/i, "gpt-sol"],
   [/^gpt-.*-astra/i, "gpt-astra"],
   [/^gpt-/i, "gpt"],
-  [/^o/i, "o"]
+  [/^o\d/i, "o"]
 ];
 var categories = /* @__PURE__ */ new Map([
   ["Edit", "edit"],
@@ -4259,9 +4413,9 @@ function costs(raw, table) {
   const prices = new Map(Object.entries(raw.models).filter(([, t]) => t.input || t.output || t.cacheRead || t.cacheWrite).map(([name4]) => [name4, priceFor(name4, table)]));
   function subtotal(models) {
     let usd = 0;
-    for (const [name4, tokens] of Object.entries(models)) {
+    for (const [name4, tokens2] of Object.entries(models)) {
       const price = prices.get(name4);
-      if (price) usd += costUsd(tokens, price);
+      if (price) usd += costUsd(tokens2, price);
     }
     return usd;
   }
@@ -4272,19 +4426,19 @@ function costs(raw, table) {
       cost.usd += cost.byModel[name4];
     }
   }
-  for (const source3 of sources) cost.bySource[source3] = subtotal(raw.tokensBySource?.[source3] ?? {});
+  for (const source4 of sources) cost.bySource[source4] = subtotal(raw.tokensBySource?.[source4] ?? {});
   for (const [label, project] of Object.entries(raw.projects))
     cost.byProject[label] = subtotal(project.tokensByModel);
   return cost;
 }
 function usage(raw) {
-  const tokens = { ...emptyTokens(), total: 0 };
-  const models = Object.entries(raw.models).map(([name4, { messages: messages3, ...counts }]) => {
-    addTokens(tokens, counts);
+  const tokens2 = { ...emptyTokens(), total: 0 };
+  const models = Object.entries(raw.models).map(([name4, { messages: messages3, ...counts2 }]) => {
+    addTokens(tokens2, counts2);
     const family = families.find(([pattern]) => pattern.test(name4))?.[1] ?? "other";
-    return { name: name4, family, tokens: counts, messages: messages3 };
+    return { name: name4, family, tokens: counts2, messages: messages3 };
   });
-  tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
+  tokens2.total = tokens2.input + tokens2.output + tokens2.cacheRead + tokens2.cacheWrite;
   const toolCategories = {
     edit: 0,
     read: 0,
@@ -4299,33 +4453,36 @@ function usage(raw) {
     if (name4.startsWith("mcp__")) mcpToolCalls += count3;
     toolCategories[categories.get(name4) ?? "other"] += count3;
   }
-  return { tokens, models, toolCategories, mcpToolCalls };
+  return { tokens: tokens2, models, toolCategories, mcpToolCalls };
 }
 function growth(raw, dates) {
+  const { since, until, comparable } = transcriptCoverage(raw.coverage);
+  const span = dates.filter((d) => d >= since && d <= until);
+  const clock = localClock(raw.timeZone);
   function window(days) {
-    const sessions = /* @__PURE__ */ new Set();
-    let minutes = 0, prompts = 0, tools = 0, interrupts = 0;
-    for (const date3 of days) {
-      const day = raw.days[date3];
-      if (!day) continue;
-      for (const key2 of day.sessions) if (raw.sessions[key2]?.prompts > 0) sessions.add(key2);
-      minutes += day.minutes;
-      prompts += day.prompts;
-      tools += day.tools;
-      interrupts += day.interrupts;
+    let count3 = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0;
+    if (!comparable || span.length < 2 * growthDays) return { count: count3, minutes, prompts, tools, interrupts };
+    for (const s of Object.values(raw.sessions)) {
+      if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue;
+      if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue;
+      count3++;
+      minutes += s.minutes;
+      prompts += s.prompts;
+      tools += s.tools;
+      interrupts += s.interrupts ?? 0;
     }
-    return {
-      sessionMinutes: sessions.size ? minutes / sessions.size : 0,
-      autonomy: prompts ? tools / prompts : 0,
-      interruptsPerSession: sessions.size ? interrupts / sessions.size : 0
-    };
+    return { count: count3, minutes, prompts, tools, interrupts };
   }
-  const early = window(dates.slice(0, 90));
-  const late = window(dates.slice(-90));
+  const early = window(span.slice(0, growthDays));
+  const late = window(span.slice(-growthDays));
+  function compare2(metric, denominator) {
+    if (!early[denominator] || !late[denominator]) return { early: 0, late: 0 };
+    return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] };
+  }
   return {
-    sessionMinutes: { early: early.sessionMinutes, late: late.sessionMinutes },
-    autonomy: { early: early.autonomy, late: late.autonomy },
-    interruptsPerSession: { early: early.interruptsPerSession, late: late.interruptsPerSession }
+    sessionMinutes: compare2("minutes", "count"),
+    autonomy: compare2("tools", "prompts"),
+    interruptsPerSession: compare2("interrupts", "count")
   };
 }
 function countSessions(raw) {
@@ -4336,45 +4493,45 @@ function countSessions(raw) {
 function activity(raw) {
   const dates = calendar(raw.year);
   const observed = Object.keys(raw.days).sort();
-  const coverage = Object.values(raw.coverage);
-  const covered = coverage.length ? dates.filter((date3) => coverage.some((c) => c.from <= date3 && date3 <= c.to)) : dates.filter((date3) => date3 >= observed[0] && date3 <= observed[observed.length - 1]);
-  const daily = dates.map((date3) => raw.days[date3]?.prompts ?? 0);
+  const coverage2 = Object.values(raw.coverage);
+  const covered = coverage2.length ? dates.filter((date4) => coverage2.some((c) => c.from <= date4 && date4 <= c.to)) : dates.filter((date4) => date4 >= observed[0] && date4 <= observed[observed.length - 1]);
+  const daily = dates.map((date4) => raw.days[date4]?.prompts ?? 0);
   const months = Array(12).fill(0);
   let activeDays = 0, midnightDays = 0, prompts = 0, toolCalls = 0, interrupts = 0;
   let run2 = 0, currentStreak = 0;
   let longestStreak = { days: 0, from: "", to: "" };
   let totalMinutes = 0;
   let biggestDay = { date: "", prompts: 0, activeMinutes: 0 };
-  const bySource = Object.fromEntries(sources.map((source3) => [source3, { prompts: 0, sessions: 0, agentRuns: 0, share: 0 }]));
-  for (const [i2, date3] of dates.entries()) {
-    const day = raw.days[date3];
+  const bySource = Object.fromEntries(sources.map((source4) => [source4, { prompts: 0, sessions: 0, agentRuns: 0, share: 0 }]));
+  for (const [i2, date4] of dates.entries()) {
+    const day = raw.days[date4];
     if (day) {
       prompts += day.prompts;
       toolCalls += day.tools;
       interrupts += day.interrupts;
       if (day.midnightPrompt) midnightDays++;
-      for (const source3 of sources) bySource[source3].prompts += day.bySource[source3];
+      for (const source4 of sources) bySource[source4].prompts += day.bySource[source4];
       const activeMinutes = BigInt("0x" + day.slots).toString(2).replaceAll("0", "").length * 15;
       totalMinutes += activeMinutes;
       if (day.prompts > biggestDay.prompts)
-        biggestDay = { date: date3, prompts: day.prompts, activeMinutes };
+        biggestDay = { date: date4, prompts: day.prompts, activeMinutes };
     }
     if (daily[i2]) {
       activeDays++;
-      months[Number(date3.slice(5, 7)) - 1] += daily[i2];
+      months[Number(date4.slice(5, 7)) - 1] += daily[i2];
       run2++;
       if (run2 > longestStreak.days)
-        longestStreak = { days: run2, from: dates[i2 - run2 + 1], to: date3 };
+        longestStreak = { days: run2, from: dates[i2 - run2 + 1], to: date4 };
     } else run2 = 0;
-    if (date3 === covered.at(-1)) currentStreak = run2;
+    if (date4 === covered.at(-1)) currentStreak = run2;
   }
   let longestSession = { minutes: 0, prompts: 0 };
-  for (const { source: source3, minutes = 0, prompts: prompts2, project } of Object.values(raw.sessions)) {
+  for (const { source: source4, minutes = 0, prompts: prompts2, project } of Object.values(raw.sessions)) {
     if (prompts2 === 0) {
-      bySource[source3].agentRuns++;
+      bySource[source4].agentRuns++;
       continue;
     }
-    bySource[source3].sessions++;
+    bySource[source4].sessions++;
     if (minutes > longestSession.minutes || minutes === longestSession.minutes && prompts2 > longestSession.prompts)
       longestSession = { minutes, prompts: prompts2, project };
   }
@@ -4398,7 +4555,7 @@ function activity(raw) {
     longestSession,
     hours: raw.hours,
     peakHours,
-    growth: growth(raw, covered)
+    growth: growth(raw, dates)
   };
 }
 function derive(raw, pricing) {
@@ -4422,7 +4579,7 @@ function derive(raw, pricing) {
       costUsd: cost.byProject[label]
     };
   }).sort((a, b) => b.activeDays - a.activeDays);
-  const stats = {
+  const stats2 = {
     ...activity(raw),
     ...usage(raw),
     projects,
@@ -4432,13 +4589,57 @@ function derive(raw, pricing) {
     coverage: raw.coverage,
     badges: []
   };
-  stats.badges = computeBadges(stats);
-  return stats;
+  stats2.badges = computeBadges(stats2);
+  return stats2;
+}
+
+// src/core/stats-file.ts
+import { createHash as createHash3, randomUUID } from "node:crypto";
+import { readFile as readFile2, writeFile, rename, rm } from "node:fs/promises";
+import { hostname } from "node:os";
+
+// src/core/parse-stats.ts
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function hasAggregates(raw) {
+  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
+}
+function parseStatsFile(file) {
+  if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
+    throw new Error("Invalid stats file kind. Expected yearwoven.stats");
+  if (!("schemaVersion" in file) || file.schemaVersion !== 1)
+    throw new Error("Unsupported stats file schemaVersion. Expected 1");
+  if (!("machine" in file) || typeof file.machine !== "string" || "machines" in file && (!Array.isArray(file.machines) || !file.machines.length || !file.machines.every((id) => typeof id === "string" && id.length)) || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
+    throw new Error("Incomplete yearwoven.stats file");
+  const stats2 = file;
+  return { ...stats2, machines: stats2.machines ?? [stats2.machine] };
+}
+
+// src/core/stats-file.ts
+function machineId() {
+  return createHash3("sha256").update(hostname()).digest("hex").slice(0, 8);
+}
+function createStatsFile(raw, tool, machines) {
+  const machine = machineId();
+  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, machines: machines ?? [machine], generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
+}
+async function writeStatsFile(path, f) {
+  await writePrivate(path, JSON.stringify(f) + "\n");
+}
+async function writePrivate(path, text2) {
+  const temp = path + "." + randomUUID();
+  try {
+    await writeFile(temp, text2, { flag: "wx", mode: 384 });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 // src/core/scrub.ts
 var marker = "\xABredacted\xBB";
-var normalize = (text) => text.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
+var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
 var phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
@@ -4457,6 +4658,10 @@ function looksLikeToken(value) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
 var patterns2 = [
+  /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
+  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
+  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
+  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -4471,25 +4676,21 @@ var patterns2 = [
   longToken,
   assignment
 ];
-function identityPattern({ redact = [] } = {}, flags = "giu") {
+function identityPattern({ redact = [] } = {}) {
   const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length);
   if (!terms.length) return;
   const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", flags);
-}
-function createIdentityMatcher(options2) {
-  const pattern = identityPattern(options2, "iu");
-  return (label) => pattern?.test(normalize(label)) ?? false;
+  return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", "giu");
 }
 function createScrubber(options2) {
   const identity = identityPattern(options2);
   const checks = identity ? [...patterns2, identity] : patterns2;
   return (raw) => {
-    const text = normalize(raw);
+    const text2 = normalize(raw);
     const ranges = [];
     for (const pattern of checks) {
       let match;
-      while (match = pattern.exec(text)) {
+      while (match = pattern.exec(text2)) {
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
@@ -4499,10 +4700,10 @@ function createScrubber(options2) {
     }
     let result = "", offset = 0;
     for (const { start, end } of ranges.sort((a, b) => a.start - b.start)) {
-      if (start >= offset) result += text.slice(offset, start) + marker;
+      if (start >= offset) result += text2.slice(offset, start) + marker;
       offset = Math.max(offset, end);
     }
-    return result + text.slice(offset);
+    return result + text2.slice(offset);
   };
 }
 
@@ -4518,29 +4719,29 @@ function compareSamples(a, b) {
 }
 function sampler(seed, options2) {
   const clean = createScrubber(options2);
-  const privateLabel = createIdentityMatcher(options2);
+  const privateLabel = (label) => clean(label) !== label;
   const months = Array.from({ length: 12 }, () => ({ unique: /* @__PURE__ */ new Map(), count: 0 }));
   const projects = /* @__PURE__ */ new Map();
   function excerpt(raw) {
     const line = raw.split(/[\r\n\u2028\u2029]/, 1)[0].trim();
     if ([...line].length < 12) return "";
-    const text = [...clean(line)].slice(0, 120).join("").replace(/«[^»]*$/, "").trim();
-    return [...text].length >= 12 ? text : "";
+    const text2 = [...clean(line)].slice(0, 120).join("").replace(/«[^»]*$/, "").trim();
+    return [...text2].length >= 12 ? text2 : "";
   }
-  function addProject(label, text) {
+  function addProject(label, text2) {
     if (!projects.has(label)) projects.set(label, /* @__PURE__ */ new Set());
-    projects.get(label).add(text);
+    projects.get(label).add(text2);
   }
-  function add(month, source3, raw, label) {
-    const text = excerpt(raw);
-    if (!text) return;
+  function add(month, source4, raw, label) {
+    const text2 = excerpt(raw);
+    if (!text2) return;
     const project2 = label && !privateLabel(label) ? label : void 0;
     const group = months[month - 1];
     group.count++;
-    if (project2) addProject(project2, text);
-    const sample = { month, source: source3, ...project2 && { project: project2 }, text };
-    const previous = group.unique.get(text);
-    if (!previous || compareSamples(sample, previous) < 0) group.unique.set(text, sample);
+    if (project2) addProject(project2, text2);
+    const sample = { month, source: source4, ...project2 && { project: project2 }, text: text2 };
+    const previous = group.unique.get(text2);
+    if (!previous || compareSamples(sample, previous) < 0) group.unique.set(text2, sample);
   }
   function shuffle(items) {
     for (let i2 = items.length - 1; i2 > 0; i2--) {
@@ -4619,8 +4820,8 @@ function sampler(seed, options2) {
     return digest2;
   }
   function project(label, raw) {
-    const text = excerpt(raw);
-    if (text && !privateLabel(label)) addProject(label, text);
+    const text2 = excerpt(raw);
+    if (text2 && !privateLabel(label)) addProject(label, text2);
   }
   return { add, finish, project };
 }
@@ -4629,16 +4830,18 @@ async function buildDigest(events, profile, seed, options2 = {}) {
   let year = options2.year;
   let builder;
   for await (const event of events) {
-    const date3 = new Date(event.ts);
-    year ??= date3.getFullYear();
+    const date4 = new Date(event.ts);
+    year ??= date4.getFullYear();
     if (!options2.stats) builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone);
     builder?.add(event);
-    if (event.kind !== "prompt" || date3.getFullYear() !== year) continue;
-    if (event.title) samples.add(date3.getMonth() + 1, event.source, event.title);
-    if (event.text) samples.add(date3.getMonth() + 1, event.source, event.text, event.project);
+    if (event.kind !== "prompt" || date4.getFullYear() !== year) continue;
+    if (event.title) samples.add(date4.getMonth() + 1, event.source, event.title);
+    if (event.text) samples.add(date4.getMonth() + 1, event.source, event.text, event.project);
   }
-  const stats = options2.stats ?? (builder && derive(builder.result(), defaultPricing));
-  const values = stats && statValues(stats, true);
+  if (builder && options2.coverage)
+    for (const [source4, range2] of Object.entries(options2.coverage)) builder.setCoverage(source4, range2);
+  const stats2 = options2.stats ?? (builder && derive(builder.result(), defaultPricing));
+  const values = stats2 && statValues(stats2);
   return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), profile, canonicalStatKeys.filter((key2) => values?.get(key2)));
 }
 function mergeDigests(files) {
@@ -4647,7 +4850,7 @@ function mergeDigests(files) {
   for (const file of files) {
     if (file.year !== year) throw new Error("Cannot merge different years");
     for (const s of file.samples) samples.add(s.month, s.source, s.text, s.project);
-    for (const p of file.projects) for (const text of p.samples) samples.project(p.label, text);
+    for (const p of file.projects) for (const text2 of p.samples) samples.project(p.label, text2);
   }
   const available = new Set(files.flatMap((file) => file.available ?? []));
   return samples.finish(
@@ -4700,12 +4903,41 @@ function mergeSession(a, b) {
     last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts),
     tools: Math.max(a.tools, b.tools),
+    ...a.historyOnly && b.historyOnly && { historyOnly: true },
+    ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
     minutes: Math.max(a.minutes, b.minutes),
     ...project !== void 0 && { project }
   };
 }
+function uniqueCommits(projects) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const label of Object.keys(projects).sort()) {
+    const p = projects[label];
+    const commitKeys = p.commitKeys.filter((key2) => {
+      if (seen.has(key2)) return false;
+      seen.add(key2);
+      return true;
+    });
+    if (commitKeys.length === p.commitKeys.length) continue;
+    const ratio = commitKeys.length / p.commitKeys.length;
+    const kept = { ...p, commitKeys };
+    if (p.commitLines) kept.commitLines = Object.fromEntries(commitKeys.map((k) => [k, p.commitLines[k]]));
+    for (const field of ["added", "deleted"])
+      kept[field] = kept.commitLines ? commitKeys.reduce((n, k) => n + kept.commitLines[k][field], 0) : Math.round(p[field] * ratio);
+    projects[label] = kept;
+  }
+}
 function mergeProject(a, b) {
   const commitKeys = union(a.commitKeys, b.commitKeys);
+  const exact = (!a.commitKeys.length || !!a.commitLines) && (!b.commitKeys.length || !!b.commitLines);
+  const lines2 = exact && commitKeys.length ? mergeRecords(a.commitLines ?? {}, b.commitLines ?? {}, (x2, y) => ({
+    added: Math.max(x2.added, y.added),
+    deleted: Math.max(x2.deleted, y.deleted)
+  })) : void 0;
+  function total(field) {
+    if (lines2) return commitKeys.reduce((sum, key2) => sum + lines2[key2][field], 0);
+    return overlap ? Math.max(a[field], b[field]) : a[field] + b[field];
+  }
   const overlap = commitKeys.length < a.commitKeys.length + b.commitKeys.length;
   return {
     sessions: union(a.sessions, b.sessions),
@@ -4715,8 +4947,9 @@ function mergeProject(a, b) {
     tools: a.tools + b.tools,
     hours: sumHours(a.hours, b.hours),
     tokensByModel: mergeRecords(a.tokensByModel, b.tokensByModel, sumTokens),
-    added: overlap ? Math.max(a.added, b.added) : a.added + b.added,
-    deleted: overlap ? Math.max(a.deleted, b.deleted) : a.deleted + b.deleted
+    ...lines2 && { commitLines: lines2 },
+    added: total("added"),
+    deleted: total("deleted")
   };
 }
 function mergeCoverage(a, b) {
@@ -4725,12 +4958,27 @@ function mergeCoverage(a, b) {
     to: a.to > b.to ? a.to : b.to
   };
   const first = [a.transcriptFrom, b.transcriptFrom].sort()[0];
-  if (first !== void 0) result.transcriptFrom = first;
+  if (first !== void 0) {
+    result.transcriptFrom = first;
+    const last = [a, b].filter((c) => c.transcriptFrom).map((c) => c.transcriptTo ?? c.to).sort().at(-1);
+    if (last < result.to) result.transcriptTo = last;
+  }
   return result;
 }
+function machineIds(files) {
+  return [...new Set(files.flatMap((f) => f.machines ?? [f.machine]))].sort();
+}
+var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
-  const raws = files.map(({ raw, machine }) => ({
+  const seen = /* @__PURE__ */ new Set();
+  const raws = files.filter(({ raw }) => {
+    if (files.length === 1) return true;
+    const content = JSON.stringify(raw);
+    if (seen.has(content)) return false;
+    seen.add(content);
+    return true;
+  }).map(({ raw, machine }) => ({
     ...raw,
     warnings: raw.warnings.map((message) => `[${machine}] ${message}`)
   }));
@@ -4762,6 +5010,8 @@ function mergeStatsFiles(files) {
       warnings: [...a.warnings, ...b.warnings]
     };
   });
+  if (raws.length > 1) uniqueCommits(merged.projects);
+  if (collisions.size || raws.some((r) => r.overlap)) merged.overlap = true;
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
   if (raws.some((raw) => raw.timeZone !== merged.timeZone))
@@ -4775,15 +5025,231 @@ function merge(files) {
   throw new Error("Cannot merge stats and digests together");
 }
 
+// src/core/types.ts
+var sourceIds = ["claude-code", "codex", "claude-web", "chatgpt"];
+
+// src/core/yearbook.ts
+var record2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var shape = (fields) => (v) => record2(v) && Object.entries(fields).every(([key2, valid2]) => valid2(v[key2]));
+var optional = (check) => (v) => v === void 0 || check(v);
+var list = (check, size) => (v) => Array.isArray(v) && (size === void 0 || v.length === size) && v.every(check);
+var text = (v) => typeof v === "string";
+var number2 = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+var counts = (v) => record2(v) && Object.values(v).every(number2);
+var keys = (names, check) => shape(Object.fromEntries(names.map((k) => [k, check])));
+var date3 = (v) => typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
+var dateOrEmpty = (v) => v === "" || date3(v);
+var source3 = (v) => sourceIds.some((id) => id === v);
+var range = shape({ from: date3, to: date3, transcriptFrom: optional(date3), transcriptTo: optional(date3) });
+var coverage = (v) => record2(v) && Object.keys(v).every(source3) && Object.values(v).every(range);
+var hour = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 24;
+var tokens = keys(["input", "output", "cacheRead", "cacheWrite"], number2);
+var tier = shape({ public: text, reveal: text });
+var enrichment = shape({
+  schemaVersion: (v) => v === 1,
+  topics: list(shape({ category: text, label: text, match: list(text), count: optional(number2) })),
+  categoryCounts: optional(counts),
+  eras: list(shape({ from: date3, to: date3, label: tier })),
+  rapidFire: list(shape({ stat: (v) => typeof v === "string" && statKeys.includes(v), line: tier })),
+  title: optional(shape({ text, emoji: optional(text), why: tier })),
+  growth: optional(tier),
+  bigOne: optional(tier)
+});
+var stats = shape({
+  activeHours: number2,
+  activeDays: number2,
+  currentStreak: number2,
+  sessions: number2,
+  agentRuns: number2,
+  prompts: number2,
+  toolCalls: number2,
+  interrupts: number2,
+  midnightDays: optional(number2),
+  mcpToolCalls: optional(number2),
+  longestStreak: shape({ days: number2, from: dateOrEmpty, to: dateOrEmpty }),
+  daily: (v) => list(number2, 365)(v) || list(number2, 366)(v),
+  hours: list(number2, 24),
+  peakHours: list(hour, 2),
+  months: list(number2, 12),
+  coverage,
+  biggestDay: shape({ date: dateOrEmpty, prompts: number2, activeMinutes: number2 }),
+  longestSession: shape({ minutes: number2, prompts: number2, project: optional(text) }),
+  bySource: keys(sourceIds, keys(["sessions", "agentRuns", "prompts", "share"], number2)),
+  models: list(shape({ name: text, family: (v) => typeof v === "string" && (v === "other" || modelNames.has(v)), tokens, messages: number2 })),
+  tokens: (v) => tokens(v) && shape({ total: number2 })(v),
+  cost: shape({ usd: number2, byModel: counts, bySource: counts, byProject: counts, unpriced: list(text), asOf: dateOrEmpty }),
+  toolCategories: keys(["edit", "read", "search", "shell", "web", "agent", "other"], number2),
+  phrases: keys(phraseKeys, number2),
+  projects: list(shape({
+    label: text,
+    sessions: number2,
+    cliSessions: optional(number2),
+    activeDays: number2,
+    prompts: number2,
+    commits: number2,
+    added: number2,
+    deleted: number2,
+    peakHour: (v) => v === null || hour(v),
+    costUsd: number2
+  })),
+  commits: keys(["count", "added", "deleted"], number2),
+  growth: keys(["sessionMinutes", "autonomy", "interruptsPerSession"], shape({ early: number2, late: number2 })),
+  badges: list(shape({
+    id: (v) => typeof v === "string" && badgeNames.has(v),
+    tier: optional((v) => v === 1 || v === 2 || v === 3),
+    value: number2
+  }))
+});
+var valid = shape({
+  kind: (v) => v === "yearwoven.yearbook",
+  schemaVersion: (v) => v === 1,
+  meta: shape({
+    year: (v) => typeof v === "number" && Number.isInteger(v) && v >= 1e3 && v <= 9999,
+    generatedAt: text,
+    sources: list(source3),
+    machines: number2,
+    tool: text,
+    coverage,
+    timeZone: text,
+    overlap: optional((v) => typeof v === "boolean")
+  }),
+  stats,
+  enrichment: optional(enrichment)
+});
+function parseYearbook(input) {
+  if (!valid(input)) throw new Error("Expected a yearwoven.yearbook v1 file");
+  const book = input;
+  const badges = book.stats.badges.map((b) => ({ ...b, name: badgeNames.get(b.id) }));
+  return { ...book, stats: { ...book.stats, badges } };
+}
+
+// src/cli/args.ts
+var usage2 = `Usage:
+  yearwoven  (collect, then build --open)
+  yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]\u2026 [--import <zip|json>]\u2026 [--no-git]
+  yearwoven merge [--year 2026] <stats\u2026 | digests\u2026> [--out <file>]
+  yearwoven digest [--no-git] [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]\u2026
+  yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]\u2026 [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]\u2026
+  yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
+    Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
+    Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`;
+var UsageError = class extends Error {
+};
+var buildDefaults = { host: "127.0.0.1", port: 4173 };
+var options = {
+  collect: ["--year", "--out", "--claude-dir", "--codex-dir", "--git-email", "--import", "--no-git"],
+  merge: ["--year", "--out"],
+  digest: ["--no-git", "--profile", "--out", "--year", "--claude-dir", "--codex-dir", "--import"],
+  apply: ["--year", "--show-terms", "--stats", "--out", "--claude-dir", "--codex-dir", "--import"],
+  build: ["--year", "--yearbook", "--stats", "--out", "--open", "--host", "--port"]
+};
+function isCommand(name4) {
+  return Object.hasOwn(options, name4);
+}
+function defaultYear(now = /* @__PURE__ */ new Date()) {
+  if (now.getMonth() !== 0) return now.getFullYear();
+  const year = now.getFullYear() - 1;
+  console.error("January default: using the previous year (" + year + "). Override with --year.");
+  return year;
+}
+function parseArgs(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
+  const [command = "collect", ...args] = argv;
+  if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
+  const allowed = options[command];
+  const files = [];
+  const flags = /* @__PURE__ */ new Map();
+  for (let i2 = 0; i2 < args.length; i2++) {
+    const flag = args[i2];
+    if (!flag.startsWith("-")) {
+      files.push(flag);
+      continue;
+    }
+    if (!allowed.includes(flag)) throw new UsageError("Unknown flag: " + flag);
+    if (flags.has(flag) && flag !== "--git-email" && flag !== "--import" && flag !== "--stats")
+      throw new UsageError("Duplicate flag: " + flag);
+    if (flag === "--no-git" || flag === "--open" || flag === "--show-terms") {
+      flags.set(flag, []);
+      continue;
+    }
+    const value = args[++i2];
+    if (!value || value.startsWith("-")) throw new UsageError("Missing value for " + flag);
+    flags.set(flag, [...flags.get(flag) ?? [], value]);
+  }
+  if (command !== "merge" && command !== "apply" && files.length)
+    throw new UsageError("Unexpected file for " + command);
+  const get = (flag) => flags.get(flag)?.[0];
+  const out = get("--out");
+  const year = get("--year");
+  if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError("Expected a four-digit year");
+  const imports = flags.get("--import") ?? [];
+  const sources2 = {
+    claudeDir: get("--claude-dir"),
+    codexDir: get("--codex-dir")
+  };
+  const requested = year ? Number(year) : void 0;
+  const stats2 = (flags.get("--stats") ?? []).flatMap((value) => value.split(","));
+  if (stats2.includes("")) throw new UsageError("Expected a file for --stats");
+  switch (command) {
+    case "collect": {
+      return {
+        command,
+        out,
+        ...sources2,
+        year: requested ?? defaultYear(),
+        thenBuild: !argv.length,
+        noGit: flags.has("--no-git"),
+        gitEmails: flags.get("--git-email") ?? [],
+        imports
+      };
+    }
+    case "merge":
+      if (!files.length) throw new UsageError("Expected at least one stats or digest file");
+      return { command, year: requested, out, files };
+    case "digest": {
+      const profile = get("--profile") ?? "cli";
+      if (profile !== "cli" && profile !== "web") throw new UsageError("Expected profile cli or web");
+      return { command, out, ...sources2, year: requested ?? defaultYear(), profile, imports, noGit: flags.has("--no-git") };
+    }
+    case "apply":
+      if (files.length !== 1) throw new UsageError("Expected one enrichment file");
+      return {
+        command,
+        year: requested,
+        out,
+        showTerms: flags.has("--show-terms"),
+        enrichment: files[0],
+        stats: stats2,
+        imports,
+        ...sources2
+      };
+    case "build": {
+      const yearbook = get("--yearbook");
+      if (yearbook && stats2.length) throw new UsageError("Choose either --yearbook or --stats");
+      const port = get("--port") ?? String(buildDefaults.port);
+      if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
+        throw new UsageError("Expected a port from 1 to 65535");
+      return {
+        command,
+        year: requested,
+        out,
+        yearbook,
+        stats: stats2,
+        open: flags.has("--open"),
+        host: get("--host") ?? buildDefaults.host,
+        port: Number(port)
+      };
+    }
+  }
+}
+
 // src/cli/merge.ts
 import { readFile as readFile3 } from "node:fs/promises";
 
 // src/cli/digest.ts
-import { execFile as execFile2 } from "node:child_process";
-import { mkdir as mkdir2, open } from "node:fs/promises";
+import { mkdir as mkdir2, open as open2 } from "node:fs/promises";
 import { homedir as homedir5, userInfo } from "node:os";
 import { dirname as dirname5, join as join4 } from "node:path";
-import { promisify as promisify2 } from "node:util";
 
 // src/core/sources/git.ts
 import { execFile } from "node:child_process";
@@ -4793,7 +5259,11 @@ import { basename as basename3, dirname as dirname3, resolve as resolve2 } from 
 import { promisify } from "node:util";
 var run = promisify(execFile);
 async function git(args, maxBuffer = 64 * 1024 * 1024) {
-  const { stdout } = await run("git", args, { maxBuffer });
+  const { stdout } = await run("git", ["-c", "fetch.negotiationAlgorithm=noop", ...args], {
+    maxBuffer,
+    // Empty transport allowlist also covers Git versions predating GIT_NO_LAZY_FETCH.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
+  });
   return stdout.replace(/\r?\n$/, "");
 }
 function* commits(log, project) {
@@ -4813,10 +5283,10 @@ function* commits(log, project) {
       };
       continue;
     }
-    const counts = /^(\d+)\t(\d+)\t/.exec(line);
-    if (counts && event?.commit) {
-      event.commit.added += Number(counts[1]);
-      event.commit.deleted += Number(counts[2]);
+    const counts2 = /^(\d+)\t(\d+)\t/.exec(line);
+    if (counts2 && event?.commit) {
+      event.commit.added += Number(counts2[1]);
+      event.commit.deleted += Number(counts2[2]);
     }
   }
   if (event) yield event;
@@ -4857,10 +5327,6 @@ async function* gitEvents(locations, emails, opts) {
       return;
     }
   }
-  if (!authors.size) {
-    opts.onWarn("No Git email configured, skipping commits");
-    return;
-  }
   const start = Date.UTC(opts.year - 1, 11, 31);
   const end = Date.UTC(opts.year + 1, 0, 2);
   const args = [
@@ -4869,16 +5335,39 @@ async function* gitEvents(locations, emails, opts) {
     "--no-merges",
     "--since=" + (opts.year - 1) + "-01-01T00:00:00Z",
     "--fixed-strings",
-    ...Array.from(authors, (email) => "--author=<" + email + ">"),
-    "--pretty=%H%x09%at",
-    "--numstat"
+    "--pretty=%H%x09%at"
   ];
   let skipped = roots.skipped;
-  let oversized = 0;
+  let oversized = 0, partial = 0;
+  let configured = authors.size > 0;
   for (const [common2, label] of roots.repos) {
     let log;
     try {
-      log = await git(["--git-dir", common2, ...args], opts.logMaxBuffer);
+      const dir = ["--git-dir", common2];
+      async function config(...query) {
+        try {
+          return await git([...dir, "config", ...query]);
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === 1) return "";
+          throw error;
+        }
+      }
+      const local = new Set(authors);
+      const email = (await config("user.email")).trim();
+      if (email) local.add(email);
+      if (!local.size) {
+        skipped++;
+        continue;
+      }
+      configured = true;
+      const promisor = await config("--name-only", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$");
+      log = await git([
+        ...dir,
+        ...args,
+        ...Array.from(local, (e) => "--author=<" + e + ">"),
+        ...promisor ? [] : ["--numstat"]
+      ], opts.logMaxBuffer);
+      if (promisor) partial++;
     } catch (error) {
       if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
       else skipped++;
@@ -4888,6 +5377,11 @@ async function* gitEvents(locations, emails, opts) {
       if (event.ts >= start && event.ts < end) yield event;
     }
   }
+  if (!configured) {
+    opts.onWarn("No Git email configured, skipping commits");
+    return;
+  }
+  if (partial) opts.onWarn("Line counts omitted for partial clones: " + partial);
   if (oversized) opts.onWarn(oversized + " repos skipped: git output too large");
   if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
 }
@@ -4896,50 +5390,14 @@ async function* gitEvents(locations, emails, opts) {
 import { mkdir } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname4, join as join3 } from "node:path";
-
-// src/core/stats-file.ts
-import { createHash as createHash3 } from "node:crypto";
-import { readFile as readFile2, writeFile } from "node:fs/promises";
-import { hostname } from "node:os";
-
-// src/core/parse-stats.ts
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function hasAggregates(raw) {
-  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
-}
-function parseStatsFile(file) {
-  if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
-    throw new Error("Invalid stats file kind. Expected yearwoven.stats");
-  if (!("schemaVersion" in file) || file.schemaVersion !== 1)
-    throw new Error("Unsupported stats file schemaVersion. Expected 1");
-  if (!("machine" in file) || typeof file.machine !== "string" || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
-    throw new Error("Incomplete yearwoven.stats file");
-  return file;
-}
-
-// src/core/stats-file.ts
-function machineId() {
-  return createHash3("sha256").update(hostname()).digest("hex").slice(0, 8);
-}
-function createStatsFile(raw, tool) {
-  const machine = machineId();
-  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
-}
-async function writeStatsFile(path, f) {
-  await writeFile(path, JSON.stringify(f) + "\n", { mode: 384 });
-}
-
-// src/cli/paths.ts
 function outputDir(year) {
   return join3(homedir4(), "yearwoven", String(year));
 }
 function collectPath(year, machine = machineId()) {
   return join3(outputDir(year), `stats.${machine}.json`);
 }
-async function saveStats(raw, out, command) {
-  const file = createStatsFile(raw, "yearwoven");
+async function saveStats(raw, out, command, machines) {
+  const file = createStatsFile(raw, "yearwoven", machines);
   const path = out ?? (command === "collect" ? collectPath(raw.year, file.machine) : join3(outputDir(raw.year), "stats.json"));
   await mkdir(dirname4(path), { recursive: true, mode: 448 });
   await writeStatsFile(path, file);
@@ -4951,7 +5409,7 @@ async function identities() {
   const redact = [userInfo().username];
   for (const key2 of ["user.name", "user.email"]) {
     try {
-      const { stdout } = await promisify2(execFile2)("git", ["config", "--get-all", key2]);
+      const stdout = await git(["config", "--get-all", key2]);
       redact.push(...stdout.trim().split(/\r?\n/));
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === 1))
@@ -4964,7 +5422,7 @@ async function saveDigest(file, out) {
   const path = out ?? join4(outputDir(file.year), "digest.json");
   await mkdir2(dirname5(path), { recursive: true, mode: 448 });
   const json = JSON.stringify(file) + "\n";
-  const handle = await open(path, "w", 384);
+  const handle = await open2(path, "w", 384);
   try {
     await handle.chmod(384);
     await handle.writeFile(json);
@@ -4979,27 +5437,33 @@ async function digest({
   profile,
   out,
   imports,
+  noGit,
   claudeDir = join4(homedir5(), ".claude"),
   codexDir = join4(homedir5(), ".codex")
 }) {
   const labels = /* @__PURE__ */ new Map();
-  const roots = await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+  const roots = noGit ? void 0 : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
   let warnings = 0;
-  const opts = { year, labels, includeText: true, onWarn: () => warnings++, onCoverage: () => {
-  } };
+  const coverage2 = {};
+  const opts = (source4) => ({
+    year,
+    labels,
+    includeText: true,
+    onWarn: () => warnings++,
+    onCoverage: (range2) => {
+      coverage2[source4] = range2;
+    }
+  });
   async function* events() {
-    yield* claudeCodeEvents(claudeDir, opts);
-    yield* codexEvents(codexDir, opts);
-    yield* importEvents(imports, () => opts);
-    yield* gitEvents(roots, [], opts);
+    yield* claudeCodeEvents(claudeDir, opts("claude-code"));
+    yield* codexEvents(codexDir, opts("codex"));
+    yield* importEvents(imports, opts);
+    if (roots) yield* gitEvents(roots, [], opts("claude-code"));
   }
-  const file = await buildDigest(events(), profile, year, { year, redact: await identities() });
+  const file = await buildDigest(events(), profile, year, { year, coverage: coverage2, redact: await identities() });
   if (warnings) console.error("Source warnings: " + warnings);
   await saveDigest(file, out);
 }
-
-// src/core/types.ts
-var sourceIds = ["claude-code", "codex", "claude-web", "chatgpt"];
 
 // src/cli/merge.ts
 async function readInput(path) {
@@ -5013,23 +5477,25 @@ async function readInput(path) {
 async function readStatsInput(path) {
   return parseStatsFile(await readInput(path));
 }
-function record2(value) {
+function record3(value) {
   return !!value && typeof value === "object";
 }
 function isDigest(f) {
-  return record2(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && (f.available === void 0 || Array.isArray(f.available) && f.available.every((k) => typeof k === "string")) && Array.isArray(f.samples) && f.samples.every((s) => record2(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && sourceIds.some((id) => id === s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record2(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
+  return record3(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && (f.available === void 0 || Array.isArray(f.available) && f.available.every((k) => typeof k === "string")) && Array.isArray(f.samples) && f.samples.every((s) => record3(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && sourceIds.some((id) => id === s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record3(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
 }
 async function readMergeInput(path) {
   const file = await readInput(path);
-  if (!record2(file) || file.kind !== "yearwoven.digest") return parseStatsFile(file);
+  if (!record3(file) || file.kind !== "yearwoven.digest") return parseStatsFile(file);
   if (!isDigest(file)) throw new Error("Invalid digest file " + path);
   return file;
 }
 async function merge2(args) {
   const files = await Promise.all(args.files.map(readMergeInput));
   const raw = merge(files);
+  if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
-  await saveStats(raw, args.out, "merge");
+  await saveStats(raw, args.out, "merge", machineIds(files.filter((f) => f.kind === "yearwoven.stats")));
+  if (raw.overlap) console.error(overlapNote);
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
 Sessions: ${sessions}
@@ -5083,7 +5549,7 @@ async function sendFile(root, url2, head, res) {
     if (process.env.YEARWOVEN_DEBUG === "1") console.error(error);
   }
 }
-async function serve(out, host, port) {
+async function serve(out, host = buildDefaults.host, port = buildDefaults.port) {
   const root = await realpath2(out);
   const server = createServer((req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -5119,13 +5585,13 @@ function openBrowser(url2) {
     warn();
   }
 }
-async function openStory(out, host, requested) {
+async function openStory(out, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested);
   process.once("SIGINT", () => {
     server.close();
     server.closeAllConnections();
   });
-  const network = address === "0.0.0.0";
+  const network = address === "0.0.0.0" || address === "::";
   const name4 = network ? "localhost" : address.includes(":") ? `[${address}]` : address;
   const url2 = `http://${name4}:${port}`;
   console.log(url2);
@@ -5136,41 +5602,43 @@ async function openStory(out, host, requested) {
 
 // src/cli/build.ts
 async function readYearbook(path) {
-  const text = await readFile4(path, "utf8");
+  const text2 = await readFile4(path, "utf8");
   let book;
   try {
-    book = JSON.parse(text);
+    book = JSON.parse(text2);
   } catch (error) {
     throw new Error(`Invalid JSON in ${path}`, { cause: error });
   }
-  if (!book || typeof book !== "object" || !("kind" in book) || book.kind !== "yearwoven.yearbook" || !("schemaVersion" in book) || book.schemaVersion !== 1 || !("meta" in book) || !book.meta || typeof book.meta !== "object" || !("year" in book.meta) || !("stats" in book) || !book.stats || typeof book.stats !== "object" || !("bySource" in book.stats))
-    throw new Error(`Expected a yearwoven.yearbook v1 file in ${path}`);
-  return book;
+  return parseYearbook(book);
 }
-async function fromStats(paths) {
+async function loadStats(paths, year) {
   if (!paths.length) {
-    paths = [collectPath((/* @__PURE__ */ new Date()).getFullYear())];
+    paths = [collectPath(year ?? defaultYear())];
     console.error("Using default stats file: " + paths[0]);
   }
   const files = await Promise.all(paths.map(readStatsInput));
   const raw = mergeStatsFiles(files);
-  const stats = derive(raw, defaultPricing);
-  const sources2 = Object.keys(stats.coverage);
-  const machines = new Set(files.map((file) => file.machine)).size;
-  return {
+  if (year && year !== raw.year) throw new Error("Stats year does not match --year");
+  if (raw.overlap) console.error(overlapNote);
+  const stats2 = derive(raw, defaultPricing);
+  const sources2 = Object.keys(stats2.coverage);
+  const machines = machineIds(files).length;
+  const book = {
     kind: "yearwoven.yearbook",
     schemaVersion: 1,
-    stats,
+    stats: stats2,
     meta: {
       year: raw.year,
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       sources: sources2,
       machines,
+      ...raw.overlap && { overlap: true },
       tool: "yearwoven",
-      coverage: stats.coverage,
+      coverage: stats2.coverage,
       timeZone: raw.timeZone
     }
   };
+  return { book: parseYearbook(book), sessions: raw.sessions };
 }
 async function render(book) {
   const viewer = import.meta.url.endsWith("/build.ts") ? new URL("../../dist/viewer.html", import.meta.url) : new URL("./viewer.html", import.meta.url);
@@ -5188,20 +5656,22 @@ async function render(book) {
     throw new Error("Expected exactly one __YEARBOOK__ placeholder in viewer.html. Please run pnpm build");
   return html;
 }
-async function build({ stats, yearbook, out = "./yearwoven-out", open: open3, host, port }) {
-  const book = yearbook ? await readYearbook(yearbook) : await fromStats(stats);
+async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", open: open4, host, port }) {
+  const book = yearbook ? await readYearbook(yearbook) : (await loadStats(stats2, year)).book;
+  if (year && book.meta.year !== year) throw new Error("Yearbook year does not match --year");
   const html = await render(book);
   const path = join6(out, "index.html");
-  await mkdir3(out, { recursive: true });
-  await writeFile2(path, html);
+  await mkdir3(out, { recursive: true, mode: 448 });
+  if (process.platform !== "win32") await chmod(out, 448);
+  await writePrivate(path, html);
   console.error("Wrote " + path);
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
-  if (open3) await openStory(out, host, port);
+  if (open4) await openStory(out, host, port);
 }
 
 // src/cli/apply.ts
 async function readEnrichment(path) {
-  const file = await open2(path, "r");
+  const file = await open3(path, "r");
   try {
     const bytes3 = Buffer.alloc(enrichmentLimit + 1);
     let size = 0;
@@ -5230,21 +5700,23 @@ function hint(reason) {
   return "use broader public wording without identifiers";
 }
 async function apply({
-  enrichment,
-  stats,
+  enrichment: enrichment2,
+  year: requested,
+  showTerms,
+  stats: stats2,
   out,
   imports,
   claudeDir = join7(homedir6(), ".claude"),
   codexDir = join7(homedir6(), ".codex")
 }) {
-  const raw = await readEnrichment(enrichment);
-  const book = await fromStats(stats);
+  const raw = await readEnrichment(enrichment2);
+  const { book, sessions } = await loadStats(stats2, requested);
   const { year } = book.meta;
   const paths = /* @__PURE__ */ new Map();
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
   const guard = { projectLabels: [], extraTerms: await identities() };
   const terms = /* @__PURE__ */ new Map();
-  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
+  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? void 0 : (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
   let warnings = 0;
   const opts = {
     year,
@@ -5254,15 +5726,22 @@ async function apply({
     onCoverage: () => {
     }
   };
-  async function* events() {
+  async function* localEvents() {
     yield* claudeCodeEvents(claudeDir, opts);
     yield* codexEvents(codexDir, opts);
     yield* importEvents(imports, () => opts);
   }
+  async function* events() {
+    for await (const event of localEvents()) {
+      const session = sessions[event.sessionKey];
+      if (session?.prompts && session.source === event.source && session.first <= event.ts && event.ts <= session.last)
+        yield event;
+    }
+  }
   book.enrichment = await countTopics(guarded, events());
-  const path = out ?? join7(dirname6(stats[0] ?? collectPath(year)), "yearbook.json");
+  const path = out ?? join7(dirname6(stats2[0] ?? collectPath(year)), "yearbook.json");
   await mkdir4(dirname6(path), { recursive: true, mode: 448 });
-  const file = await open2(path, "w", 384);
+  const file = await open3(path, "w", 384);
   try {
     await file.chmod(384);
     await file.writeFile(JSON.stringify(book) + "\n");
@@ -5285,109 +5764,6 @@ async function apply({
   console.error("Fallbacks: " + (fallbacks.join(", ") || "none"));
   console.error("Wrote " + path);
   console.error("yearwoven build --yearbook " + (/^[\w./-]+$/.test(path) ? path : JSON.stringify(path)) + " --open");
-}
-
-// src/cli/args.ts
-var usage2 = `Usage:
-  yearwoven  (collect, then build --open)
-  yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]\u2026 [--import <zip|json>]\u2026 [--no-git]
-  yearwoven merge <stats\u2026 | digests\u2026> [--out <file>]
-  yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]\u2026
-  yearwoven apply <enrichment.json> [--stats <file>]\u2026 [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]\u2026
-  yearwoven build [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
-    Repeat --stats or separate files with commas. Defaults to this year's collect file.
-    Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`;
-var UsageError = class extends Error {
-};
-var buildDefaults = { host: "127.0.0.1", port: 4173 };
-var options = {
-  collect: ["--year", "--out", "--claude-dir", "--codex-dir", "--git-email", "--import", "--no-git"],
-  merge: ["--out"],
-  digest: ["--profile", "--out", "--year", "--claude-dir", "--codex-dir", "--import"],
-  apply: ["--stats", "--out", "--claude-dir", "--codex-dir", "--import"],
-  build: ["--yearbook", "--stats", "--out", "--open", "--host", "--port"]
-};
-function isCommand(name4) {
-  return Object.hasOwn(options, name4);
-}
-function parseArgs(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
-  const [command = "collect", ...args] = argv;
-  if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
-  const allowed = options[command];
-  const files = [];
-  const flags = /* @__PURE__ */ new Map();
-  for (let i2 = 0; i2 < args.length; i2++) {
-    const flag = args[i2];
-    if (!flag.startsWith("-")) {
-      files.push(flag);
-      continue;
-    }
-    if (!allowed.includes(flag)) throw new UsageError("Unknown flag: " + flag);
-    if (flags.has(flag) && flag !== "--git-email" && flag !== "--import" && flag !== "--stats")
-      throw new UsageError("Duplicate flag: " + flag);
-    if (flag === "--no-git" || flag === "--open") {
-      flags.set(flag, []);
-      continue;
-    }
-    const value = args[++i2];
-    if (!value || value.startsWith("-")) throw new UsageError("Missing value for " + flag);
-    flags.set(flag, [...flags.get(flag) ?? [], value]);
-  }
-  if (command !== "merge" && command !== "apply" && files.length)
-    throw new UsageError("Unexpected file for " + command);
-  const get = (flag) => flags.get(flag)?.[0];
-  const out = get("--out");
-  const year = get("--year");
-  if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError("Expected a four-digit year");
-  const imports = flags.get("--import") ?? [];
-  const sources2 = {
-    year: year ? Number(year) : (/* @__PURE__ */ new Date()).getFullYear(),
-    claudeDir: get("--claude-dir"),
-    codexDir: get("--codex-dir")
-  };
-  const stats = (flags.get("--stats") ?? []).flatMap((value) => value.split(","));
-  if (stats.includes("")) throw new UsageError("Expected a file for --stats");
-  switch (command) {
-    case "collect": {
-      return {
-        command,
-        out,
-        ...sources2,
-        thenBuild: !argv.length,
-        noGit: flags.has("--no-git"),
-        gitEmails: flags.get("--git-email") ?? [],
-        imports
-      };
-    }
-    case "merge":
-      if (!files.length) throw new UsageError("Expected at least one stats or digest file");
-      return { command, out, files };
-    case "digest": {
-      const profile = get("--profile") ?? "cli";
-      if (profile !== "cli" && profile !== "web") throw new UsageError("Expected profile cli or web");
-      return { command, out, ...sources2, profile, imports };
-    }
-    case "apply":
-      if (files.length !== 1) throw new UsageError("Expected one enrichment file");
-      return { command, out, enrichment: files[0], stats, imports, claudeDir: sources2.claudeDir, codexDir: sources2.codexDir };
-    case "build": {
-      const yearbook = get("--yearbook");
-      if (yearbook && stats.length) throw new UsageError("Choose either --yearbook or --stats");
-      const port = get("--port") ?? String(buildDefaults.port);
-      if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
-        throw new UsageError("Expected a port from 1 to 65535");
-      return {
-        command,
-        out,
-        yearbook,
-        stats,
-        open: flags.has("--open"),
-        host: get("--host") ?? buildDefaults.host,
-        port: Number(port)
-      };
-    }
-  }
 }
 
 // src/cli/collect.ts
@@ -5413,12 +5789,12 @@ async function collect(args) {
     ...await claudeCodeCwds(claudeDir),
     ...await codexCwds(codexDir, year)
   ], labels);
-  const options2 = (source3) => ({
+  const options2 = (source4) => ({
     year,
     labels,
     onWarn: (message) => builder.warn(message),
-    onCoverage: (coverage) => builder.setCoverage(source3, coverage),
-    onProgress: (files) => console.error(`${source3}: ${files} files`)
+    onCoverage: (coverage2) => builder.setCoverage(source4, coverage2),
+    onProgress: (files) => console.error(`${source4}: ${files} files`)
   });
   for await (const event of claudeCodeEvents(claudeDir, options2("claude-code"))) builder.add(event);
   for await (const event of codexEvents(codexDir, options2("codex"))) builder.add(event);
@@ -5431,9 +5807,9 @@ async function collect(args) {
   const path = await saveStats(raw, args.out, "collect");
   const sources2 = Object.entries(raw.coverage);
   console.error("Sources: " + sources2.length);
-  for (const [source3, dates] of sources2) {
+  for (const [source4, dates] of sources2) {
     const transcript2 = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
-    console.error(`${source3}: ${dates.from} to ${dates.to}${transcript2}`);
+    console.error(`${source4}: ${dates.from} to ${dates.to}${transcript2}`);
   }
   const { sessions, agentRuns } = countSessions(raw);
   console.error("Sessions: " + sessions);

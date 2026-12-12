@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { guardPublic } from '../../src/core/public-guard.js'
+import { guardPublic, mentions } from '../../src/core/public-guard.js'
 
 const ctx = { projectLabels: ['Zinnia_Side-Quest'], extraTerms: ['red-fox'] }
 
@@ -54,12 +54,21 @@ test('symbol-only terms still match literally without matching every line', () =
   expect(guardPublic('Flying', symbols).ok).toBe(true)
 })
 
-test('common project tokens are exempt only for projects, with opt-in diagnostic terms', () => {
+test('complete labels always match, with opt-in diagnostic terms', () => {
   const projectLabels = ['my.app', 'AI', 'CodeReview', 'APIClientTools', 'text-editor', 'web_app/docs', 'ZinniaTools']
   const terms: string[] = []
   for (const text of ['My app', 'AI', 'Code review', 'Text editor', 'Web app docs'])
-    expect(guardPublic(text, { projectLabels, extraTerms: [] }).ok, text).toBe(true)
+    expect(guardPublic(text, { projectLabels, extraTerms: [] }).ok, text).toBe(false)
   expect(guardPublic('Zinnia tools', { projectLabels, extraTerms: [] }, term => terms.push(term))).toEqual({ ok: false, reason: 'project' })
   expect(terms).toEqual(['ZinniaTools'])
   expect(guardPublic('Code review', { projectLabels, extraTerms: ['CodeReview'] }).ok).toBe(false)
+})
+
+test('distinctive project words and whole compounds are private in both modes', () => {
+  const projectLabels = ['zorblax-engine', 'BlueGarden', 'Zo-RB']
+  for (const text of ['Zorblax work', 'Shipping zorblax', 'The BlueGarden Builder', 'blue garden', 'ZoRB work']) {
+    expect.soft(guardPublic(text, { projectLabels, extraTerms: [] }).ok, text).toBe(false)
+    expect.soft(mentions(text, projectLabels), text).toBe(true)
+  }
+  expect(mentions('garden and zorblaxes', projectLabels)).toBe(false)
 })

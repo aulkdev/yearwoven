@@ -23,38 +23,55 @@ const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !
 const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
 const name = (v: unknown) => typeof v === 'string' && v.length ? v : undefined
 
-async function* transcripts(dir: string): AsyncGenerator<string> {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+function unreadable(error: unknown, warn: SourceOpts['onWarn']) {
+  if (!isRow(error) || (error.code !== 'ELOOP' && error.code !== 'EACCES')) throw error
+  warn('Skipped unreadable Claude Code source')
+}
+
+async function* transcripts(dir: string, warn: SourceOpts['onWarn']): AsyncGenerator<string> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+    unreadable(error, warn)
+    return []
+  })
+  for (const entry of entries) {
     const path = join(dir, entry.name)
-    if (entry.isDirectory()) yield* transcripts(path)
-    else if (entry.name.endsWith('.jsonl') && (entry.isFile() || await isSource(path))) yield path
+    if (entry.isDirectory()) yield* transcripts(path, warn)
+    else if (entry.name.endsWith('.jsonl') && (entry.isFile() || await isSource(path, warn))) yield path
   }
 }
 
 // Only open regular files in the three source locations. Missing sources are optional.
-async function isSource(path: string, directory = false) {
+async function isSource(path: string, warn: SourceOpts['onWarn'], directory = false) {
   try {
     const info = await stat(path)
     return directory ? info.isDirectory() : info.isFile()
   } catch (error) {
     if (isRow(error) && error.code === 'ENOENT') return false
-    throw error
+    unreadable(error, warn)
+    return false
   }
 }
 
 async function* records(dir: string, warn: SourceOpts['onWarn']) {
+  async function* rows(path: string, kind: string) {
+    try {
+      yield* readJsonl(path, n => warn('Invalid Claude Code ' + kind + ' line ' + n))
+    } catch (error) {
+      unreadable(error, warn)
+    }
+  }
   const projects = join(dir, 'projects')
   const history = join(dir, 'history.jsonl')
-  if (await isSource(projects, true)) {
-    for await (const path of transcripts(projects)) {
-      for await (const row of readJsonl(path, n => warn('Invalid Claude Code transcript line ' + n))) {
+  if (await isSource(projects, warn, true)) {
+    for await (const path of transcripts(projects, warn)) {
+      for await (const row of rows(path, 'transcript')) {
         if (isRow(row) && (row.type === 'user' || row.type === 'assistant'))
           yield { row, history: false, cwd: name(row.cwd) }
       }
     }
   }
-  if (await isSource(history)) {
-    for await (const row of readJsonl(history, n => warn('Invalid Claude Code history line ' + n))) {
+  if (await isSource(history, warn)) {
+    for await (const row of rows(history, 'history')) {
       if (isRow(row) && typeof row.display === 'string')
         yield { row, history: true, cwd: name(row.project) }
     }
@@ -124,7 +141,7 @@ async function* cacheEvents(
   dir: string, opts: SourceOpts, transcriptDates: ReadonlySet<string>, covered: Set<string>,
 ): AsyncGenerator<ActivityEvent> {
   const path = join(dir, 'stats-cache.json')
-  if (!await isSource(path)) return
+  if (!await isSource(path, opts.onWarn)) return
   let cache: unknown
   try {
     cache = JSON.parse(await readFile(path, 'utf8'))
@@ -147,6 +164,7 @@ async function* cacheEvents(
   for (const { row, base, date } of days(cache.dailyModelTokens)) {
     if (!isRow(row.tokensByModel)) continue
     for (const [model, amount] of Object.entries(row.tokensByModel)) {
+      if (model === '<synthetic>') continue
       const total = count(amount)
       if (!total) continue
       covered.add(date)
@@ -186,7 +204,7 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
 
     const message = !history && isRow(row.message) ? row.message : undefined
     if (!history && row.type === 'assistant') {
-      if (!message) continue
+      if (!message || message.model === '<synthetic>') continue
       let emitted = false
       for (const event of assistantEvents(base, message, messages, tools)) {
         emitted = true
@@ -206,7 +224,7 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
         if (history) continue
         yield { ...base, kind: 'interrupt' }
       } else {
-        yield { ...base, kind: 'prompt', phraseHits: countPhrases(text), ...(opts.includeText ? { text } : {}) }
+        yield { ...base, kind: 'prompt', ...(history && { historyOnly: true }), phraseHits: countPhrases(text), ...(opts.includeText ? { text } : {}) }
       }
     }
     covered.add(date)
@@ -217,6 +235,9 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
   if (covered.size) {
     const sorted = [...covered].sort()
     const transcriptFrom = sorted.find(date => transcriptDates.has(date))
-    opts.onCoverage({ from: sorted[0], to: sorted[sorted.length - 1], ...(transcriptFrom && { transcriptFrom }) })
+    const to = sorted[sorted.length - 1]
+    const transcriptTo = [...transcriptDates].sort().at(-1)
+    opts.onCoverage({ from: sorted[0], to, ...(transcriptFrom && { transcriptFrom }),
+      ...(transcriptTo && transcriptTo < to && { transcriptTo }) })
   }
 }

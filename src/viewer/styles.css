@@ -124,6 +124,13 @@ nav button, nav label { pointer-events: auto }
   height: min(92dvh, 1050px);
   gap: 16px;
 }
+main:has(#overlap:not([hidden])) > canvas { height: calc(100% - 24px) }
+main:has(#overlap:not([hidden])) > canvas:focus-visible { outline: none }
+main:has(#overlap:not([hidden])):has(> canvas:focus-visible) { outline: 2px solid rgba(243,238,228,.3); outline-offset: -4px }
+#overlap:not([hidden]) + #estimate { bottom: 82px }
+#overlap { position: absolute; inset-inline: 3%; bottom: 60px; text-align: center; color: #ffb56e; pointer-events: none }
+#images:has(#include:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr) auto }
+#include { min-height: 44px }
 #images form, #images h2 { margin: 0 }
 #images form { justify-content: flex-start; gap: 12px }
 #images form button { margin-left: auto; font-size: 22px; background: transparent; color: inherit; padding: 0 }

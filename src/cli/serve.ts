@@ -1,3 +1,4 @@
+import { buildDefaults } from './args.js'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
@@ -43,7 +44,7 @@ async function sendFile(root: string, url: string, head: boolean, res: ServerRes
   }
 }
 
-export async function serve(out: string, host: string, port: number) {
+export async function serve(out: string, host = buildDefaults.host, port = buildDefaults.port) {
   const root = await realpath(out)
   const server = createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -81,13 +82,13 @@ function openBrowser(url: string) {
   }
 }
 
-export async function openStory(out: string, host: string, requested: number) {
+export async function openStory(out: string, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested)
   process.once('SIGINT', () => {
     server.close()
     server.closeAllConnections()
   })
-  const network = address === '0.0.0.0'
+  const network = address === '0.0.0.0' || address === '::'
   const name = network ? 'localhost' : address.includes(':') ? `[${address}]` : address
   const url = `http://${name}:${port}`
   console.log(url)

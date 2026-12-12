@@ -2,9 +2,9 @@
 import Parser from './worker.ts?worker&inline'
 import sample from '../../fixtures/yearbook.synthetic.json?raw'
 import type { Request, Reply } from './worker.js'
-import type { Yearbook } from '../core/yearbook.js'
+import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 
-export function dropzone(ready: (book: Yearbook, worker?: Worker) => Promise<void>) {
+export function dropzone(ready: (book: Yearbook, worker?: Worker, standalone?: boolean) => Promise<void>) {
   const zone = document.querySelector<HTMLElement>('#dropzone')!
   const chooser = document.querySelector<HTMLElement>('#chooser')!
   const files = document.querySelector<HTMLInputElement>('#files')!
@@ -30,18 +30,18 @@ export function dropzone(ready: (book: Yearbook, worker?: Worker) => Promise<voi
     browse.focus()
   }
 
-  function open(book: Yearbook, worker?: Worker) {
+  function open(book: Yearbook, worker?: Worker, standalone?: boolean) {
     if (opening) return
     opening = true
     cancel.disabled = demo.disabled = true
     years.replaceChildren()
-    ready(book, worker).catch(error => {
+    ready(book, worker, standalone).catch(error => {
       console.error(error instanceof Error ? error.name : 'Error')
       opening = cancel.disabled = false
       stop(failure)
     })
   }
-  demo.onclick = () => open(JSON.parse(sample))
+  demo.onclick = () => open(parseYearbook(JSON.parse(sample)))
 
   function begin(selection: File[]) {
     if (opening || current || !selection.length || !year.reportValidity()) return
@@ -84,7 +84,10 @@ export function dropzone(ready: (book: Yearbook, worker?: Worker) => Promise<voi
           bar.max = data.total
           bar.value = data.bytes
         }
-        if (data.type === 'ready') open(data.book, worker)
+        if (data.type === 'ready') {
+          if (data.standalone) worker.terminate()
+          open(data.book, data.standalone ? undefined : worker, data.standalone)
+        }
       }
       worker.postMessage({ type: 'read', files: selection, year: year.valueAsNumber || undefined } satisfies Request)
     } catch (error) {

@@ -3,12 +3,12 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
-import { afterAll, beforeAll, expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
 import { makeCodexFixture } from '../../fixtures/gen/codex.js'
 import { chatgptConversation, claudeConversation, exportZip } from '../../fixtures/gen/web-exports.js'
 import { importEvents } from '../../src/cli/imports.js'
-import { parseArgs } from '../../src/cli/args.js'
+import { defaultYear, parseArgs } from '../../src/cli/args.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
 import { derive } from '../../src/core/derive.js'
 import { defaultPricing } from '../../src/core/pricing.js'
@@ -110,15 +110,15 @@ test('merge two files → one file; derive works', async () => {
   expect(stats.bySource.codex.sessions).toBeGreaterThan(0)
   expect(cli('merge', 'a.json', 'b.json', 'a.json').status).toBe(0)
   const merged = await readStatsFile(join(home, 'yearwoven/2026/stats.json'))
-  expect(merged.raw.warnings.filter(w => w.includes('sessions appear'))).toHaveLength(1)
+  expect(merged.raw.days).toEqual(raw.days)
   expect(merged.raw.warnings.join(' ')).not.toMatch(/\] \[/)
 })
 
 test('collect with no flags uses clock and machine defaults', async () => {
-  const year = new Date().getFullYear()
+  const year = defaultYear()
   expect(cli('collect').status).toBe(0)
   const dir = join(home, 'yearwoven', String(year))
-  const [name] = await readdir(dir)
+  const name = (await readdir(dir)).find(file => /^stats\.[a-f0-9]{8}\.json$/.test(file))!
   expect(name).toMatch(/^stats\.[a-f0-9]{8}\.json$/)
   const file = await readStatsFile(join(dir, name))
   expect(name).toBe('stats.' + file.machine + '.json')
@@ -255,7 +255,8 @@ test('digest uses human prompts, local identity redaction, default path and kind
   const json = await readFile(path, 'utf8')
   const digest = JSON.parse(json)
   expect(digest).toMatchObject({ kind: 'yearwoven.digest', profile: 'web', year: 2026 })
-  expect(digest.available).toEqual(expect.arrayContaining(['prompts', 'toolCalls', 'please']))
+  expect(digest.available).toEqual(expect.arrayContaining(['prompts', 'please']))
+  expect(digest.available).not.toContain('toolCalls')
   expect(json).toContain('«redacted» this')
   expect(json).not.toMatch(/private|Please check|task-notification|command-message|Please delegate|Please read summary|Please process notification/)
   expect(result.stderr).toContain(path)
@@ -289,7 +290,7 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   await cp(codex.dir, join(home, '.codex'), { recursive: true })
   const second = await readStatsFile(join(home, 'b.json'))
   second.raw.projects.ZinniaVault = second.raw.projects.web
-  await writeFile(join(home, 'b.json'), JSON.stringify({ ...second, machine: 'second' }))
+  await writeFile(join(home, 'b.json'), JSON.stringify({ ...second, machine: 'second', machines: undefined }))
   await writeFile(join(home, 'enrichment.json'), JSON.stringify({
     schemaVersion: 1, eras: [], rapidFire: [
       { stat: 'prompts', line: { public: 'Sent {prompts}', reveal: 'Sent {prompts}' } },
@@ -310,10 +311,13 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   const json = await readFile(join(home, 'local/yearbook.json'), 'utf8')
   expect(json).not.toMatch(/SyntheticName|Please check this/)
   expect(result.stderr).not.toMatch(/SyntheticName|synthetic@example\.com/i)
-  expect(result.stderr).toContain("title.text: public line matches private term '[your git identity]'")
-  expect(result.stderr).toContain("title.why.public: public line matches private term '[your git identity]'")
-  expect(result.stderr).toContain("growth.public: public line matches project label 'ZinniaVault'")
-  expect(result.stderr).toContain("stat not available 'commits'")
+  expect(result.stderr).not.toContain('ZinniaVault')
+  expect(result.stderr).toContain('growth.public: public line matches project label.')
+  const detailed = cli(...args, '--show-terms', '--out', 'detail.json')
+  expect(detailed.stderr).toContain("title.text: public line matches private term '[your git identity]'")
+  expect(detailed.stderr).toContain("title.why.public: public line matches private term '[your git identity]'")
+  expect(detailed.stderr).toContain("growth.public: public line matches project label 'ZinniaVault'")
+  expect(detailed.stderr).toContain("stat not available 'commits'")
   expect(result.stderr).toContain('Hint: use broader public wording')
   expect(JSON.stringify(JSON.parse(json).enrichment)).not.toContain('ZinniaVault')
   expect(result.stderr).toContain('Topics kept 2/3')
@@ -374,4 +378,52 @@ test('importEvents filters repeated prompts and assistants before digest and top
     year: 2026, includeText: true, labels: new Map(), onWarn() {}, onCoverage() {},
   }))) kinds.push(event.kind)
   expect(kinds).toEqual(['prompt', 'assistant', 'assistant'])
+})
+
+test('January defaults to previous year for collect and digest', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date(2027, 0, 15))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (const cmd of ['collect', 'digest']) {
+      expect.soft(parseArgs([cmd])).toMatchObject({ year: 2026 })
+      expect(parseArgs([cmd, '--year', '2027'])).toMatchObject({ year: 2027 })
+    }
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/January.*2026/))
+    vi.setSystemTime(new Date(2027, 1, 1))
+    expect(defaultYear()).toBe(2027)
+  } finally {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
+})
+
+test('saved merges preserve legacy machine IDs and warn about partial overlap through apply', async () => {
+  const args = ['--claude-dir', claude.dir, '--codex-dir', codex.dir]
+  expect(cli(...collect, ...args, '--out', 'both.json').status).toBe(0)
+  const file = await readStatsFile(join(home, 'both.json'))
+  await writeFile(join(home, 'old.json'), JSON.stringify({ ...file, machine: 'old', machines: undefined }))
+  expect(cli(...collect, '--claude-dir', claude.dir, '--codex-dir', 'absent', '--out', 'solo.json').status).toBe(0)
+  const result = cli('merge', 'old.json', 'solo.json', '--out', 'union.json')
+  expect.soft(result.stderr).toMatch(/overlap|doubled/i)
+  await writeFile(join(home, 'none.json'), '{"schemaVersion":1,"topics":[],"eras":[],"rapidFire":[]}')
+  expect(cli('apply', 'none.json', '--stats', 'union.json', '--out', 'union-book.json').status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'union-book.json'), 'utf8')).meta).toMatchObject({ machines: 2, overlap: true })
+})
+
+test('apply ignores other local sessions and activity after collection', async () => {
+  const folder = join(home, 'isolated')
+  await mkdir(join(folder, 'projects'), { recursive: true })
+  const log = join(folder, 'projects', 'example.jsonl')
+  const line = (sessionId: string, day: number, content: string) => JSON.stringify({
+    sessionId, type: 'user', timestamp: Date.UTC(2026, 2, day), message: { content },
+  })
+  const first = line('included', 1, 'saffron')
+  await writeFile(log, first)
+  const args = ['--claude-dir', folder, '--codex-dir', 'absent']
+  expect(cli(...collect, ...args, '--out', 'bounds.json').status).toBe(0)
+  await writeFile(log, [first, line('included', 2, 'harvest'), line('absent', 1, 'orchard')].join('\n'))
+  await writeFile(join(home, 'topics.json'), JSON.stringify({ schemaVersion: 1, eras: [], rapidFire: [],
+    topics: ['saffron', 'harvest', 'orchard'].map(label => ({ category: 'Garden', label, match: [label] })) }))
+  expect(cli('apply', 'topics.json', '--stats', 'bounds.json', ...args).stderr).toContain('Topic matches: 1, 0, 0')
 })

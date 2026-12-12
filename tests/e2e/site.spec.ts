@@ -347,3 +347,63 @@ test('duplicate ready and late progress do not boot twice or repeat a pending di
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'showingUp')
 })
+
+test('renamed conversation arrays still stream from the first byte', async ({ page }) => {
+  await page.goto(url)
+  const rows = [{ uuid: 'first', chat_messages: [{ uuid: 'msg', sender: 'human',
+    created_at: '2026-02-20T12:00:00Z', text: 'Learn something new' }] }]
+  await page.locator('#files').setInputFiles({ name: 'conversations (1).json', mimeType: 'application/json',
+    buffer: Buffer.from(' \n' + JSON.stringify(rows)) })
+  await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'cover')
+})
+
+test('digest editor enforces Unicode and byte limits after edits', async ({ page }) => {
+  await story(page, 600)
+  await page.locator('#review').click()
+  const excerpt = page.locator('#digest textarea').first()
+  await excerpt.fill('a'.repeat(121))
+  await expect(page.locator('#copy')).toBeDisabled()
+  await expect(page.locator('#save')).toBeDisabled()
+  await expect(page.locator('#capacity')).toContainText('120')
+  await excerpt.fill('🪡'.repeat(120))
+  await expect(page.locator('#copy')).toBeDisabled()
+  await expect(page.locator('#capacity')).toContainText('bytes over')
+  await excerpt.fill('edited')
+  await expect(page.locator('#copy')).toBeEnabled()
+  await expect(page.locator('#save')).toBeEnabled()
+  await expect(page.locator('#capacity')).toContainText('bytes left')
+})
+
+test('site validates imported yearbooks, rebuilds badge text and displays overlap', async ({ page }) => {
+  await page.goto(url)
+  const book = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  book.meta.overlap = true
+  book.stats.badges[0].name = 'ops@example.com'
+  const open = () => page.locator('#files').setInputFiles({ name: 'yearbook.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(book)) })
+  const original = book.stats.sessions
+  book.stats.sessions = 'ops@example.com'
+  await open()
+  await expect(page.locator('#status')).toContainText('Could not read')
+  book.stats.sessions = original
+  await open()
+  await expect(page.locator('#overlap')).toContainText('doubled')
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect(page.locator('#customize')).toBeHidden()
+  const note = (await page.locator('#overlap').boundingBox())!
+  const controls = (await page.locator('#share').boundingBox())!
+  expect(controls.y - note.y - note.height).toBeGreaterThanOrEqual(4)
+  expect(controls.y - note.y).toBeLessThan(30)
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await expect(page.locator('#caption')).toContainText('Centurion')
+  await expect(page.locator('#caption')).not.toContainText('example.com')
+})
+
+test('footer discloses independence and trademarks', async ({ page }) => {
+  await page.goto(url)
+  await expect(page.locator('footer')).toContainText(/independent.*trademarks/i)
+  for (const name of ['fflate', '@streamparser/json'])
+    expect(await page.locator('[data-license="third-party"]').textContent()).toContain(name)
+})

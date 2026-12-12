@@ -41,9 +41,10 @@ export async function shareImages(dialog: HTMLDialogElement, year: number, cards
   }
   const active = () => dialog.open && dialog.onclose === close
   previews.inert = true
+  previews.onchange = select.onclick = download.onclick = null
   previews.replaceChildren()
   dialog.onclose = close
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
 
   try {
     await document.fonts.ready

@@ -7,7 +7,7 @@ import { topTopics } from './scenes/topTopics.js'
 import type { Bounds } from './canvas.js'
 import { prepare, type Copy } from './type.js'
 import { buildViewModel, type SceneId, type SceneVM, type ViewOptions } from '../core/viewmodel.js'
-import type { Yearbook } from '../core/yearbook.js'
+import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 import { INTRO_MS, WovenAnimator, type Intro } from './woven/animator.js'
 import type { arts } from './woven/arts.js'
 import { cover } from './scenes/cover.js'
@@ -44,10 +44,7 @@ export interface Card { scene: Scene; vm: SceneVM }
 
 export function loadYearbook(): Yearbook {
   const book: unknown = JSON.parse(document.getElementById('yearbook')?.textContent ?? '')
-  if (!book || typeof book !== 'object' || !('kind' in book) || book.kind !== 'yearwoven.yearbook' ||
-    !('schemaVersion' in book) || book.schemaVersion !== 1 || !('stats' in book) || !('meta' in book))
-    throw new Error('Unsupported yearbook')
-  return book as Yearbook
+  return parseYearbook(book)
 }
 
 export function buildStory(book: Yearbook, options: ViewOptions): Card[] {

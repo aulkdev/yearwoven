@@ -28,7 +28,7 @@ test('peakHours is the 3-hour window with most prompts, wrapping midnight', () =
 
 test('growth compares first and last 90 covered days', () => {
   const b = new StatsBuilder(2026, 'UTC')
-  b.setCoverage('codex', { from: '2026-02-01', to: '2026-11-30' })
+  b.setCoverage('codex', { from: '2026-01-01', transcriptFrom: '2026-02-01', to: '2026-11-30' })
   for (const [i, date] of ['2026-05-01', '2026-05-02', '2026-09-02'].entries()) {
     const event = { ...prompt, ts: Date.parse(date), sessionKey: date }
     b.add(event)
@@ -45,10 +45,11 @@ test('classifies exact tool names and model prefixes', () => {
   const b = new StatsBuilder(2026, 'UTC')
   for (const tool of 'Edit Write MultiEdit apply_patch Read Grep Glob Bash shell exec_command WebFetch WebSearch web_search Agent Task read constructor'.split(' '))
     b.add({ ...prompt, kind: 'tool', tool })
-  for (const model of ['claude-opus-4', 'claude-sonnet', 'claude-haiku', 'claude-fable', 'gpt-5-sol', 'gpt-5-astra', 'gpt-5', 'o3', 'demo'])
+  for (const model of ['claude-opus-4', 'claude-sonnet', 'claude-haiku', 'claude-fable', 'gpt-5-sol', 'gpt-5-astra', 'gpt-5', 'o3', 'demo', 'olive'])
     b.add({ ...prompt, kind: 'assistant', model })
   const s = stats(b)
   expect(s.toolCategories).toEqual({ edit: 4, read: 1, search: 2, shell: 3, web: 3, agent: 2, other: 2 })
+  expect(s.models.find(m => m.name === 'olive')?.family).toBe('other')
   expect(new Set(s.models.map(m => m.family)).size).toBe(9)
 })
 
@@ -88,7 +89,7 @@ test('agent runs contribute usage but no human sessions or minutes', () => {
   expect(s).toMatchObject({
     sessions: 1, agentRuns: 1, bySource: { codex: { sessions: 1, agentRuns: 1 } },
     longestSession: { minutes: 10 }, biggestDay: { activeMinutes: 15 }, activeHours: 0.3,
-    growth: { sessionMinutes: { early: 10, late: 10 } }, projects: [{ sessions: 1 }],
+    growth: { sessionMinutes: { early: 0, late: 0 } }, projects: [{ sessions: 1 }],
     tokens: { total: 100 }, toolCalls: 2, models: [{ name: 'demo' }], cost: { usd: 0.01 },
   })
 })
@@ -129,4 +130,14 @@ test('two full days of parallel activity on the same local date cap at 24 hours'
   }
   expect(b.result().days['2026-01-01'].slots).toBe('f'.repeat(24))
   expect(stats(b)).toMatchObject({ activeHours: 24, biggestDay: { prompts: 192, activeMinutes: 1440 } })
+})
+
+test('short and sparsely observed histories never compare overlapping growth windows', () => {
+  for (const end of ['2026-02-15', '2026-12-31']) {
+    const b = new StatsBuilder(2026, 'UTC')
+    b.setCoverage('codex', { from: '2026-01-01', transcriptFrom: '2026-01-01', to: end })
+    b.add(prompt)
+    b.add({ ...prompt, kind: 'tool', ts: prompt.ts + 240000 })
+    expect(stats(b).growth.sessionMinutes).toEqual({ early: 0, late: 0 })
+  }
 })

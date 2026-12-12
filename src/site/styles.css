@@ -52,7 +52,7 @@ a { color: inherit; text-underline-offset: 4px; display: inline-block; padding-b
 a:hover, summary:is(:hover, :focus-visible) { color: #ffb56e }
 footer { margin-top: 20px; color: #a49d92; font-size: 12px }
 footer a { text-decoration: none }
-[role=alert]:not(:empty), #feedback.error { margin-top: 12px; color: #ff9375 }
+[role=alert]:not(:empty), #feedback.error, #capacity.error { margin-top: 12px; color: #ff9375 }
 [role=alert]:not(:empty)::before { content: '⚠ ' }
 textarea[aria-invalid=true] { outline: 2px solid #ff7654 }
 .help ol { padding-left: 24px; margin: 0 }

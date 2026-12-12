@@ -89,7 +89,7 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
     '250 active days', 'About 157 hours', 'Full Calendar', '42 sessions', 'Interruptions', '≈ $104 of compute at API list prices', '05:00–08:00'])
     expect(output).toContain(text)
   expect(output).not.toMatch(/lower-bound|as of|Reveal on/i)
-  for (const term of ['acme-secret-client', 'PLANTED_TOPIC_XYZ', 'jane\u0040corp.com'])
+  for (const term of ['Zorblax', 'acme-secret-client', 'PLANTED_TOPIC_XYZ', 'jane\u0040corp.com'])
     expect((output + square).includes(term)).toBe(false)
   await page.getByRole('button', { name: 'Reveal' }).click()
   await expect(page.getByText('This view shows project names and specifics. Check before sharing.')).toBeVisible()

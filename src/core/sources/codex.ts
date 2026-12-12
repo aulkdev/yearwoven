@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readdir } from 'node:fs/promises'
+import { open, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { countPhrases } from '../phrases.js'
@@ -30,11 +30,40 @@ async function* transcripts(dir: string): AsyncGenerator<string> {
   }
 }
 
+// Rollouts are append-only and stay in the directory where the thread began.
+// A missing, oversized or malformed last record is inconclusive: stream the file.
+async function mayReachYear(path: string, year: number) {
+  const file = await open(path, 'r')
+  try {
+    const { size } = await file.stat()
+    const bytes = Buffer.alloc(Math.min(size, 8192))
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, size - bytes.length)
+    const line = bytes.toString('utf8', 0, bytesRead).trimEnd().split('\n').at(-1)
+    if (!line || bytesRead !== bytes.length) return true
+    try {
+      const row: unknown = JSON.parse(line)
+      if (isRow(row) && typeof row.timestamp === 'string')
+        return !(new Date(row.timestamp).getFullYear() < year)
+    } catch {
+      // The tail may begin partway through the final line.
+    }
+    return true
+  } finally {
+    await file.close()
+  }
+}
+
 async function* rollouts(dir: string, year: number) {
   const sessions = join(dir, 'sessions')
-  for (let day = 25; day <= 31; day++)
-    yield* transcripts(join(sessions, String(year - 1), '12', String(day)))
-  yield* transcripts(join(sessions, String(year)))
+  const years = await readdir(sessions).catch((error: unknown) => {
+    if (isRow(error) && error.code === 'ENOENT') return []
+    throw error
+  })
+  for (const folder of years.sort()) {
+    if (!/^\d{4}$/.test(folder) || Number(folder) > year) continue
+    for await (const path of transcripts(join(sessions, folder)))
+      if (Number(folder) === year || await mayReachYear(path, year)) yield path
+  }
 }
 
 export async function codexCwds(codexDir: string, year = new Date().getFullYear()): Promise<string[]> {

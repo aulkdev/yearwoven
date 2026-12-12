@@ -1,4 +1,4 @@
-import { appendFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { makeClaudeCodeFixture } from '../../../fixtures/gen/claude-code.js'
@@ -195,4 +195,28 @@ it('uses session-only dates for coverage without fabricating prompts or hours', 
   expect(raw.coverage['claude-code']?.from).toBe('2026-01-02')
   expect(events.some(e => e.sessionKey.startsWith('cache:'))).toBe(false)
   expect(raw.hours.reduce((a, b) => a + b)).toBe(3)
+})
+
+it('skips looping links with a warning and keeps other sources', async () => {
+  await symlink('loop.jsonl', join(dir, 'projects', 'loop.jsonl'))
+  const { events, raw } = await collect()
+  expect(raw.warnings.join(' ')).toMatch(/unreadable/i)
+  expect(events.length).toBeGreaterThan(0)
+})
+
+it('drops synthetic assistant messages', async () => {
+  await writeFile(join(dir, 'projects', 'extra.jsonl'), JSON.stringify({ type: 'assistant', sessionId: 'demo',
+    timestamp: '2026-03-20T12:00:00Z', message: { id: 'fake', model: '<synthetic>' } }))
+  expect((await collect()).events.some(e => e.model === '<synthetic>')).toBe(false)
+})
+
+it('an unreadable symlink target does not prevent other transcripts loading', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const path = join(home, 'unreadable')
+  await writeFile(path, '')
+  await chmod(path, 0)
+  await symlink(path, join(dir, 'projects', 'bad.jsonl'))
+  const { events, raw } = await collect()
+  expect(raw.warnings.join(' ')).toMatch(/unreadable/i)
+  expect(events.length).toBeGreaterThan(0)
 })

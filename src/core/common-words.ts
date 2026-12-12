@@ -273,8 +273,11 @@ wrist write writer writing written wrong wrote yard yards year yearbook years ye
 you young younger youngest your yours yourself yourselves youth
 `.trim().split(/\s+/))
 
-export function commonProject(label: string) {
-  const tokens = label.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+export function projectTokens(label: string) {
+  return label.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
     .toLowerCase().split(/[-_./\s]+/).filter(Boolean)
-  return tokens.length > 0 && tokens.every(token => common.has(token))
+}
+
+export function commonWord(word: string) {
+  return common.has(word.toLowerCase())
 }

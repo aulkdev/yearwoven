@@ -71,6 +71,9 @@ export class StatsBuilder {
       this.commits.add(e.commit.key)
       const project = raw.projects[e.project ?? 'unknown'] ??= newProject()
       project.commitKeys.push(e.commit.key)
+      const { added, deleted } = e.commit
+      const lines = project.commitLines ??= Object.create(null)
+      lines[e.commit.key] = { added, deleted }
       project.added += e.commit.added
       project.deleted += e.commit.deleted
       return
@@ -103,6 +106,7 @@ export class StatsBuilder {
         if (hour < 5) day.midnightPrompt = true
         raw.hours[hour]++
         session.prompts++
+        if (e.historyOnly) session.historyOnly = true
         if (project) {
           this.include(project.days, date)
           project.prompts++
@@ -122,6 +126,7 @@ export class StatsBuilder {
       }
       case 'interrupt':
         day.interrupts++
+        session.interrupts = (session.interrupts ?? 0) + 1
         break
       case 'assistant': {
         day.assistant++

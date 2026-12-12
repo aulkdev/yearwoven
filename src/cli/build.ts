@@ -1,10 +1,11 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { derive } from '../core/derive.js'
-import { mergeStatsFiles } from '../core/merge.js'
+import { writePrivate } from '../core/stats-file.js'
+import { machineIds, overlapNote, mergeStatsFiles } from '../core/merge.js'
 import { defaultPricing } from '../core/pricing.js'
-import type { Yearbook } from '../core/yearbook.js'
-import type { Args } from './args.js'
+import { parseYearbook, type Yearbook } from '../core/yearbook.js'
+import { defaultYear, type Args } from './args.js'
 import { readStatsInput } from './merge.js'
 import { collectPath } from './paths.js'
 import { openStory } from './serve.js'
@@ -17,32 +18,31 @@ async function readYearbook(path: string): Promise<Yearbook> {
   } catch (error) {
     throw new Error(`Invalid JSON in ${path}`, { cause: error })
   }
-  if (!book || typeof book !== 'object' || !('kind' in book) || book.kind !== 'yearwoven.yearbook'
-    || !('schemaVersion' in book) || book.schemaVersion !== 1
-    || !('meta' in book) || !book.meta || typeof book.meta !== 'object' || !('year' in book.meta)
-    || !('stats' in book) || !book.stats || typeof book.stats !== 'object' || !('bySource' in book.stats))
-    throw new Error(`Expected a yearwoven.yearbook v1 file in ${path}`)
-  return book as Yearbook
+  return parseYearbook(book)
 }
 
-export async function fromStats(paths: string[]): Promise<Yearbook> {
+export async function loadStats(paths: string[], year?: number) {
   if (!paths.length) {
-    paths = [collectPath(new Date().getFullYear())]
+    paths = [collectPath(year ?? defaultYear())]
     console.error('Using default stats file: ' + paths[0])
   }
   const files = await Promise.all(paths.map(readStatsInput))
   const raw = mergeStatsFiles(files)
+  if (year && year !== raw.year) throw new Error('Stats year does not match --year')
+  if (raw.overlap) console.error(overlapNote)
   const stats = derive(raw, defaultPricing)
   const sources = Object.keys(stats.coverage) as Yearbook['meta']['sources']
-  const machines = new Set(files.map(file => file.machine)).size
-  return {
+  const machines = machineIds(files).length
+  const book: Yearbook = {
     kind: 'yearwoven.yearbook', schemaVersion: 1, stats,
     meta: {
       year: raw.year, generatedAt: new Date().toISOString(), sources, machines,
-      tool: 'yearwoven', coverage: stats.coverage, timeZone: raw.timeZone,
+      ...(raw.overlap && { overlap: true }), tool: 'yearwoven', coverage: stats.coverage, timeZone: raw.timeZone,
     },
   }
+  return { book: parseYearbook(book), sessions: raw.sessions }
 }
+
 
 async function render(book: Yearbook) {
   const viewer = import.meta.url.endsWith('/build.ts')
@@ -65,17 +65,20 @@ async function render(book: Yearbook) {
   return html
 }
 
-type BuildOptions = Omit<Extract<Args, { command: 'build' }>, 'command' | 'out' | 'yearbook'> & {
+type BuildOptions = Omit<Extract<Args, { command: 'build' }>, 'command' | 'out' | 'yearbook' | 'year'> & {
+  year?: number
   out?: string
   yearbook?: string
 }
 
-export async function build({ stats, yearbook, out = './yearwoven-out', open, host, port }: BuildOptions) {
-  const book = yearbook ? await readYearbook(yearbook) : await fromStats(stats)
+export async function build({ stats, year, yearbook, out = './yearwoven-out', open, host, port }: BuildOptions) {
+  const book = yearbook ? await readYearbook(yearbook) : (await loadStats(stats, year)).book
+  if (year && book.meta.year !== year) throw new Error('Yearbook year does not match --year')
   const html = await render(book)
   const path = join(out, 'index.html')
-  await mkdir(out, { recursive: true })
-  await writeFile(path, html)
+  await mkdir(out, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') await chmod(out, 0o700)
+  await writePrivate(path, html)
   console.error('Wrote ' + path)
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")
   if (open) await openStory(out, host, port)

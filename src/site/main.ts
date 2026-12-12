@@ -49,7 +49,7 @@ loadFonts().then(weave).catch(error => {
   console.error(error instanceof Error ? error.name : 'Error')
   document.querySelector('#status')!.textContent = 'Could not load the story fonts. Reload to try again.'
 })
-dropzone(async (book, worker) => {
+dropzone(async (book, worker, standalone) => {
   const replay = await start(book)
   if (!replay) throw new Error('Empty story')
   let personalised = false
@@ -59,7 +59,7 @@ dropzone(async (book, worker) => {
   })
   else {
     document.querySelector<HTMLElement>('#customize')!.hidden = true
-    document.querySelector<HTMLElement>('#sample')!.hidden = false
+    if (!standalone) document.querySelector<HTMLElement>('#sample')!.hidden = false
   }
   landing.hidden = true
   document.querySelector<HTMLElement>('#tools')!.hidden = false

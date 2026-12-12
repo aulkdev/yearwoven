@@ -4,6 +4,7 @@ import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 import { copy, fallbackTitle, rapidLines } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
+import { countTopics } from '../../src/core/topics.js'
 import { derive } from '../../src/core/derive.js'
 
 const fixture = (name = 'planted'): Yearbook =>
@@ -41,6 +42,7 @@ test('public excludes every planted string and project, reveal proves visibility
   y.meta.sources.push('chatgpt')
   const visible = strings(buildViewModel(y, reveal)).join('\n')
   const publicVM = buildViewModel(y, options)
+  expect(JSON.stringify(publicVM)).not.toMatch(/zorblax/i)
   const hidden = buildViewModel(y, { ...reveal, hiddenProjects: [project], hiddenTopics: [topic] })
   for (const secret of [project, topic, email]) {
     expect(visible).toContain(secret)
@@ -105,7 +107,8 @@ test('late transcript coverage is noted, under 30 days skips growth but retains 
   const coverage = { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-12-02' }
   y.stats.coverage = y.meta.coverage = { 'claude-code': coverage }
   const scenes = buildViewModel(y, options)
-  expect(scenes.find(s => s.id === 'growth')?.coverageNote).toContain('Dec 2')
+  expect(ids(y)).not.toContain('growth')
+  expect(scenes.find(s => s.id === 'topMoves')?.coverageNote).toContain('Dec 2')
   expect(scenes.find(s => s.id === 'fuel')?.coverageNote).toBeUndefined()
   coverage.transcriptFrom = '2026-12-03'
   expect(ids(y)).not.toContain('growth')
@@ -281,7 +284,7 @@ test('rankings order measured activity, aggregate families and guard both topic 
     { label: 'bluebird', value: 201, commits: 7 }, {}, {}, {},
   ])
   expect(rows('topModels')).toEqual([{ label: 'Claude Opus', value: 1000 }, { label: 'GPT', value: 668 }])
-  expect(rows('topTopics')).toEqual([{ label: 'Frontend', value: 50 }])
+  expect(rows('topTopics')).toEqual([{ label: 'Frontend', value: 42 }])
   expect(rows('topTopics', { ...reveal, hiddenTopics: [topic] })).toEqual([{ label: 'Layouts', value: 8 }])
   expect(rows('topMoves')).toMatchObject([{ label: 'editing files', value: 417 }, {}, {}, {}, {}])
   const groups = buildViewModel(y, options).find(v => v.id === 'yourTop')!.data.groups
@@ -331,4 +334,27 @@ test('zero matches disappear from both topic cards and streaks read naturally', 
     book.stats.longestStreak.days = days
     expect(rapidLines(book.stats, true).map(l => l.line)).toContain(days + ' days in a row.')
   }
+})
+
+test('sessions are unioned within each public category', async () => {
+  const y = fixture()
+  async function* events() {
+    yield { source: 'codex' as const, kind: 'prompt' as const, sessionKey: 'one', ts: 1, text: 'saffron harvest' }
+  }
+  const topics = ['saffron', 'harvest'].map(label => ({ category: 'Personal', match: [label], label }))
+  y.enrichment = await countTopics({ ...y.enrichment!, topics }, events())
+  const rows = (o: ViewOptions) => buildViewModel(y, o).find(vm => vm.id === 'topTopics')?.data.rows
+  expect(rows(options)).toEqual([{ label: 'Personal', value: 1 }])
+  expect(rows(reveal)).toHaveLength(2)
+})
+
+test('history-only coverage cannot produce transcript scenes', () => {
+  const y = fixture()
+  y.stats.coverage = y.meta.coverage = { codex: { from: '2026-01-01', to: '2026-12-31' } }
+  expect(ids(y)).not.toContain('topMoves')
+  expect(ids(y)).not.toContain('growth')
+  y.stats.coverage = y.meta.coverage = {
+    'claude-code': { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-03-01', transcriptTo: '2026-03-10' },
+  }
+  expect(ids(y)).not.toContain('topMoves')
 })

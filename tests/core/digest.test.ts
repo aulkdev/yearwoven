@@ -80,8 +80,8 @@ test('apply can join original project labels and identity matches are omitted', 
     ({ ...prompt('Review the design ' + i), project }))
   const result = await buildDigest(events(...rows), 'web', 7, { redact: ['dev'] })
   for (const digest of [result, merge([result])]) {
-    expect(digest.projects.map(p => p.label).sort()).toEqual(['developer', 'example.com'])
-    expect(digest.samples.filter(s => s.project).map(s => s.project).sort()).toEqual(['developer', 'example.com'])
+    expect(digest.projects.map(p => p.label).sort()).toEqual(['developer'])
+    expect(digest.samples.filter(s => s.project).map(s => s.project).sort()).toEqual(['developer'])
     expect(digest.samples).toHaveLength(4)
   }
 })
@@ -94,8 +94,8 @@ test('both excerpt limits count Unicode code points', async () => {
 test('available contains only nonzero canonical keys, including unsampled events, and merges by union', async () => {
   const a = await buildDigest(events({ ...prompt('Thanks'), phraseHits: { thanks: 1 } }), 'web', 7)
   const b = await buildDigest(events({ ...prompt(''), kind: 'tool', tool: 'Read' }), 'cli', 7)
-  expect(a.available.sort()).toEqual(['activeDays', 'activeHours', 'biggestDay.prompts', 'longestStreak.days', 'prompts', 'sessions', 'thanks'])
-  expect(b.available).toContain('toolCalls')
+  expect(a.available.sort()).toEqual(['activeDays', 'biggestDay.prompts', 'longestStreak.days', 'prompts', 'sessions', 'thanks'])
+  expect(b.available).not.toContain('toolCalls')
   expect(merge([a, b]).available.sort()).toEqual([...new Set([...a.available, ...b.available])].sort())
   expect((await buildDigest(events(), 'cli', 7)).available).toEqual([])
 })
@@ -110,4 +110,15 @@ test('web digest budgets for merged stats while sampling only supplied prompts',
   expect(digest.samples.every(s => s.source === 'chatgpt')).toBe(true)
   expect(digest.samples.length).toBeGreaterThan(100)
   expect(Buffer.byteLength(JSON.stringify(digest)) + 1).toBeLessThanOrEqual(30_000)
+})
+
+test('omit scrubbed project labels in both collections including merged digests', async () => {
+  const project = 'ops@example.com'
+  const text = 'Plan a workshop together'
+  const digest = await buildDigest(events({ ...prompt(text), project }), 'cli', 7)
+  const merged = merge([{ ...digest, samples: [{ ...digest.samples[0], project }], projects: [{ label: project, samples: [text] }] }])
+  for (const result of [digest, merged]) {
+    expect.soft(JSON.stringify(result)).not.toContain(project)
+    expect(result.samples[0].text).toBe(text)
+  }
 })

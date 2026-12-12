@@ -10,6 +10,7 @@ function matcher(keywords: string[]) {
 export async function countTopics(e: Enrichment, events: AsyncIterable<ActivityEvent>): Promise<Enrichment> {
   const topics = e.topics.map(topic => ({ ...topic, count: 0 }))
   if (!topics.length) return { ...e, topics }
+  const categories = new Map<string, Set<string>>()
   const counters = topics.map(topic => ({ topic, pattern: matcher(topic.match), seen: new Set<string>() }))
   for await (const event of events) {
     if (event.kind !== 'prompt') continue
@@ -18,7 +19,11 @@ export async function countTopics(e: Enrichment, events: AsyncIterable<ActivityE
       if (!pattern.test(event.text ?? '') && !pattern.test(event.title ?? '')) continue
       seen.add(event.sessionKey)
       topic.count++
+      const keys = categories.get(topic.category) ?? new Set<string>()
+      keys.add(event.sessionKey)
+      categories.set(topic.category, keys)
     }
   }
-  return { ...e, topics }
+  const categoryCounts = Object.fromEntries([...categories].map(([category, keys]) => [category, keys.size]))
+  return { ...e, topics, categoryCounts }
 }

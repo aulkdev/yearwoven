@@ -31,7 +31,7 @@ export const growth = defineScene({
           }),
         ]
       }),
-      details: ['Your first 90 days vs. your last 90 days'],
+      details: [vm.texts.span],
     }
   },
 })

@@ -30,6 +30,10 @@ function looksLikeToken(value: string) {
 }
 
 const patterns = [
+  /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
+  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
+  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
+  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -41,16 +45,11 @@ const patterns = [
   ipv6, /\b(?:\d{1,3}\.){3}\d{1,3}\b/g, phone, longToken, assignment,
 ]
 
-function identityPattern({ redact = [] }: ScrubOptions = {}, flags = 'giu') {
+function identityPattern({ redact = [] }: ScrubOptions = {}) {
   const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length)
   if (!terms.length) return
   const literals = terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', flags)
-}
-
-export function createIdentityMatcher(options?: ScrubOptions) {
-  const pattern = identityPattern(options, 'iu')
-  return (label: string) => pattern?.test(normalize(label)) ?? false
+  return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', 'giu')
 }
 
 export function createScrubber(options?: ScrubOptions) {

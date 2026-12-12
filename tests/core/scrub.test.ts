@@ -55,3 +55,10 @@ test.each(['SECRET_KEY', 'PRIVATE_KEY', 'ACCESS_KEY', 'passwd', 'pwd', 'DB_PASS'
   'redacts %s assignments', key => {
     expect(scrub(key + '=hunter2xyz')).toBe(key + '=«redacted»')
   })
+
+test.each(['Authorization: Basic YWJjOg==', 'Authorization: Bearer abc1234', '--token abc1234',
+  '--password "short word"', '-p abc1234', 'C:\\Users\\Jane Doe\\Invoices\\taxes.pdf', '/Users/' + 'Jane Doe/Work/ClientApp', '/Users/' + 'Jane/Work Files/ClientApp'])(
+  'redacts credential or home continuation %s', value => {
+    expect(scrub('Check ' + value)).toMatch(/^Check .*«redacted»$/)
+    expect(scrub('Check ' + value)).not.toMatch(/Doe|YWJj|abc1234|short word/)
+  })

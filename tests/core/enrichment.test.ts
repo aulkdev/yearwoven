@@ -158,7 +158,7 @@ test('truncates only Reveal labels and keeps emoji joiners inside emoji', () => 
   expect(dropped).toEqual(['topics[0].label', 'eras[0].label.reveal'].map(path => ({ path, reason: 'truncated' })))
 })
 
-test('guard keeps common project words and counting keywords, still blocks distinct names and hidden terms', () => {
+test('guard rejects even common compounds matching complete project names', () => {
   const y = fixture()
   const names = ['Code review', 'Releases', 'Voice and audio', 'Security', 'Interface design', 'Personas', 'Planning']
   const projects = ['CodeReview', 'releases', 'voice_and.audio', 'security', 'interface/design', 'personas', 'planning', 'busiest-day']
@@ -166,13 +166,13 @@ test('guard keeps common project words and counting keywords, still blocks disti
   const { value, dropped } = parse({ topics: [...names, 'Zinnia review', 'Diffing', 'Hidden'].map(topic),
     bigOne: pair('The busiest day packed in {biggestDay.prompts} prompts') })
   y.enrichment = applyEnrichment(y.stats, value, { projectLabels: ['ZinniaReview'], extraTerms: ['Hidden'] }, dropped)
-  expect(y.enrichment.topics.map(t => t.category)).toEqual([...names, ...Array(3).fill(copy.category)])
-  expect(y.enrichment.bigOne).toEqual(value.bigOne)
-  expect(dropped.map(d => d.reason)).toEqual(['project', 'topic', 'topic'])
+  expect(y.enrichment.topics.map(t => t.category)).toEqual(Array(10).fill(copy.category))
+  expect(y.enrichment.bigOne?.public).toBe('')
+  expect(dropped.map(d => d.reason)).toEqual([...Array(8).fill('project'), 'topic', 'topic', 'project'])
   expect(JSON.stringify(dropped)).not.toMatch(/Zinnia|Hidden|Diffing/)
   y.enrichment.topics.forEach(t => t.count = 1)
   const scenes = buildViewModel(y, { ...view, hiddenProjects: [], hiddenTopics: ['Diffing'] })
-  expect(JSON.stringify(scenes)).toContain('Code review')
+  expect(JSON.stringify(scenes)).not.toContain('Code review')
   expect(scenes.some(s => s.id === 'topProjects')).toBe(false)
 })
 
@@ -213,4 +213,31 @@ test('extends year edges and bridges gaps up to seven days, leaving larger gaps'
   expect(result.eras.map(e => [e.from, e.to])).toEqual([['2026-01-01', '2026-03-07'],
     ['2026-03-08', '2026-06-30'], ['2026-08-01', '2026-12-31']])
   expect(value.eras).toEqual(eras)
+})
+
+test('sensitive prose and distinctive keywords are guarded during apply and display', () => {
+  const y = fixture()
+  const { value } = parse({ title: { text: 'Code review', why: pair('You love dating') },
+    topics: [{ label: 'Growing spices', category: 'Saffron', match: ['saffron', 'review'] }] })
+  value.topics[0].count = 1
+  const applied = applyEnrichment(y.stats, value, guard)
+  expect.soft(applied.title?.why.public).toBe('')
+  expect.soft(applied.title?.text).toBe('Code review')
+  expect.soft(applied.topics[0].category).toBe(copy.category)
+  y.enrichment = value
+  expect(JSON.stringify(buildViewModel(y, { ...view, hiddenProjects: [], hiddenTopics: [] }))).not.toMatch(/dating|saffron/i)
+})
+
+test('unavailable transcript placeholders are dropped even in free prose', () => {
+  const y = fixture()
+  y.stats.coverage = {}
+  const { value, dropped } = parse({ bigOne: pair('About {activeHours} hours') })
+  expect(applyEnrichment(y.stats, value, guard, dropped).bigOne?.public).toBe('')
+  expect(dropped).toContainEqual({ path: 'bigOne.public', reason: 'stat not available' })
+  expect(dropped).toContainEqual({ path: 'bigOne.reveal', reason: 'stat not available' })
+})
+
+test('a compound keyword is not exempt just because its components are common', () => {
+  const { value } = parse({ topics: [{ label: 'Planting bulbs', category: 'BlueGarden', match: ['BlueGarden'] }] })
+  expect(applyEnrichment(fixture().stats, value, guard).topics[0].category).toBe(copy.category)
 })

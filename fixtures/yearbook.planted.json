@@ -567,7 +567,7 @@
         "costUsd": 27.5
       },
       {
-        "label": "inkwell",
+        "label": "zorblax-engine",
         "sessions": 81,
         "cliSessions": 81,
         "activeDays": 27,
@@ -606,7 +606,7 @@
       },
       "byProject": {
         "acme-secret-client": 56.08,
-        "inkwell": 6.5475,
+        "zorblax-engine": 6.5475,
         "bluebird": 27.5,
         "lighthouse": 13.5
       },
@@ -684,7 +684,7 @@
         "from": "2026-01-01",
         "to": "2026-04-30",
         "label": {
-          "public": "Sketching",
+          "public": "Zorblax work",
           "reveal": "First mockups"
         }
       },

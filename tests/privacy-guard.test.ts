@@ -50,3 +50,10 @@ it('checks staged content even when the working copy is clean', () => {
     rmSync(cwd, { recursive: true, force: true })
   }
 })
+
+it('ignores documented private outputs and keeps fixtures visible', () => {
+  const files = ['stats.json', 'stats.12345678.json', 'stats-laptop.json', 'digest-local.json', 'digest.json',
+    'merged.json', 'enrichment.json', 'yearbook.json', 'yearwoven-out/index.html', 'yearwoven-prompt.txt']
+  const result = execFileSync('git', ['check-ignore', '--no-index', ...files, 'fixtures/stats.json'], { encoding: 'utf8' })
+  expect(result.trim().split('\n')).toEqual(files)
+})

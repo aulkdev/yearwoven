@@ -1,7 +1,7 @@
 import { derive } from '../core/derive.js'
 import { buildDigest, type Digest } from '../core/digest.js'
 import { applyEnrichment, parseEnrichment, type Drop } from '../core/enrichment.js'
-import { mergeStatsFiles } from '../core/merge.js'
+import { mergeStatsFiles, machineIds } from '../core/merge.js'
 import { parseStatsFile, type StatsFile } from '../core/parse-stats.js'
 import { defaultPricing } from '../core/pricing.js'
 import { chatgptEvents } from '../core/sources/chatgpt.js'
@@ -10,12 +10,12 @@ import { openExport } from '../core/sources/zip.js'
 import { StatsBuilder } from '../core/stats-builder.js'
 import { countTopics } from '../core/topics.js'
 import type { ActivityEvent, Coverage, SourceId } from '../core/types.js'
-import type { Yearbook } from '../core/yearbook.js'
+import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 
 export type Request = { type: 'read'; files: File[]; year?: number } | { type: 'digest' } | { type: 'apply'; answer: string }
 export type Reply =
   | { type: 'progress'; bytes: number; total: number }
-  | { type: 'ready'; book: Yearbook }
+  | { type: 'ready'; book: Yearbook; standalone?: boolean }
   | { type: 'digest'; digest: Digest }
   | { type: 'applied'; book: Yearbook; dropped: Drop[] }
   | { type: 'error'; request: Request['type']; name: string; message: string; years?: number[]; invalid?: boolean }
@@ -35,7 +35,7 @@ async function read(files: File[], requested?: number): Promise<Yearbook | undef
     if (!builders.has(year)) builders.set(year, new StatsBuilder(year, zone))
     return builders.get(year)!
   }
-  const inputs: Pick<StatsFile, 'raw' | 'machine'>[] = []
+  const inputs: Pick<StatsFile, 'raw' | 'machine' | 'machines'>[] = []
   const ranges = new Map<string, Coverage>()
   const total = files.reduce((sum, file) => sum + file.size, 0)
   let bytes = 0
@@ -49,8 +49,19 @@ async function read(files: File[], requested?: number): Promise<Yearbook | undef
   }
 
   for (const file of files) {
-    if (/\.json$/i.test(file.name) && !/^conversations\.json$/i.test(file.name)) {
-      const stats = parseStatsFile(JSON.parse(await file.text()))
+    // A slice leaves the original stream untouched, including its BOM and first array entry.
+    const prefix = (await file.slice(0, 4096).text()).trimStart()
+    if (prefix.startsWith('{')) {
+      const input: unknown = JSON.parse(await file.text())
+      if (input && typeof input === 'object' && 'kind' in input && input.kind === 'yearwoven.yearbook') {
+        if (files.length !== 1) throw new Error('standalone')
+        const imported = parseYearbook(input)
+        if (requested && requested !== imported.meta.year) throw new Error('year')
+        progress(file.size)
+        send({ type: 'ready', book: imported, standalone: true })
+        return
+      }
+      const stats = parseStatsFile(input)
       if (inputs.length && inputs[0].raw.year !== stats.raw.year) throw new Error('year')
       inputs.push(stats)
       progress(file.size)
@@ -116,7 +127,7 @@ async function read(files: File[], requested?: number): Promise<Yearbook | undef
     kind: 'yearwoven.yearbook', schemaVersion: 1, stats,
     meta: {
       year, generatedAt: new Date().toISOString(), sources: Object.keys(stats.coverage) as SourceId[],
-      machines: new Set(inputs.map(input => input.machine)).size, tool: 'yearwoven',
+      machines: machineIds(inputs).length, ...(raw.overlap && { overlap: true }), tool: 'yearwoven',
       coverage: stats.coverage, timeZone: raw.timeZone,
     },
   }
@@ -129,7 +140,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
     if (data.type === 'read') {
       const result = await read(data.files, data.year)
       if (!result) return
-      book = result
+      book = parseYearbook(result)
       send({ type: 'ready', book })
     } else if (data.type === 'digest') {
       const { year } = book.meta
@@ -150,9 +161,10 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       ? 'We couldn’t personalise your story. Try again with fewer topics.'
       : replyError(data.answer, reason)
       : data.type === 'digest' ? 'Could not prepare excerpts. Close this window and try again.'
+      : reason === 'standalone' ? 'Open one yearbook on its own.'
       : reason === 'year' ? 'Choose the same year as your stats file.'
       : reason === 'empty' ? 'No activity found for this year. Choose another year or export.'
-      : 'Could not read the files. Choose the original export zip or a yearwoven stats.json file.'
+      : 'Could not read the files. Choose the original export zip or a yearwoven stats or yearbook file.'
     send({ type: 'error', request: data.type, message, name: error instanceof Error ? error.name : 'Error',
       invalid: data.type === 'apply' && !parsed })
   }

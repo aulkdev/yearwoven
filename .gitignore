@@ -7,6 +7,12 @@ yearwoven-out/
 *.digest.json
 *.yearbook.json
 *.enrichment.json
+stats*.json
+merged.json
+digest*.json
+enrichment.json
+yearbook.json
+yearwoven-prompt.txt
 !fixtures/**
 test-results/
 playwright-report/

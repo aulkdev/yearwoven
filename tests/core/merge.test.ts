@@ -66,6 +66,9 @@ test('merge sums days, unions session ids (same session on both → once), union
   b.add({ ...event, kind: 'prompt' })
   a.add({ ...event, ts: start + 481 * 60000, kind: 'tool' })
   const left = a.result(), right = b.result()
+  // Legacy files have only project-level line totals.
+  delete left.projects.__proto__.commitLines
+  delete right.projects.__proto__.commitLines
   left.projects.__proto__.added = 20
   right.projects.__proto__.deleted = 12
   const merged = mergeRaw(left, right)
@@ -74,7 +77,7 @@ test('merge sums days, unions session ids (same session on both → once), union
   })
   expect(merged.sessions.shared).toEqual({
     first: start + 3600000, last: start + 482 * 60000, minutes: 15,
-    source: 'codex', project: '__proto__', prompts: 2, tools: 2,
+    source: 'codex', project: '__proto__', prompts: 2, tools: 2, interrupts: 1,
   })
   expect(merged.projects.__proto__).toMatchObject({
     sessions: ['a', 'b', 'shared'], days: [date], commitKeys: ['a', 'b', 'shared'],
@@ -133,7 +136,7 @@ test('warnings concatenated with machine prefix', () => {
   const merged = mergeStatsFiles(files)
   expect(merged.timeZone).toBe('UTC')
   expect(merged.warnings).toEqual([
-    '[aaaaaaaa] notice', '[bbbbbbbb] notice', '[cccccccc] notice',
+    '[aaaaaaaa] notice', '[bbbbbbbb] notice',
     '2 sessions appear in more than one stats file; their per-day counts may be doubled',
     expect.stringMatching(/time zone.*UTC/i),
   ])
@@ -164,7 +167,7 @@ test('stats file round trips with a hashed machine ID and rejects incompatible e
   const file = createStatsFile(b.result(), 'test')
   expect(file).toEqual({
     kind: 'yearwoven.stats', schemaVersion: 1, tool: 'test', raw: b.result(),
-    generatedAt: expect.any(String), machine: createHash('sha256').update(hostname()).digest('hex').slice(0, 8),
+    generatedAt: expect.any(String), machines: [file.machine], machine: createHash('sha256').update(hostname()).digest('hex').slice(0, 8),
   })
   await writeStatsFile(path, file)
   expect(await readStatsFile(path)).toEqual(file)
@@ -198,5 +201,24 @@ test('rejects incomplete stats instead of silently dropping required aggregates'
   ]) {
     await writeFile(path, JSON.stringify(invalid))
     await expect(readStatsFile(path)).rejects.toThrow(/Incomplete yearwoven.stats/)
+  }
+})
+
+test('identical synced aggregates count once regardless of machine', () => {
+  const b = builder()
+  record(b, 'a', 8)
+  const raw = b.result()
+  expect(mergeRaw(raw, structuredClone(raw))).toEqual(raw)
+})
+
+test('commit keys are global across renamed checkouts in either order', () => {
+  const b = builder()
+  record(b, 'a', 8)
+  const raw = b.result()
+  const renamed = structuredClone(raw)
+  renamed.projects = { alternate: renamed.projects.__proto__ }
+  for (const merged of [mergeRaw(raw, renamed), mergeRaw(renamed, raw)]) {
+    expect(derive(merged, { asOf: '', models: [] }).commits).toEqual({ count: 1, added: 5, deleted: 2 })
+    expect(merged.projects.__proto__.commitKeys).toEqual(['a'])
   }
 })

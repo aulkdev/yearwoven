@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import instructions from '../../ENRICHMENT.md?raw'
-import type { Digest } from '../core/digest.js'
+import { DIGEST_LIMIT, type Digest } from '../core/digest.js'
 import { copy as storyCopy } from '../core/copy.js'
 import type { Drop } from '../core/enrichment.js'
 import type { Yearbook } from '../core/yearbook.js'
@@ -32,15 +32,19 @@ function describe({ path, reason }: Drop) {
 const core = instructions.split('<!-- core:start -->')[1].split('<!-- core:end -->')[0].trim()
 const header = 'Turn my year of AI chats into a story for yearwoven. Use only the digest below. Reply with the JSON alone.'
 
-function editor(digest: Digest, clearFeedback: () => void) {
+function editor(digest: Digest, validate: (message: string, invalid: boolean) => void) {
   const list = document.querySelector<HTMLElement>('#digest')!
   const review = document.querySelector<HTMLElement>('#review')!
   const samples = new Set(digest.samples)
   const included = () => [...samples].filter(s => s.text.trim())
+  const serialize = () => JSON.stringify({ ...digest, samples: included() })
   function count() {
     const n = included().length
     review.textContent = `Review what gets shared (${n} short excerpt${n === 1 ? '' : 's'})`
-    clearFeedback()
+    const remaining = DIGEST_LIMIT.web - new TextEncoder().encode(serialize()).length
+    const oversized = included().some(s => [...s.text].length > 120)
+    const capacity = Math.abs(remaining) + (remaining < 0 ? ' bytes over' : ' bytes left')
+    validate(oversized ? 'Shorten marked excerpts to 120 characters. ' + capacity : capacity, oversized || remaining < 0)
   }
   for (const [i, sample] of digest.samples.entries()) {
     const row = document.createElement('div')
@@ -53,6 +57,7 @@ function editor(digest: Digest, clearFeedback: () => void) {
     text.setAttribute('aria-label', 'Excerpt ' + (i + 1))
     text.oninput = () => {
       sample.text = text.value
+      text.setAttribute('aria-invalid', String([...text.value].length > 120))
       count()
     }
     label.append(text)
@@ -69,7 +74,7 @@ function editor(digest: Digest, clearFeedback: () => void) {
     list.append(row)
   }
   count()
-  return () => JSON.stringify({ ...digest, samples: included() })
+  return serialize
 }
 
 function success(book: Yearbook) {
@@ -145,8 +150,14 @@ export function personal(worker: Worker, replay: (book: Yearbook) => void) {
   worker.onmessage = ({ data }: MessageEvent<Reply>) => {
     if (data.type === 'digest') {
       pending = false
-      digest = editor(data.digest, () => { feedback.textContent = '' })
-      apply.disabled = save.disabled = copy.disabled = false
+      digest = editor(data.digest, (message, invalid) => {
+        feedback.textContent = ''
+        const capacity = document.querySelector<HTMLElement>('#capacity')!
+        capacity.textContent = message
+        capacity.classList.toggle('error', invalid)
+        save.disabled = copy.disabled = invalid
+      })
+      apply.disabled = false
     } else if (data.type === 'error') {
       console.error(data.name)
       if (data.request === 'digest') pending = false

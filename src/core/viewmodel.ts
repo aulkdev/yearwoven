@@ -1,5 +1,5 @@
 import { copy, fallbackTitle, interpolate, number, rapidKicker, rapidLines } from './copy.js'
-import { canonicalStat, statValues } from './stat-values.js'
+import { canonicalStat, statValues, transcriptCoverage, growthDays } from './stat-values.js'
 import { guardContext, guardPublic, mentions } from './public-guard.js'
 import type { Stats, Tiered, ToolCategory } from './types.js'
 import type { Yearbook } from './yearbook.js'
@@ -22,19 +22,6 @@ export interface SceneVM {
   texts: Record<string, string>
   data: Record<string, unknown>
   coverageNote?: string
-}
-
-function transcriptCoverage({ meta, stats }: Yearbook) {
-  let since = ''
-  for (const source of meta.sources) {
-    if (source !== 'claude-code' && source !== 'codex') continue
-    const c = meta.coverage[source] ?? stats.coverage[source]
-    if (!c?.transcriptFrom) continue
-    const days = (Date.parse(c.to) - Date.parse(c.transcriptFrom)) / 86400000 + 1
-    if (days < 30) return { available: false }
-    if (c.transcriptFrom > since) since = c.transcriptFrom
-  }
-  return { available: true, note: since > `${meta.year}-01-31` ? copy.since(since) : undefined }
 }
 
 function toolBars(s: Stats) {
@@ -91,9 +78,11 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const ctx = guardContext(s, e, hidden)
   const visible = (text: string) => !mentions(text, hidden)
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
-  const transcript = transcriptCoverage(y)
+  const coverage = { ...s.coverage, ...meta.coverage }
+  const transcript = transcriptCoverage(coverage)
+  const note = transcript.since > meta.year + '-01-31' ? copy.since(transcript.since) : undefined
   const full = transcript.available
-  const values = statValues(s, full)
+  const values = statValues(s, coverage)
   const scenes: SceneVM[] = []
 
   // Only fixed copy, identifiers, formatted dates and numbers go straight into add.
@@ -112,7 +101,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
 
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
     const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
-    if (usesTranscript && transcript.note) vm.coverageNote = transcript.note
+    if (usesTranscript && note) vm.coverageNote = note
     if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count))
       vm.coverageNote = copy.localTopics
     if (guarded?.length) vm.data.guarded = guarded
@@ -187,15 +176,20 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   })
   if (web.length || e?.topics.length) {
     const guarded: string[] = []
-    const topics = (e?.topics ?? []).filter(t => t.count !== 0 && (!reveal || visible(t.label)))
+    const specific = (e?.topics ?? []).filter(t => t.count !== 0 && (!reveal || visible(t.label)))
       .map((t, i) => ({
         label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category), count: t.count,
       }))
-    if (web.length) add('explored', { sessions: copy.sessions(webSessions) }, { sessions: webSessions, topics }, false, guarded)
     const totals = new Map<string, number>()
-    for (const { label, count } of topics) {
-      if (count !== undefined) totals.set(label, (totals.get(label) ?? 0) + count)
+    for (const { label, count } of specific) {
+      if (count === undefined) continue
+      const union = !reveal && e?.categoryCounts && Object.hasOwn(e.categoryCounts, label)
+        ? e.categoryCounts[label] : count
+      // Legacy books have no session union. Use the largest known count as a lower bound.
+      totals.set(label, Math.max(totals.get(label) ?? 0, union))
     }
+    const topics = reveal ? specific : [...new Set(specific.map(t => t.label))].map(label => ({ label, count: totals.get(label) }))
+    if (web.length) add('explored', { sessions: copy.sessions(webSessions) }, { sessions: webSessions, topics }, false, guarded)
     const rows = ranked(Array.from(totals, ([label, value]) => ({ label, value })))
     if (rows.length) add('topTopics', webSessions ? { sessions: copy.sessions(webSessions) } : {}, { rows }, false, guarded)
   }
@@ -266,11 +260,15 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   if (moves.length) add('topMoves', {}, { rows: moves }, true)
   const { sessionMinutes, autonomy, interruptsPerSession } = s.growth
   const comparison = ({ early, late }: typeof sessionMinutes) => ({ early, late })
-  if (full && [sessionMinutes, autonomy, interruptsPerSession].some(m => m.early || m.late)) {
+  if (transcript.comparable && [sessionMinutes, autonomy, interruptsPerSession].some(m => m.early || m.late)) {
     const guarded: string[] = []
     const fallback = copy.growthLine(s)
     const line = tierLine(guarded, 'line', e?.growth, fallback)
-    add('growth', { line }, {
+    const format = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+    const from = Date.parse(transcript.since), to = Date.parse(transcript.until)
+    const offset = (growthDays - 1) * 86400000
+    const span = format.format(from) + '–' + format.format(from + offset) + ' vs. ' + format.format(to - offset) + '–' + format.format(to)
+    add('growth', { line, span }, {
       sessionMinutes: comparison(sessionMinutes), autonomy: comparison(autonomy),
       interruptsPerSession: comparison(interruptsPerSession),
     }, true, guarded)

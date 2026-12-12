@@ -5,6 +5,7 @@ export interface StatsFile {
   schemaVersion: 1
   tool: string
   machine: string
+  machines?: string[]
   generatedAt: string
   raw: RawAggregates
 }
@@ -30,9 +31,12 @@ export function parseStatsFile(file: unknown): StatsFile {
   if (!('schemaVersion' in file) || file.schemaVersion !== 1)
     throw new Error('Unsupported stats file schemaVersion. Expected 1')
   if (!('machine' in file) || typeof file.machine !== 'string'
+    || ('machines' in file && (!Array.isArray(file.machines) || !file.machines.length
+      || !file.machines.every(id => typeof id === 'string' && id.length)))
     || !('tool' in file) || typeof file.tool !== 'string'
     || !('generatedAt' in file) || typeof file.generatedAt !== 'string'
     || !('raw' in file) || !hasAggregates(file.raw))
     throw new Error('Incomplete yearwoven.stats file')
-  return file as StatsFile
+  const stats = file as StatsFile
+  return { ...stats, machines: stats.machines ?? [stats.machine] }
 }

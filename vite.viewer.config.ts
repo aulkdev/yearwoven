@@ -7,10 +7,10 @@ export default defineConfig({
   plugins: [
     {
       name: 'font-licenses',
-      transformIndexHtml: () => ['bricolage', 'geist'].map(font => ({
+      transformIndexHtml: () => ['bricolage', 'geist', 'third-party'].map(font => ({
         tag: 'script',
         attrs: { type: 'text/plain', 'data-license': font },
-        children: readFileSync(`src/viewer/fonts/${font}/OFL.txt`, 'utf8'),
+        children: font === 'third-party' ? readFileSync('THIRD_PARTY_NOTICES.md', 'utf8') : readFileSync(`src/viewer/fonts/${font}/OFL.txt`, 'utf8'),
       })),
     },
     viteSingleFile({ outputFileName: 'viewer.html' }),

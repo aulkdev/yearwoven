@@ -1,5 +1,13 @@
-import { commonProject } from './common-words.js'
+import { commonWord, projectTokens } from './common-words.js'
 import type { Enrichment, Stats } from './types.js'
+
+export const sensitiveWords = [
+  'health', 'medical', 'diagnosis', 'therapy', 'medication', 'legal', 'lawyer', 'lawsuit', 'divorce',
+  'diagnoses', 'therapies', 'medications', 'lawyers', 'lawsuits', 'divorces',
+  'finance', 'financial', 'salary', 'debt', 'bank', 'employer', 'client', 'relationship', 'dating', 'pregnancy',
+  'finances', 'salaries', 'debts', 'banks', 'banking', 'employers', 'clients', 'relationships', 'pregnancies',
+  'money', 'loan', 'loans', 'tax', 'taxes',
+]
 
 export interface GuardContext { projectLabels: string[]; extraTerms: string[] }
 
@@ -8,7 +16,7 @@ export function guardContext(s: Stats, e: Enrichment | undefined, hidden: string
     projectLabels: [...new Set([
       ...s.projects.map(p => p.label), ...Object.keys(s.cost.byProject), s.longestSession.project ?? '',
     ])],
-    extraTerms: [...hidden, ...(e?.topics.map(t => t.label) ?? [])],
+    extraTerms: [...hidden, ...(e?.topics.flatMap(t => [t.label, ...t.match.filter(word => !commonWord(word))]) ?? [])],
   }
 }
 
@@ -37,13 +45,16 @@ function matchingTerm(value: ReturnType<typeof forms>, terms: string[], projects
     // A symbol-only label has no word tokens. Keep it hideable without matching empty terms.
     if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal)
     const found = [...needle.compact].length < 5
-      ? value.words.includes(needle.words) : value.compact.includes(needle.compact)
-    return found && !(projects && commonProject(term))
+      ? value.words.includes(needle.words) || (projects && value.words.includes(' ' + needle.compact + ' '))
+      : value.compact.includes(needle.compact)
+    if (found || !projects) return found
+    return projectTokens(term).some(token => [...token].length >= 4 && !commonWord(token)
+      && value.words.includes(forms(fold(token)).words))
   })
 }
 
 export function mentions(text: string, terms: string[]) {
-  return !!matchingTerm(forms(fold(text)), terms)
+  return !!matchingTerm(forms(fold(text)), terms, true)
 }
 
 export function matchingWord(text: string, terms: string[]) {
@@ -66,7 +77,7 @@ export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: st
   }
   const project = matchingTerm(normalized, ctx.projectLabels, true)
   if (project) return reject('project', project)
-  const topic = matchingTerm(normalized, ctx.extraTerms) ?? value.match(sensitive)?.[0]
+  const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0]
   if (topic) return reject('topic', topic)
   if (value.includes('@')) return reject('email', '@')
   if (key.test(value) || token.test(value)) return reject('key', '[redacted]')

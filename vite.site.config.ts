@@ -12,7 +12,9 @@ export default defineConfig({
       const viewer = readFileSync('src/viewer/index.html', 'utf8')
       const shell = viewer.match(/<main hidden>[\s\S]*?<\/main>/)?.[0]
       if (!shell) throw new Error('Missing viewer markup')
+      const notices = readFileSync('THIRD_PARTY_NOTICES.md', 'utf8')
       return html.replace('<!-- viewer -->', () => shell)
+        .replace('</body>', () => '<script type="text/plain" data-license="third-party">' + notices + '</script></body>')
     },
     generateBundle() {
       for (const font of ['bricolage', 'geist']) this.emitFile({

@@ -1,9 +1,9 @@
-import { createIdentityMatcher, createScrubber, type ScrubOptions } from './scrub.js'
+import { createScrubber, type ScrubOptions } from './scrub.js'
 import { derive } from './derive.js'
 import { defaultPricing } from './pricing.js'
 import { StatsBuilder } from './stats-builder.js'
 import { canonicalStatKeys, statKeys, statValues } from './stat-values.js'
-import type { ActivityEvent, SourceId, Stats } from './types.js'
+import type { ActivityEvent, Coverage, SourceId, Stats } from './types.js'
 
 export const DIGEST_LIMIT = { cli: 200_000, web: 30_000 }
 export interface Digest {
@@ -32,9 +32,9 @@ function compareSamples(a: Sample, b: Sample) {
 
 function sampler(seed: number, options?: ScrubOptions) {
   const clean = createScrubber(options)
-  // Apply joins on the exact stats label from projectLabel. Omit identity
+  // Apply joins on the exact stats label from projectLabel. Omit scrub
   // matches from both collections rather than inventing a label it cannot join.
-  const privateLabel = createIdentityMatcher(options)
+  const privateLabel = (label: string) => clean(label) !== label
   const months = Array.from({ length: 12 }, () => ({ unique: new Map<string, Sample>(), count: 0 }))
   const projects = new Map<string, Set<string>>()
   function excerpt(raw: string) {
@@ -144,7 +144,7 @@ function sampler(seed: number, options?: ScrubOptions) {
 }
 
 export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile: Digest['profile'], seed: number,
-  options: ScrubOptions & { year?: number; stats?: Stats } = {}): Promise<Digest> {
+  options: ScrubOptions & { year?: number; stats?: Stats; coverage?: Partial<Record<SourceId, Coverage>> } = {}): Promise<Digest> {
   const samples = sampler(seed, options)
   let year = options.year
   let builder: StatsBuilder | undefined
@@ -157,8 +157,10 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile:
     if (event.title) samples.add(date.getMonth() + 1, event.source, event.title)
     if (event.text) samples.add(date.getMonth() + 1, event.source, event.text, event.project)
   }
+  if (builder && options.coverage)
+    for (const [source, range] of Object.entries(options.coverage)) builder.setCoverage(source as SourceId, range)
   const stats = options.stats ?? (builder && derive(builder.result(), defaultPricing))
-  const values = stats && statValues(stats, true)
+  const values = stats && statValues(stats)
   return samples.finish(year ?? new Date().getFullYear(), profile, canonicalStatKeys.filter(key => values?.get(key)))
 }
 

@@ -12,8 +12,8 @@ export function collectPath(year: number, machine = machineId()) {
   return join(outputDir(year), `stats.${machine}.json`)
 }
 
-export async function saveStats(raw: RawAggregates, out: string | undefined, command: 'collect' | 'merge') {
-  const file = createStatsFile(raw, 'yearwoven')
+export async function saveStats(raw: RawAggregates, out: string | undefined, command: 'collect' | 'merge', machines?: string[]) {
+  const file = createStatsFile(raw, 'yearwoven', machines)
   const path = out ?? (command === 'collect' ? collectPath(raw.year, file.machine) : join(outputDir(raw.year), 'stats.json'))
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   await writeStatsFile(path, file)

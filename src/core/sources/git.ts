@@ -9,8 +9,12 @@ import type { SourceOpts } from './claude-code.js'
 
 const run = promisify(execFile)
 
-async function git(args: string[], maxBuffer = 64 * 1024 * 1024) {
-  const { stdout } = await run('git', args, { maxBuffer })
+export async function git(args: string[], maxBuffer = 64 * 1024 * 1024) {
+  const { stdout } = await run('git', ['-c', 'fetch.negotiationAlgorithm=noop', ...args], {
+    maxBuffer,
+    // Empty transport allowlist also covers Git versions predating GIT_NO_LAZY_FETCH.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+  })
   return stdout.replace(/\r?\n$/, '')
 }
 
@@ -81,26 +85,38 @@ export async function* gitEvents(
     }
     // Unset global email is common. Explicit addresses can still be used.
   }
-  if (!authors.size) {
-    opts.onWarn('No Git email configured, skipping commits')
-    return
-  }
-
   // Git filters committer dates, so leave the upper bound open for later rebases.
   // Pad author time by a day for StatsBuilder's local-year check.
   const start = Date.UTC(opts.year - 1, 11, 31)
   const end = Date.UTC(opts.year + 1, 0, 2)
   const args = [
     'log', '--branches', '--no-merges', '--since=' + (opts.year - 1) + '-01-01T00:00:00Z',
-    '--fixed-strings', ...Array.from(authors, email => '--author=<' + email + '>'),
-    '--pretty=%H%x09%at', '--numstat',
+    '--fixed-strings', '--pretty=%H%x09%at',
   ]
   let skipped = roots.skipped
-  let oversized = 0
+  let oversized = 0, partial = 0
+  let configured = authors.size > 0
   for (const [common, label] of roots.repos) {
     let log: string
     try {
-      log = await git(['--git-dir', common, ...args], opts.logMaxBuffer)
+      const dir = ['--git-dir', common]
+      async function config(...query: string[]) {
+        try {
+          return await git([...dir, 'config', ...query])
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && error.code === 1) return ''
+          throw error
+        }
+      }
+      const local = new Set(authors)
+      const email = (await config('user.email')).trim()
+      if (email) local.add(email)
+      if (!local.size) { skipped++; continue }
+      configured = true
+      const promisor = await config('--name-only', '--get-regexp', '^(remote\\..*\\.promisor|extensions\\.partialclone)$')
+      log = await git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
+        ...(promisor ? [] : ['--numstat'])], opts.logMaxBuffer)
+      if (promisor) partial++
     } catch (error) {
       // Summarize failures without exposing paths or Git diagnostics.
       if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') oversized++
@@ -111,6 +127,11 @@ export async function* gitEvents(
       if (event.ts >= start && event.ts < end) yield event
     }
   }
+  if (!configured) {
+    opts.onWarn('No Git email configured, skipping commits')
+    return
+  }
+  if (partial) opts.onWarn('Line counts omitted for partial clones: ' + partial)
   if (oversized) opts.onWarn(oversized + ' repos skipped: git output too large')
   if (skipped) opts.onWarn('Skipped Git locations: ' + skipped)
 }

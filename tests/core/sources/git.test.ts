@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -165,4 +165,25 @@ it('uses the first worktree to label a repository with a separate Git directory'
   await git(['--git-dir', bare, 'worktree', 'add', '-b', 'two', second])
   expect((await collect([first, second])).events.map(e => e.project)).toEqual(['first'])
   expect((await collect([bare])).events.map(e => e.project)).toEqual(['archive.git'])
+})
+
+it('counts local commits without fetching blobs from a promisor remote', async () => {
+  await git(['config', 'uploadpack.allowFilter', 'true'])
+  await commit('one')
+  await commit('two')
+  const clone = join(home, 'partial')
+  await git(['clone', '--filter=blob:none', 'file://' + repo, clone])
+  const trace = join(home, 'trace')
+  vi.stubEnv('GIT_TRACE', trace)
+  const { events, raw } = await collect([clone])
+  expect.soft(await readFile(trace, 'utf8')).not.toMatch(/\bgit fetch\b|--numstat/)
+  expect(events).toHaveLength(2)
+  expect(events.map(e => e.commit?.added)).toEqual([0, 0])
+  expect(raw.warnings).toEqual([expect.stringMatching(/partial clone/i)])
+})
+
+it('counts the per-repository email even when global email is unset', async () => {
+  await git(['config', 'user.email', email])
+  await commit('one')
+  expect((await collect([repo], [])).events).toHaveLength(1)
 })

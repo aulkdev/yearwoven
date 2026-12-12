@@ -1,7 +1,8 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
-import { calendar } from './time.js'
+import { growthDays, transcriptCoverage } from './stat-values.js'
+import { calendar, localClock } from './time.js'
 import type { RawAggregates, SourceId, Stats, Tokens, ToolCategory } from './types.js'
 
 const sources: SourceId[] = ['claude-code', 'codex', 'claude-web', 'chatgpt']
@@ -13,7 +14,7 @@ const families: [RegExp, string][] = [
   [/^gpt-.*-sol/i, 'gpt-sol'],
   [/^gpt-.*-astra/i, 'gpt-astra'],
   [/^gpt-/i, 'gpt'],
-  [/^o/i, 'o'],
+  [/^o\d/i, 'o'],
 ]
 
 const categories = new Map<string, ToolCategory>([
@@ -82,30 +83,34 @@ function usage(raw: RawAggregates) {
 }
 
 function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
+  const { since, until, comparable } = transcriptCoverage(raw.coverage)
+  const span = dates.filter(d => d >= since && d <= until)
+  const clock = localClock(raw.timeZone)
+  // Compare complete human sessions only. Day totals also include web,
+  // history-only prompts, and background runs with no human denominator.
   function window(days: string[]) {
-    const sessions = new Set<string>()
-    let minutes = 0, prompts = 0, tools = 0, interrupts = 0
-    for (const date of days) {
-      const day = raw.days[date]
-      if (!day) continue
-      for (const key of day.sessions) if (raw.sessions[key]?.prompts > 0) sessions.add(key)
-      minutes += day.minutes
-      prompts += day.prompts
-      tools += day.tools
-      interrupts += day.interrupts
+    let count = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0
+    if (!comparable || span.length < 2 * growthDays) return { count, minutes, prompts, tools, interrupts }
+    for (const s of Object.values(raw.sessions)) {
+      if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue
+      if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue
+      count++
+      minutes += s.minutes
+      prompts += s.prompts
+      tools += s.tools
+      interrupts += s.interrupts ?? 0
     }
-    return {
-      sessionMinutes: sessions.size ? minutes / sessions.size : 0,
-      autonomy: prompts ? tools / prompts : 0,
-      interruptsPerSession: sessions.size ? interrupts / sessions.size : 0,
-    }
+    return { count, minutes, prompts, tools, interrupts }
   }
-  const early = window(dates.slice(0, 90))
-  const late = window(dates.slice(-90))
+  const early = window(span.slice(0, growthDays))
+  const late = window(span.slice(-growthDays))
+  function compare(metric: 'minutes' | 'tools' | 'interrupts', denominator: 'count' | 'prompts') {
+    if (!early[denominator] || !late[denominator]) return { early: 0, late: 0 }
+    return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] }
+  }
   return {
-    sessionMinutes: { early: early.sessionMinutes, late: late.sessionMinutes },
-    autonomy: { early: early.autonomy, late: late.autonomy },
-    interruptsPerSession: { early: early.interruptsPerSession, late: late.interruptsPerSession },
+    sessionMinutes: compare('minutes', 'count'), autonomy: compare('tools', 'prompts'),
+    interruptsPerSession: compare('interrupts', 'count'),
   }
 }
 
@@ -172,7 +177,7 @@ function activity(raw: RawAggregates) {
     activeHours: Math.round((totalMinutes / 60) * 10) / 10,
     daily, months, activeDays, midnightDays, prompts, toolCalls, interrupts, currentStreak,
     longestStreak, biggestDay, bySource, ...countSessions(raw), longestSession,
-    hours: raw.hours, peakHours, growth: growth(raw, covered),
+    hours: raw.hours, peakHours, growth: growth(raw, dates),
   }
 }
 

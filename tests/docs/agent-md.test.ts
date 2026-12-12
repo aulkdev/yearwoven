@@ -28,3 +28,30 @@ test('AGENT.md mentions raw log directories only in its never-read rule', () => 
   expect(rule).toContain('~/.codex')
   expect(doc.replace(rule, '')).not.toMatch(/~\/\.(claude|codex)/i)
 })
+
+test.each(['AGENT.md', 'skills/yearwoven/SKILL.md'])('%s keeps remote viewers private', file => {
+  const doc = readFileSync(file, 'utf8')
+  expect(doc).toContain('ssh -L 4173:localhost:4173 <host>')
+  expect(doc).toMatch(/explicit yes/i)
+  expect(doc).toMatch(/never use .?--show-terms/i)
+})
+
+test.each(['README.md', 'AGENT.md', 'skills/yearwoven/SKILL.md'])('%s pins the example year', file => {
+  const lines = readFileSync(file, 'utf8').split('\n').filter(line => /^\s*(npx|node) .*yearwoven|^\s*node dist\/cli\.mjs/.test(line))
+  for (const line of lines) expect(line, line).toContain('--year 2026')
+})
+
+test('documents per-repo Git identity and the automatic Personal mapping', () => {
+  expect.soft(readFileSync('AGENT.md', 'utf8')).toContain('--git-email')
+  expect.soft(readFileSync('ENRICHMENT.md', 'utf8')).not.toMatch(/viewer.*Personal/i)
+})
+
+test('both MIT licenses ship with the distribution', () => {
+  for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md']) {
+    const text = readFileSync(file, 'utf8')
+    for (const pkg of ['fflate', '@streamparser/json']) {
+      const license = readFileSync('node_modules/' + pkg + '/LICENSE', 'utf8').trim()
+      expect(text.includes(license), file + ' ' + pkg).toBe(true)
+    }
+  }
+})

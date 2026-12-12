@@ -75,7 +75,7 @@ export async function makeCodexFixture(corrupt = true) {
     user('private-old', before), usage(50, 20, 4, before), user('Perfect', after), usage(60, 25, 6, after),
   )
   for (const day of ['2025/12/24', '2025/11/30', '2027/01/01'])
-    await rollout(day, 'rollout-outside', meta('outside', '/private-outside'), user('private-outside'))
+    await rollout(day, 'rollout-outside', meta('outside', '/private-outside', {}, day), user('private-outside', day))
   async function addTurns(originator: string, source: string, ...triggers: (string | undefined)[]) {
     await rollout('2026/06/01', 'rollout-turns',
       meta('turns', '/u/a/turns', { originator, source }),

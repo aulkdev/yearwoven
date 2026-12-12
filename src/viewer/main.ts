@@ -1,3 +1,4 @@
+import { overlapNote } from '../core/merge.js'
 import type { ViewMode, ViewOptions } from '../core/viewmodel.js'
 import { shareImages } from './share.js'
 import { loadFonts } from './fonts.js'
@@ -134,7 +135,30 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
     }
   }
 
-  element('share').onclick = () => shareImages(images, book.meta.year, cards, index, { ...options })
+  element('overlap').hidden = !book.meta.overlap
+  element('overlap').textContent = overlapNote
+  element('share').onclick = () => {
+    const include = element('include')
+    const box = include.querySelector('input')!
+    include.hidden = options.mode !== 'reveal'
+    box.checked = false
+    const current = cards[index].vm
+    function preview() {
+      const mode = box.checked ? 'reveal' : 'public'
+      const settings: ViewOptions = { ...options, mode }
+      const story = mode === options.mode ? cards : buildStory(book, settings)
+      const selected = story.findIndex(({ vm }) => vm.id === current.id && vm.data.index === current.data.index)
+      return shareImages(images, book.meta.year, story, Math.max(0, selected), settings)
+    }
+    box.onchange = () => {
+      if (box.checked && !confirm("These images include project names and specific topics. Share only if you're sure.")) {
+        box.checked = false
+        return
+      }
+      void preview()
+    }
+    void preview()
+  }
   previous.onclick = () => show(index - 1)
   next.onclick = () => show(index + 1)
   pause.onclick = toggle

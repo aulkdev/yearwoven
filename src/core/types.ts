@@ -23,6 +23,7 @@ export interface ActivityEvent {
   phraseHits?: Partial<Record<PhraseKey, number>>
   commit?: { key: string; added: number; deleted: number }
   text?: string
+  historyOnly?: boolean
   title?: string // first in-year web prompt only, when includeText
 }
 
@@ -30,6 +31,7 @@ export interface Coverage {
   from: string
   to: string
   transcriptFrom?: string
+  transcriptTo?: string
 }
 
 export interface DayAgg {
@@ -46,6 +48,8 @@ export interface DayAgg {
 }
 
 export interface SessionAgg {
+  historyOnly?: boolean
+  interrupts?: number
   source: SourceId
   first: number
   last: number
@@ -61,6 +65,7 @@ export interface ProjectAgg {
   prompts: number
   tools: number
   commitKeys: string[]
+  commitLines?: Record<string, { added: number; deleted: number }>
   added: number
   deleted: number
   hours: number[]
@@ -80,6 +85,7 @@ export interface RawAggregates {
   phrases: Record<PhraseKey, number>
   coverage: Partial<Record<SourceId, Coverage>>
   warnings: string[]
+  overlap?: boolean
 }
 
 export interface Badge {
@@ -142,6 +148,7 @@ export interface Stats {
 
 export interface Tiered { public: string; reveal: string }
 export interface Enrichment { schemaVersion: 1;
+  categoryCounts?: Record<string, number>
   topics: { category: string /*public*/; label: string /*reveal*/; match: string[] /*keywords*/ ; count?: number /*filled locally*/ }[];
   eras: { from: string; to: string; label: Tiered }[];          // 3–4, ISO dates within the year
   title?: { text: string; emoji?: string; why: Tiered };

@@ -6,7 +6,7 @@ import { buildStory, loadYearbook } from './story.js'
 
 export function pngName(year: number, vm: SceneVM) {
   const suffix = vm.id === 'rapidFire' ? '-' + (Number(vm.data.index) + 1) : ''
-  return `yearwoven-${year}-${vm.id}${suffix}.png`
+  return `yearwoven-${year}-${vm.id}${suffix}${vm.mode === 'reveal' ? '-reveal' : ''}.png`
 }
 
 function publicStory() {

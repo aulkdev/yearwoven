@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, stat, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test } from 'vitest'
+import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
 import { serve } from '../../src/cli/serve.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
@@ -53,7 +54,7 @@ test('build --stats with merged stats from two machines sets meta.machines=2', a
     const builder = new StatsBuilder(2026, 'UTC')
     builder.setCoverage(source, { from: '2026-01-01', to: '2026-01-01' })
     builder.add({ source, sessionKey: String(i), ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
-    await writeStatsFile(join(home, i + '.json'), { ...createStatsFile(builder.result(), 'test'), machine })
+    await writeStatsFile(join(home, i + '.json'), { ...createStatsFile(builder.result(), 'test'), machine, machines: [machine] })
   }
   const result = cli('--stats', '0.json,1.json', '--stats', '2.json', '--out', 'nested/site')
   expect(result.status, result.stderr).toBe(0)
@@ -65,8 +66,8 @@ test('build --stats with merged stats from two machines sets meta.machines=2', a
   expect(book).not.toHaveProperty('enrichment')
 })
 
-test('build defaults to the current collect file and announces it', async () => {
-  const year = new Date().getFullYear()
+test('build defaults to the matching collect file and announces it', async () => {
+  const year = defaultYear()
   const file = createStatsFile(new StatsBuilder(year, 'UTC').result(), 'test')
   const dir = join(home, 'yearwoven', String(year))
   await mkdir(dir, { recursive: true })
@@ -122,7 +123,7 @@ test('bare invocation collects, serves despite a missing opener, and stops on Ct
     ])
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
     expect((await fetch(url)).status).toBe(200)
-    expect((await injected('yearwoven-out')).meta.year).toBe(new Date().getFullYear())
+    expect((await injected('yearwoven-out')).meta.year).toBe(defaultYear())
     child.kill('SIGINT')
     expect(await exit).toEqual([0, null])
     expect(stderr).toContain(`Viewer running (PID ${child.pid}). Stop it with: kill ${child.pid}`)
@@ -174,4 +175,48 @@ test('server binds the requested host and serves index.html; 404 elsewhere; no d
     })
     expect(status, path).toBe(404)
   }
+})
+
+test('private builds and stats replace permissive files', async () => {
+  if (process.platform === 'win32') return
+  const root = join(home, 'permissive')
+  const index = join(root, 'index.html')
+  const path = join(home, 'permissive.json')
+  await mkdir(root)
+  await chmod(root, 0o755)
+  for (const file of [index, path]) {
+    await writeFile(file, '')
+    await chmod(file, 0o644)
+  }
+  await writeStatsFile(path, createStatsFile(new StatsBuilder(2026, 'UTC').result(), 'test'))
+  expect(cli('--stats', path, '--out', root).status).toBe(0)
+  expect.soft((await stat(root)).mode & 0o777).toBe(0o700)
+  for (const file of [index, path]) expect.soft((await stat(file)).mode & 0o777).toBe(0o600)
+})
+
+test('import reconstructs badge names and rejects untrusted identifiers and numeric fields', async () => {
+  const book = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  const path = join(home, 'foreign.json')
+  const build = async () => {
+    await writeFile(path, JSON.stringify(book))
+    return cli('--yearbook', path, '--out', 'foreign').status
+  }
+  const bad = 'ops@example.com'
+  const original = book.stats.badges[0].name
+  book.stats.badges[0].name = bad
+  expect(await build()).toBe(0)
+  expect.soft((await injected('foreign')).stats.badges[0].name).toBe(original)
+  for (const [object, key] of [[book.stats, 'sessions'], [book.stats.models[0], 'family'], [book.stats.badges[0], 'id'],
+    [book.meta.sources, 0], [book.stats.growth.autonomy, 'early'], [book.stats.biggestDay, 'date']]) {
+    const previous = object[key]
+    object[key] = bad
+    expect.soft(await build(), key).toBe(1)
+    object[key] = previous
+  }
+})
+
+test('server helper defaults to loopback even in a headless shell', async ({ onTestFinished }) => {
+  const { server, address } = await serve(home, undefined, 0)
+  onTestFinished(() => { server.close() })
+  expect(address).toBe('127.0.0.1')
 })

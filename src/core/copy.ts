@@ -59,7 +59,7 @@ const moves = new Map([
 
 const sourceNames = { 'claude-code': 'Claude Code', codex: 'Codex', 'claude-web': 'Claude', chatgpt: 'ChatGPT' }
 
-const modelNames = new Map([
+export const modelNames = new Map([
   ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
   ['claude-haiku', 'Claude Haiku'], ['claude-fable', 'Claude Fable'],
   ['gpt-astra', 'GPT Astra'], ['gpt-sol', 'GPT Sol'], ['gpt', 'GPT'], ['o', 'OpenAI o-series'],

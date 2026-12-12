@@ -7,7 +7,7 @@ import { codexEvents } from '../core/sources/codex.js'
 import { countTopics } from '../core/topics.js'
 import { importEvents } from './imports.js'
 import type { Args } from './args.js'
-import { fromStats } from './build.js'
+import { loadStats } from './build.js'
 import { identities } from './digest.js'
 import { collectPath } from './paths.js'
 
@@ -42,27 +42,34 @@ function hint(reason: string) {
   return 'use broader public wording without identifiers'
 }
 
-export async function apply({ enrichment, stats, out, imports, claudeDir = join(homedir(), '.claude'),
+export async function apply({ enrichment, year: requested, showTerms, stats, out, imports, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'apply' }>) {
   const raw = await readEnrichment(enrichment)
-  const book = await fromStats(stats)
+  const { book, sessions } = await loadStats(stats, requested)
   const { year } = book.meta
   const paths = new Map<object, string>()
   const { value, dropped, totals } = parseEnrichment(raw, year, paths)
   const guard = { projectLabels: [], extraTerms: await identities() }
   // Keep matched terms out of serializable validation results and the yearbook.
   const terms = new Map<string, string>()
-  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path, term) =>
+  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? undefined : (path, term) =>
     terms.set(path, guard.extraTerms.includes(term) ? '[your git identity]'
       : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')))
   let warnings = 0
   const opts: SourceOpts = {
     year, includeText: true, labels: new Map(), onWarn: () => warnings++, onCoverage: () => {},
   }
-  async function* events() {
+  async function* localEvents() {
     yield* claudeCodeEvents(claudeDir, opts)
     yield* codexEvents(codexDir, opts)
     yield* importEvents(imports, () => opts)
+  }
+  async function* events() {
+    for await (const event of localEvents()) {
+      const session = sessions[event.sessionKey]
+      if (session?.prompts && session.source === event.source && session.first <= event.ts && event.ts <= session.last)
+        yield event
+    }
   }
   book.enrichment = await countTopics(guarded, events())
 

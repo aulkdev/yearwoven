@@ -186,6 +186,7 @@ test('Reveal uses accurate project units, measured sessions and factual rapid co
   expect(copy('topProjects').details?.join(' ')).not.toContain('commits')
   expect(copy('topTopics').headline).toBe('Your top topic')
   expect(copy('topTopics').details).toContain('Typography · 42 sessions')
+  expect(copy('growth').details).toEqual(['Jan 1–Mar 31 vs. Sep 30–Dec 28'])
   expect(copy('growth').labels?.map(l => l.text)).toEqual(expect.arrayContaining(['3.4', '6.8']))
 })
 

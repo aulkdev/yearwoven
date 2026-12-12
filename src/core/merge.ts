@@ -47,20 +47,50 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
+    ...(a.historyOnly && b.historyOnly && { historyOnly: true }),
+    ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
     minutes: Math.max(a.minutes, b.minutes), ...(project !== undefined && { project }),
+  }
+}
+
+// Attribute shared history to the lexically first checkout. Older files lack
+// per-commit line counts, so prorate only their partially shared histories.
+function uniqueCommits(projects: RawAggregates['projects']) {
+  const seen = new Set<string>()
+  for (const label of Object.keys(projects).sort()) {
+    const p = projects[label]
+    const commitKeys = p.commitKeys.filter(key => {
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (commitKeys.length === p.commitKeys.length) continue
+    const ratio = commitKeys.length / p.commitKeys.length
+    const kept = { ...p, commitKeys }
+    if (p.commitLines) kept.commitLines = Object.fromEntries(commitKeys.map(k => [k, p.commitLines![k]]))
+    for (const field of ['added', 'deleted'] as const)
+      kept[field] = kept.commitLines ? commitKeys.reduce((n, k) => n + kept.commitLines![k][field], 0) : Math.round(p[field] * ratio)
+    projects[label] = kept
   }
 }
 
 function mergeProject(a: ProjectAgg, b: ProjectAgg): ProjectAgg {
   const commitKeys = union(a.commitKeys, b.commitKeys)
-  // Without per-commit line counts, partial overlap can only be approximated.
+  const exact = (!a.commitKeys.length || !!a.commitLines) && (!b.commitKeys.length || !!b.commitLines)
+  const lines = exact && commitKeys.length ? mergeRecords<{ added: number; deleted: number }>(a.commitLines ?? {}, b.commitLines ?? {}, (x, y) => ({
+    added: Math.max(x.added, y.added), deleted: Math.max(x.deleted, y.deleted),
+  })) : undefined
+  function total(field: 'added' | 'deleted') {
+    if (lines) return commitKeys.reduce((sum, key) => sum + lines[key][field], 0)
+    return overlap ? Math.max(a[field], b[field]) : a[field] + b[field]
+  }
   const overlap = commitKeys.length < a.commitKeys.length + b.commitKeys.length
   return {
     sessions: union(a.sessions, b.sessions), days: union(a.days, b.days), commitKeys,
     prompts: a.prompts + b.prompts, tools: a.tools + b.tools, hours: sumHours(a.hours, b.hours),
     tokensByModel: mergeRecords(a.tokensByModel, b.tokensByModel, sumTokens),
-    added: overlap ? Math.max(a.added, b.added) : a.added + b.added,
-    deleted: overlap ? Math.max(a.deleted, b.deleted) : a.deleted + b.deleted,
+    ...(lines && { commitLines: lines }),
+    added: total('added'), deleted: total('deleted'),
   }
 }
 
@@ -70,13 +100,30 @@ function mergeCoverage(a: Coverage, b: Coverage): Coverage {
     to: a.to > b.to ? a.to : b.to,
   }
   const first = [a.transcriptFrom, b.transcriptFrom].sort()[0]
-  if (first !== undefined) result.transcriptFrom = first
+  if (first !== undefined) {
+    result.transcriptFrom = first
+    const last = [a, b].filter(c => c.transcriptFrom).map(c => c.transcriptTo ?? c.to).sort().at(-1)!
+    if (last < result.to) result.transcriptTo = last
+  }
   return result
 }
 
+export function machineIds(files: readonly Pick<StatsFile, 'machine' | 'machines'>[]) {
+  return [...new Set(files.flatMap(f => f.machines ?? [f.machine]))].sort()
+}
+
+export const overlapNote = 'Overlapping sessions. Some totals may be doubled.'
+
 export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine'>[]): RawAggregates {
   if (!files.length) throw new Error('Expected at least one stats file')
-  const raws = files.map(({ raw, machine }) => ({
+  const seen = new Set<string>()
+  const raws = files.filter(({ raw }) => {
+    if (files.length === 1) return true
+    const content = JSON.stringify(raw)
+    if (seen.has(content)) return false
+    seen.add(content)
+    return true
+  }).map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),
   }))
   const collisions = new Set<string>()
@@ -102,6 +149,8 @@ export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine
       warnings: [...a.warnings, ...b.warnings],
     }
   })
+  if (raws.length > 1) uniqueCommits(merged.projects)
+  if (collisions.size || raws.some(r => r.overlap)) merged.overlap = true
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)
   if (raws.some(raw => raw.timeZone !== merged.timeZone))

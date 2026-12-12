@@ -73,20 +73,37 @@ test('public export of planted fixture: fillText log during export contains no p
   for (const log of [preview, exported]) {
     expect(log).toContain('RAPID FIRE')
     expect(log).toContain('Your AI felt very appreciated.')
-    expect(log).not.toMatch(/acme-secret-client|PLANTED_TOPIC_XYZ|jane\u0040corp.com|OF 04|^Public$|^Reveal$/im)
+    expect(log).not.toMatch(/zorblax|acme-secret-client|PLANTED_TOPIC_XYZ|jane\u0040corp.com|OF 04|^Public$|^Reveal$/im)
   }
 })
 
-test('zip contains one PNG per selected scene, named yearwoven-2026-<scene>.png', async ({ page }) => {
+async function revealShare(page: Page) {
+  const dialog = await share(page)
+  await expect(dialog.locator('#mode')).toHaveText('Public')
+  const toggle = dialog.getByLabel('Include Reveal details')
+  page.once('dialog', async confirmation => {
+    expect(confirmation.message()).toContain('These images include project names and specific topics.')
+    await confirmation.dismiss()
+  })
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  page.once('dialog', confirmation => confirmation.accept())
+  await toggle.click()
+  await expect(dialog.locator('#mode')).toHaveText('Reveal')
+  await expect(dialog.locator('canvas')).toHaveCount(19)
+  return dialog
+}
+
+test('Reveal requires confirmation and suffixes every PNG', async ({ page }) => {
   await openStory(page)
   await page.locator('#reveal').click()
   await page.getByText('Continue').click()
-  const dialog = await share(page)
-  await expect(dialog.getByText('Reveal', { exact: true })).toBeVisible()
+  const dialog = await revealShare(page)
+  checkPNG(await download(page, 'yearwoven-2026-cover-reveal.png'))
   for (const box of await dialog.getByRole('checkbox', { name: /Rapid fire/ }).all()) await box.check()
   const files = unzipSync(await download(page, 'yearwoven-2026.zip'))
   expect(Object.keys(files)).toEqual(['cover', 'rapidFire-1', 'rapidFire-2', 'rapidFire-3', 'rapidFire-4']
-    .map(id => 'yearwoven-2026-' + id + '.png'))
+    .map(id => 'yearwoven-2026-' + id + '-reveal.png'))
   for (const bytes of Object.values(files)) checkPNG(Buffer.from(bytes))
   expect(new Set(Object.values(files).map(b => createHash('sha256').update(b).digest('hex'))).size).toBe(5)
 })
@@ -109,7 +126,7 @@ test('closing Reveal discards a pending download even if Public reopens immediat
   await openStory(page, 'planted')
   await page.locator('#reveal').click()
   await page.getByText('Continue').click()
-  const reveal = await share(page)
+  const reveal = await revealShare(page)
   await reveal.getByLabel('Your top projects').check()
   await page.evaluate(() => {
     const proto = HTMLCanvasElement.prototype
