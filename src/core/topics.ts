@@ -1,10 +1,10 @@
 import type { ActivityEvent, Enrichment } from './types.js'
 
 function matcher(keywords: string[]) {
-  const literals = keywords.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const literals = keywords.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[-\s]+/g, '[-\\s]+'))
   // Hyphens and punctuation separate words. Keep accents and combining marks inside words.
   const word = String.raw`[\p{L}\p{M}\p{N}_]`
-  return new RegExp(`(?<!${word})(?:${literals.join('|')})s?(?!${word})`, 'iu')
+  return new RegExp(`(?<!${word})(?:${literals.join('|')})(?:es|s)?(?!${word})`, 'iu')
 }
 
 export async function countTopics(e: Enrichment, events: AsyncIterable<ActivityEvent>): Promise<Enrichment> {

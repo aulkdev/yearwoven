@@ -1,7 +1,7 @@
 import { copy, fallbackTitle, interpolate, number, rapidKicker, rapidLines } from './copy.js'
-import { statValues } from './stat-values.js'
+import { canonicalStat, statValues } from './stat-values.js'
 import { guardContext, guardPublic, mentions } from './public-guard.js'
-import type { Stats, ToolCategory } from './types.js'
+import type { Stats, Tiered, ToolCategory } from './types.js'
 import type { Yearbook } from './yearbook.js'
 
 export type ViewMode = 'public' | 'reveal'
@@ -83,8 +83,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const { meta, stats: s, enrichment: e } = y
   const reveal = o.mode === 'reveal'
   const hidden = [...o.hiddenProjects, ...o.hiddenTopics]
-  for (const t of e?.topics ?? []) {
-    if (mentions(t.label, o.hiddenTopics)) hidden.push(...t.match)
+  if (reveal) {
+    for (const t of e?.topics ?? []) {
+      if (mentions(t.label, o.hiddenTopics)) hidden.push(...t.match)
+    }
   }
   const ctx = guardContext(s, e, hidden)
   const visible = (text: string) => !mentions(text, hidden)
@@ -100,6 +102,12 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     if (text.trim() && safe(text)) return text
     guarded.push(slot)
     return fallback
+  }
+
+  // Empty public copy means apply already selected the trusted viewer template.
+  function tierLine(guarded: string[], slot: string, tier: Tiered | undefined, fallback: string, stat?: string) {
+    const line = tier?.[o.mode]
+    return line ? untrusted(guarded, slot, interpolate(line, values, stat), fallback) : fallback
   }
 
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
@@ -199,7 +207,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const biggest = copy.biggest(big)
     add('bigOne', {
       biggest, ...(full && longest.minutes > 0 && { session: copy.session(longest.minutes) }),
-      ...(e?.bigOne && { line: untrusted(guarded, 'line', interpolate(e.bigOne[o.mode], values), biggest) }),
+      ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
     }, {
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
       ...(full && longest.minutes > 0 && { longestSession: {
@@ -219,9 +227,8 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const lines: string[] = []
   for (let i = 0; i < Math.max(4, facts.length); i++) {
     const fact = facts[i]
-    const stat = fact?.stat.replace(/^phrases\./, '').replace(/\.(days|prompts|count)$/, '')
-      .replace(/^tools$/, 'toolCalls')
-    const line = fact ? untrusted(rapidGuarded, 'lines:' + i, interpolate(fact.line[o.mode], values, fact.stat), '') : ''
+    const stat = fact && canonicalStat(fact.stat).replace(/\.(days|prompts)$/, '')
+    const line = tierLine(rapidGuarded, 'lines:' + i, fact?.line, '', fact?.stat)
     const selected = line && values.get(fact.stat) && !used.has(stat)
       ? { stat, line } : templates.find(t => !used.has(t.stat))
     if (!selected) continue
@@ -262,7 +269,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   if (full && [sessionMinutes, autonomy, interruptsPerSession].some(m => m.early || m.late)) {
     const guarded: string[] = []
     const fallback = copy.growthLine(s)
-    const line = e?.growth ? untrusted(guarded, 'line', interpolate(e.growth[o.mode], values), fallback) : fallback
+    const line = tierLine(guarded, 'line', e?.growth, fallback)
     add('growth', { line }, {
       sessionMinutes: comparison(sessionMinutes), autonomy: comparison(autonomy),
       interruptsPerSession: comparison(interruptsPerSession),
@@ -274,7 +281,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const titleGuarded: string[] = []
   add('title', {
     title: title(titleGuarded),
-    why: e?.title ? untrusted(titleGuarded, 'why', interpolate(e.title.why[o.mode], values), copy.why(s)) : copy.why(s),
+    why: tierLine(titleGuarded, 'why', e?.title?.why, copy.why(s)),
     ...(e?.title?.emoji && { emoji: untrusted(titleGuarded, 'emoji', e.title.emoji, copy.emoji) }),
   }, { hours: s.hours, daily: s.daily }, false, titleGuarded)
   const panels = [

@@ -27,21 +27,39 @@ async function readEnrichment(path: string) {
   }
 }
 
-export async function apply({ enrichment, stats, out }: Extract<Args, { command: 'apply' }>) {
+function hint(reason: string) {
+  if (reason === 'truncated') return 'shorten the Reveal label to 48 characters'
+  if (reason === 'invalid category') return 'remove braces and numbers from the category'
+  if (reason === 'sensitive category') return 'use Personal or omit this topic'
+  if (reason === 'counted locally') return 'remove count and supply only keywords'
+  if (reason === 'duplicate stat') return 'choose a different available stat'
+  if (reason.includes('stat') || reason.includes('placeholder')) return 'use an available {statKey} matching the declared stat'
+  if (reason.includes('keyword')) return 'supply 1–12 keywords of 3–48 characters'
+  if (reason.includes('era') || reason.includes('year')) return 'use non-overlapping ISO dates in the digest year'
+  if (reason.startsWith('ignored')) return 'reduce the list to the indicated limit'
+  if (reason.startsWith('expected')) return 'match the field type and limits in ENRICHMENT.md'
+  return 'use broader public wording without identifiers'
+}
+
+export async function apply({ enrichment, stats, out, claudeDir = join(homedir(), '.claude'),
+  codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'apply' }>) {
   const raw = await readEnrichment(enrichment)
   const book = await fromStats(stats)
   const { year } = book.meta
   const paths = new Map<object, string>()
-  const { value, dropped } = parseEnrichment(raw, year, paths)
+  const { value, dropped, totals } = parseEnrichment(raw, year, paths)
   const guard = { projectLabels: [], extraTerms: await identities() }
-  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths)
+  // Keep matched terms out of serializable validation results and the yearbook.
+  const terms = new Map<string, string>()
+  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path, term) =>
+    terms.set(path, term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')))
   let warnings = 0
   const opts: SourceOpts = {
     year, includeText: true, labels: new Map(), onWarn: () => warnings++, onCoverage: () => {},
   }
   async function* events() {
-    yield* claudeCodeEvents(join(homedir(), '.claude'), opts)
-    yield* codexEvents(join(homedir(), '.codex'), opts)
+    yield* claudeCodeEvents(claudeDir, opts)
+    yield* codexEvents(codexDir, opts)
   }
   book.enrichment = await countTopics(guarded, events())
 
@@ -55,7 +73,20 @@ export async function apply({ enrichment, stats, out }: Extract<Args, { command:
     await file.close()
   }
   if (warnings) console.error('Source warnings: ' + warnings)
-  for (const { path, reason } of dropped) console.error('Dropped ' + path + ': ' + reason)
+  for (const { path, reason } of dropped) {
+    const term = terms.get(path)
+    const detail = reason === 'project' ? 'public line matches project label'
+      : reason === 'topic' ? 'public line matches private term' : reason
+    const action = reason === 'truncated' ? 'Adjusted' : 'Dropped'
+    console.error(`${action} ${path}: ${detail}${term ? " '" + term + "'" : ''}. Hint: ${hint(reason)}`)
+  }
+  const { topics, eras, rapidFire } = guarded
+  const broad = rapidFire.filter(f => f.line.public).length
+  const fallbacks = (['title', 'bigOne', 'growth'] as const).filter(key =>
+    !guarded[key] || dropped.some(d => d.path.startsWith(key + '.')))
+  console.error(`Topics kept ${topics.length}/${totals.topics}. Eras kept ${eras.length}/${totals.eras}.`)
+  console.error(`Rapid-fire: ${broad} public, ${rapidFire.length - broad} reveal-only, ${totals.rapidFire - rapidFire.length} dropped`)
+  console.error('Fallbacks: ' + (fallbacks.join(', ') || 'none'))
   console.error('Wrote ' + path)
   console.error('yearwoven build --yearbook ' + (/^[\w./-]+$/.test(path) ? path : JSON.stringify(path)) + ' --open')
 }

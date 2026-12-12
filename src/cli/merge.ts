@@ -30,6 +30,7 @@ function isDigest(f: unknown): f is Digest {
   return record(f) && f.kind === 'yearwoven.digest' && f.schemaVersion === 1 && Number.isInteger(f.year)
     && (f.profile === 'cli' || f.profile === 'web')
     && Array.isArray(f.statKeys) && f.statKeys.every(k => typeof k === 'string')
+    && (f.available === undefined || (Array.isArray(f.available) && f.available.every(k => typeof k === 'string')))
     && Array.isArray(f.samples) && f.samples.every((s: unknown) => record(s)
       && typeof s.month === 'number' && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12
       && typeof s.source === 'string' && sourceIds.some(id => id === s.source)

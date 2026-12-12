@@ -3,7 +3,7 @@ export const usage = `Usage:
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--import <zip|json>]… [--no-git]
   yearwoven merge <stats… | digests…> [--out <file>]
   yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
-  yearwoven apply <enrichment.json> [--stats <file>]… [--out <yearbook.json>]
+  yearwoven apply <enrichment.json> [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven build [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file.
     Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`
@@ -16,7 +16,7 @@ const options = {
   collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--import', '--no-git'],
   merge: ['--out'],
   digest: ['--profile', '--out', '--year', '--claude-dir', '--codex-dir'],
-  apply: ['--stats', '--out'],
+  apply: ['--stats', '--out', '--claude-dir', '--codex-dir'],
   build: ['--yearbook', '--stats', '--out', '--open', '--host', '--port'],
 }
 
@@ -78,7 +78,7 @@ export function parseArgs(argv: string[]) {
     }
     case 'apply':
       if (files.length !== 1) throw new UsageError('Expected one enrichment file')
-      return { command, out, enrichment: files[0], stats } as const
+      return { command, out, enrichment: files[0], stats, claudeDir: sources.claudeDir, codexDir: sources.codexDir } as const
     case 'build': {
       const yearbook = get('--yearbook')
       if (yearbook && stats.length) throw new UsageError('Choose either --yearbook or --stats')

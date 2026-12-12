@@ -211,6 +211,7 @@ test('digest uses human prompts, local identity redaction, default path and kind
   const json = await readFile(path, 'utf8')
   const digest = JSON.parse(json)
   expect(digest).toMatchObject({ kind: 'yearwoven.digest', profile: 'web', year: 2026 })
+  expect(digest.available).toEqual(expect.arrayContaining(['prompts', 'toolCalls', 'please']))
   expect(json).toContain('«redacted» this')
   expect(json).not.toMatch(/private|Please check|task-notification|command-message|Please delegate|Please read summary|Please process notification/)
   expect(result.stderr).toContain(path)
@@ -224,9 +225,16 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(cli('merge', 'bad-digest.json').status).toBe(1)
   expect(cli(...collect, '--claude-dir', claude.dir, '--codex-dir', codex.dir, '--out', 'counts.json').status).toBe(0)
   expect(cli('merge', 'counts.json', path).stderr).toContain('Cannot merge stats and digests')
-  await writeFile(join(home, 'extra.json'), JSON.stringify({ ...digest, statKeys: ['private'], extra: 'private' }))
+  await writeFile(join(home, 'extra.json'), JSON.stringify({ ...digest, statKeys: ['private'], available: ['private', 'sessions'], extra: 'private' }))
   expect(cli('merge', 'extra.json', '--out', 'clean.json').status).toBe(0)
-  expect(await readFile(join(home, 'clean.json'), 'utf8')).not.toContain('private')
+  const clean = await readFile(join(home, 'clean.json'), 'utf8')
+  expect(clean).not.toContain('private')
+  expect(JSON.parse(clean).available).toEqual(['sessions'])
+  await writeFile(join(home, 'legacy.json'), JSON.stringify({ ...digest, available: undefined }))
+  expect(cli('merge', 'legacy.json', '--out', 'legacy-merged.json').status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'legacy-merged.json'), 'utf8')).available).toEqual([])
+  await writeFile(join(home, 'invalid.json'), JSON.stringify({ ...digest, available: [1] }))
+  expect(cli('merge', 'invalid.json').status).toBe(1)
 })
 
 test('apply counts local prompts, merges stats, reports drops privately and writes a yearbook', async () => {
@@ -236,11 +244,17 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(cli(...collect, '--claude-dir', 'missing', '--codex-dir', codex.dir, '--out', 'b.json').status).toBe(0)
   await cp(codex.dir, join(home, '.codex'), { recursive: true })
   const second = await readStatsFile(join(home, 'b.json'))
+  second.raw.projects.ZinniaVault = second.raw.projects.web
   await writeFile(join(home, 'b.json'), JSON.stringify({ ...second, machine: 'second' }))
   await writeFile(join(home, 'enrichment.json'), JSON.stringify({
-    schemaVersion: 1, eras: [], rapidFire: [],
+    schemaVersion: 1, eras: [], rapidFire: [
+      { stat: 'prompts', line: { public: 'Sent {prompts}', reveal: 'Sent {prompts}' } },
+      { stat: 'sessions', line: { public: 'SyntheticName {sessions}', reveal: 'Chats {sessions}' } },
+      { stat: 'commits', line: { public: 'Made {commits}', reveal: 'Made {commits}' } },
+    ],
     topics: [null, { category: 'Learning', label: 'Review', match: ['check'], count: 100 },
       { category: 'SyntheticName', label: 'Feedback', match: ['thanks'] }],
+    growth: { public: 'Zinnia vault', reveal: 'Well done' },
     title: { text: 'SyntheticName', why: { public: 'Made progress', reveal: 'Well done' } },
   }))
   const args = ['apply', 'enrichment.json', '--stats', 'local/a.json', '--stats', 'b.json']
@@ -250,7 +264,16 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(result.stderr).toContain('topics[2].category')
   expect(result.stderr).toContain('yearwoven build --yearbook local/yearbook.json --open')
   const json = await readFile(join(home, 'local/yearbook.json'), 'utf8')
-  expect(json + result.stderr).not.toMatch(/SyntheticName|Please check this/)
+  expect(json).not.toMatch(/SyntheticName|Please check this/)
+  expect(result.stderr).toContain("matches private term 'SyntheticName'")
+  expect(result.stderr).toContain("growth.public: public line matches project label 'ZinniaVault'")
+  expect(result.stderr).toContain("stat not available 'commits'")
+  expect(result.stderr).toContain('Hint: use broader public wording')
+  expect(JSON.stringify(JSON.parse(json).enrichment)).not.toContain('ZinniaVault')
+  expect(result.stderr).toContain('Topics kept 2/3')
+  expect(result.stderr).toContain('Eras kept 0/0')
+  expect(result.stderr).toContain('Rapid-fire: 1 public, 1 reveal-only, 1 dropped')
+  expect(result.stderr).toContain('Fallbacks: title, bigOne, growth')
   expect(JSON.parse(json)).toMatchObject({
     kind: 'yearwoven.yearbook', meta: { year: 2026, machines: 2 }, stats: { sessions: 5 },
     enrichment: { topics: [{ category: 'Learning', count: 2 }, { category: 'Other interests' }] },
@@ -262,7 +285,8 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(ranking('public')?.coverageNote).toBe("Topics counted on this machine's data")
   expect(ranking('public')?.data.rows).toContainEqual({ label: 'Learning', value: 2 })
   expect(ranking('reveal')?.data.rows).toContainEqual({ label: 'Review', value: 2 })
-  expect(cli(...args, '--out', 'custom/y.json').status).toBe(0)
+  expect(cli(...args, '--out', 'custom/y.json', '--claude-dir', 'missing', '--codex-dir', 'missing').status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'custom/y.json'), 'utf8')).enrichment.topics[0].count).toBe(0)
   expect(JSON.parse(await readFile(join(home, 'custom/y.json'), 'utf8')).kind).toBe('yearwoven.yearbook')
   await writeFile(join(home, 'enrichment.json'), '{"private-example":}')
   const bad = cli(...args)

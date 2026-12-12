@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { buildDigest, type Digest } from '../core/digest.js'
 import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
 import { codexCwds, codexEvents } from '../core/sources/codex.js'
-import { resolveProjectRoots } from '../core/sources/git.js'
+import { gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
@@ -43,12 +43,13 @@ export async function saveDigest(file: Digest, out?: string) {
 export async function digest({ year, profile, out, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
-  await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+  const roots = await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
   let warnings = 0
   const opts: SourceOpts = { year, labels, includeText: true, onWarn: () => warnings++, onCoverage: () => {} }
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts)
     yield* codexEvents(codexDir, opts)
+    yield* gitEvents(roots, [], opts)
   }
   const file = await buildDigest(events(), profile, year, { year, redact: await identities() })
   if (warnings) console.error('Source warnings: ' + warnings)

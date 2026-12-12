@@ -1,5 +1,8 @@
 import { createIdentityMatcher, createScrubber, type ScrubOptions } from './scrub.js'
-import { statKeys } from './stat-values.js'
+import { derive } from './derive.js'
+import { defaultPricing } from './pricing.js'
+import { StatsBuilder } from './stats-builder.js'
+import { canonicalStatKeys, statKeys, statValues } from './stat-values.js'
 import type { ActivityEvent, SourceId } from './types.js'
 
 export const DIGEST_LIMIT = { cli: 200_000, web: 30_000 }
@@ -11,6 +14,7 @@ export interface Digest {
   samples: { month: number; source: SourceId; project?: string; text: string }[]
   projects: { label: string; samples: string[] }[]
   statKeys: string[]
+  available: string[]
 }
 
 type Sample = Digest['samples'][number]
@@ -66,9 +70,9 @@ function sampler(seed: number, options?: ScrubOptions) {
     return items
   }
 
-  function finish(year: number, profile: Digest['profile']): Digest {
+  function finish(year: number, profile: Digest['profile'], available: string[]): Digest {
     const digest: Digest = { kind: 'yearwoven.digest', schemaVersion: 1, year, profile,
-      samples: [], projects: [], statKeys: [...statKeys] }
+      samples: [], projects: [], statKeys: [...statKeys], available }
     let remaining = DIGEST_LIMIT[profile] - bytes(digest) - 1 // trailing newline on disk
     // Reserve most of the file for month-weighted excerpts. Count UTF-8
     // including escaping and array separators, without serializing the whole file per pick.
@@ -143,13 +147,17 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile:
   options: ScrubOptions & { year?: number } = {}): Promise<Digest> {
   const samples = sampler(seed, options)
   let year = options.year
+  let builder: StatsBuilder | undefined
   for await (const event of events) {
     const date = new Date(event.ts)
     year ??= date.getFullYear()
+    builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
+    builder.add(event)
     if (event.kind === 'prompt' && event.text && date.getFullYear() === year)
       samples.add(date.getMonth() + 1, event.source, event.text, event.project)
   }
-  return samples.finish(year ?? new Date().getFullYear(), profile)
+  const values = builder && statValues(derive(builder.result(), defaultPricing), true)
+  return samples.finish(year ?? new Date().getFullYear(), profile, canonicalStatKeys.filter(key => values?.get(key)))
 }
 
 export function mergeDigests(files: readonly Digest[]): Digest {
@@ -160,5 +168,7 @@ export function mergeDigests(files: readonly Digest[]): Digest {
     for (const s of file.samples) samples.add(s.month, s.source, s.text, s.project)
     for (const p of file.projects) for (const text of p.samples) samples.project(p.label, text)
   }
-  return samples.finish(year, files.some(f => f.profile === 'web') ? 'web' : 'cli')
+  const available = new Set(files.flatMap(file => file.available ?? []))
+  return samples.finish(year, files.some(f => f.profile === 'web') ? 'web' : 'cli',
+    canonicalStatKeys.filter(key => available.has(key)))
 }

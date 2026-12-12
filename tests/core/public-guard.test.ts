@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
 import { guardPublic } from '../../src/core/public-guard.js'
 
-const ctx = { projectLabels: ['Secret_Side-Quest'], extraTerms: ['red-fox'] }
+const ctx = { projectLabels: ['Zinnia_Side-Quest'], extraTerms: ['red-fox'] }
 
 test.each([
-  'SECRET_SIDE-QUEST', 'secret side quest', 'Secret-Side_Quest', 'secret  side quest',
-  'secret\u200b_side-quest', 'Red Fox', 'Red–Fox', 'token=sample', '-----BEGIN PRIVATE KEY-----', 'hello@example.com', 'https://example.com',
+  'ZINNIA_SIDE-QUEST', 'zinnia side quest', 'Zinnia-Side_Quest', 'zinnia  side quest',
+  'zinnia\u200b_side-quest', 'Red Fox', 'Red–Fox', 'token=sample', '-----BEGIN PRIVATE KEY-----', 'hello@example.com', 'https://example.com',
   'www.example.org', 'example.net/foo', '/tmp/sample', '~/work', '../work', 'src/main.ts',
   'C:\\work\\project', '\\\\share\\folder', 'sk-test-12345678', 'ghp_abcdefghij',
   'mcp__private__read', 'mcp: private', '0123456789abcdef0123456789abcdef',
@@ -23,15 +23,15 @@ test.each(['Frontend', 'Pets & animals', 'MCP tool', 'gpt-5.2'])('accepts %s', t
 
 test.each([
   'PaperKite rocks', 'paperkite', 'p-a-p-e-r kite', 'pаper-kite', 'PápérΚite',
-  'myapp', 'My App', 'ＭｙＡｐｐ', 'myappify', 'AcmeSecretClient',
+  'myquux', 'My Quux', 'ＭｙＱｕｕｘ', 'myquuxify', 'AcmeSecretClient',
 ])('recognizes compacted and lookalike project names in %s', text => {
-  const labels = ['paper-kite', 'my.app', 'acme-secret-client']
+  const labels = ['paper-kite', 'my.quux', 'acme-secret-client']
   expect(guardPublic(text, { projectLabels: labels, extraTerms: [] })).toEqual({ ok: false, reason: 'project' })
 })
 
 test('terms under five characters match whole tokens, longer terms match inside words', () => {
-  const terms = { projectLabels: ['codex', 'ai', 'x'], extraTerms: ['day', 'red-fox'] }
-  for (const text of ['We shipped codex all year', 'codexify', 'preCo-dexed', 'AI-powered', 'a_day!', 'x', 'infraREDfoxes'])
+  const terms = { projectLabels: ['codex', 'qx', 'x'], extraTerms: ['day', 'red-fox'] }
+  for (const text of ['We shipped codex all year', 'codexify', 'preCo-dexed', 'QX-powered', 'a_day!', 'x', 'infraREDfoxes'])
     expect(guardPublic(text, terms).ok, text).toBe(false)
   for (const text of ['today', 'explained'])
     expect(guardPublic(text, terms).ok, text).toBe(true)
@@ -52,4 +52,14 @@ test('symbol-only terms still match literally without matching every line', () =
   const symbols = { projectLabels: ['', '🪁'], extraTerms: [] }
   expect(guardPublic('Flying 🪁', symbols).ok).toBe(false)
   expect(guardPublic('Flying', symbols).ok).toBe(true)
+})
+
+test('common project tokens are exempt only for projects, with opt-in diagnostic terms', () => {
+  const projectLabels = ['my.app', 'AI', 'CodeReview', 'APIClientTools', 'text-editor', 'web_app/docs', 'ZinniaTools']
+  const terms: string[] = []
+  for (const text of ['My app', 'AI', 'Code review', 'Text editor', 'Web app docs'])
+    expect(guardPublic(text, { projectLabels, extraTerms: [] }).ok, text).toBe(true)
+  expect(guardPublic('Zinnia tools', { projectLabels, extraTerms: [] }, term => terms.push(term))).toEqual({ ok: false, reason: 'project' })
+  expect(terms).toEqual(['ZinniaTools'])
+  expect(guardPublic('Code review', { projectLabels, extraTerms: ['CodeReview'] }).ok).toBe(false)
 })

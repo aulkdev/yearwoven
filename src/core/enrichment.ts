@@ -1,28 +1,26 @@
 import { copy, fallbackTitle, interpolate } from './copy.js'
-import { guardContext, guardPublic, mentions, type GuardContext } from './public-guard.js'
-import { statKeys, statValues } from './stat-values.js'
+import { guardContext, guardPublic, matchingWord, type GuardContext } from './public-guard.js'
+import { canonicalStat, statKeys, statValues } from './stat-values.js'
 import type { Enrichment, Stats, Tiered } from './types.js'
 
 export type { Enrichment, Tiered } from './types.js'
 export interface Drop { path: string; reason: string }
 export const enrichmentLimit = 256 * 1024
 const emojiPattern = new RegExp('^\\p{RGI_Emoji}$', 'v')
-const sensitive = [
+export const sensitiveWords = [
   'health', 'medical', 'diagnosis', 'therapy', 'medication', 'legal', 'lawyer', 'lawsuit', 'divorce',
+  'diagnoses', 'therapies', 'medications', 'lawyers', 'lawsuits', 'divorces',
   'finance', 'financial', 'salary', 'debt', 'bank', 'employer', 'client', 'relationship', 'dating', 'pregnancy',
+  'finances', 'salaries', 'debts', 'banks', 'banking', 'employers', 'clients', 'relationships', 'pregnancies',
+  'money', 'loan', 'loans', 'tax', 'taxes',
 ]
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-// Bound nesting before parsing. Ignore fences and trailing prose, including any later objects.
-function firstObject(raw: string) {
-  if (raw.length > enrichmentLimit || new TextEncoder().encode(raw).length > enrichmentLimit)
-    throw new Error('Enrichment exceeds 256 KB')
-  const start = raw.indexOf('{')
-  if (start < 0 || raw.lastIndexOf('[', start) > raw.lastIndexOf(']', start))
-    throw new Error('Expected a top-level enrichment JSON object')
+// Scan one balanced candidate at a time. JSON.parse errors can quote private input.
+function candidate(raw: string, start: number) {
   let depth = 0, quoted = false
   for (let i = start; i < raw.length; i++) {
     const ch = raw[i]
@@ -31,16 +29,40 @@ function firstObject(raw: string) {
     else if (!quoted && (ch === '{' || ch === '[')) {
       if (++depth > 16) throw new Error('Enrichment exceeds maximum depth of 16')
     } else if (!quoted && (ch === '}' || ch === ']') && --depth === 0) {
-      // Parser diagnostics may include excerpts from the private file.
       try {
         const data: unknown = JSON.parse(raw.slice(start, i + 1))
-        if (record(data)) return data
+        if (record(data) && Object.hasOwn(data, 'schemaVersion')) return data
       } catch {
-        throw new Error('Invalid JSON in enrichment')
+        // Prose and placeholder examples may contain braces. Try the next opening brace.
       }
+      return
     }
   }
-  throw new Error('Expected a complete enrichment JSON object')
+}
+
+function firstObject(raw: string) {
+  if (raw.length > enrichmentLimit || new TextEncoder().encode(raw).length > enrichmentLimit)
+    throw new Error('Enrichment exceeds 256 KB')
+  const fence = /```json\s*([\s\S]*?)```/i.exec(raw)
+  for (const body of fence ? [fence[1], raw] : [raw]) {
+    for (const match of body.matchAll(/\{(?=\s*")/g)) {
+      const data = candidate(body, match.index!)
+      if (data) return data
+    }
+  }
+  throw new Error('Expected an enrichment JSON object with schemaVersion')
+}
+
+function cleanText(input: string) {
+  // Preserve a joiner only between emoji components, including modified skin tones.
+  const controls = /(?<=\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)(\u200d)(?=\p{Extended_Pictographic})|[\p{Cc}\p{Cf}]/gu
+  return input.replace(/\s/gu, ' ').replace(controls, '$1').replace(/ +/g, ' ').trim()
+}
+
+function shorten(label: string, max: number) {
+  const prefix = [...label].slice(0, max).join('')
+  const end = prefix.lastIndexOf(' ')
+  return (end > 0 ? prefix.slice(0, end) : [...prefix].slice(0, max - 1).join('')) + '…'
 }
 
 function date(value: unknown, year?: number): value is string {
@@ -52,6 +74,7 @@ function date(value: unknown, year?: number): value is string {
 export function parseEnrichment(raw: string, year?: number, paths?: Map<object, string>): {
   value: Enrichment
   dropped: Drop[]
+  totals: { topics: number; eras: number; rapidFire: number }
 } {
   const data = firstObject(raw)
   if (data.schemaVersion !== 1) throw new Error('Expected enrichment schemaVersion 1')
@@ -62,16 +85,20 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
     return undefined
   }
 
-  function text(input: unknown, path: string, max: number, min = 1) {
+  function text(input: unknown, path: string, max: number, min = 1, truncate = false) {
     if (typeof input !== 'string') return drop(path, 'expected text')
-    const clean = input.replace(/\s/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/ +/g, ' ').trim()
+    const clean = cleanText(input)
     const length = [...clean].length
+    if (length > max && truncate) {
+      drop(path, 'truncated')
+      return shorten(clean, max)
+    }
     if (length < min || length > max) return drop(path, `expected ${min}–${max} characters`)
     return clean
   }
 
-  function line(input: unknown, path: string, max: number, stat?: string) {
-    const clean = text(input, path, max)
+  function line(input: unknown, path: string, max: number, stat?: string, truncate = false) {
+    const clean = text(input, path, max, 1, truncate)
     if (!clean) return
     const keys = [...clean.matchAll(/\{([^{}]+)\}/g)].map(m => m[1])
     if (keys.some(key => !statKeys.includes(key))) return drop(path, 'unknown stat key')
@@ -85,7 +112,7 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
   function tier(input: unknown, path: string, max = 140, stat?: string): Tiered | undefined {
     if (!record(input)) return drop(path, 'expected public and reveal lines')
     const broad = line(input.public, path + '.public', max, stat)
-    const reveal = line(input.reveal, path + '.reveal', max, stat)
+    const reveal = line(input.reveal, path + '.reveal', max, stat, max === 48)
     if (broad && reveal) return { public: broad, reveal }
   }
 
@@ -95,9 +122,11 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
     list.push(item)
   }
 
-  function items(key: string, cap: number, visit: (item: Record<string, unknown>, path: string) => void) {
+  const totals = { topics: 0, eras: 0, rapidFire: 0 }
+  function items(key: keyof typeof totals, cap: number, visit: (item: Record<string, unknown>, path: string) => void) {
     const list = data[key]
     if (!Array.isArray(list)) return drop(key, 'expected array')
+    totals[key] = list.length
     if (list.length > cap) drop(key, 'ignored entries after ' + cap)
     list.slice(0, cap).forEach((item: unknown, i) => {
       const path = key + '[' + i + ']'
@@ -108,7 +137,10 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
 
   items('topics', 32, (item, path) => {
     const category = text(item.category, path + '.category', 48)
-    const label = text(item.label, path + '.label', 48)
+    // Allow a single digit attached to a word, never a sequence separated only by punctuation.
+    if (category && /[{}]|(?<!\p{L})\p{N}(?!\p{L})|\p{N}[^\p{L}]*\p{N}/u.test(category.normalize('NFKC')))
+      return drop(path + '.category', 'invalid category')
+    const label = text(item.label, path + '.label', 48, 1, true)
     const keywords = item.match
     if (!Array.isArray(keywords)) return drop(path + '.match', 'expected keyword array')
     if (keywords.length > 12) drop(path + '.match', 'ignored entries after 12')
@@ -154,18 +186,20 @@ export function parseEnrichment(raw: string, year?: number, paths?: Map<object, 
     const lines = tier(data[key], key)
     if (lines) value[key] = lines
   }
-  return { value, dropped }
+  return { value, dropped, totals }
 }
 
 export function applyEnrichment(stats: Stats, e: Enrichment, guard: GuardContext,
-  dropped: Drop[] = [], paths?: ReadonlyMap<object, string>): Enrichment {
+  dropped: Drop[] = [], paths?: ReadonlyMap<object, string>,
+  onMatch?: (path: string, term: string) => void): Enrichment {
   const values = statValues(stats, true)
   const context = guardContext(stats, e, guard.extraTerms)
   context.projectLabels.push(...guard.projectLabels)
   function safe(input: string, path: string, fallback: string) {
-    let result = guardPublic(input, context)
+    const report = (term: string) => onMatch?.(path, term)
+    let result = guardPublic(input, context, report)
     // Local identities are unavailable in the viewer. Check what it will actually display too.
-    if (result.ok && input.includes('{')) result = guardPublic(interpolate(input, values), context)
+    if (result.ok && input.includes('{')) result = guardPublic(interpolate(input, values), context, report)
     if (result.ok) return input
     dropped.push({ path, reason: result.reason })
     return fallback
@@ -175,7 +209,9 @@ export function applyEnrichment(stats: Stats, e: Enrichment, guard: GuardContext
   }
   const topics = e.topics.map((topic, i) => {
     const path = (paths?.get(topic) ?? `topics[${i}]`) + '.category'
-    if (mentions(topic.category, sensitive)) {
+    const word = matchingWord(topic.category, sensitiveWords)
+    if (word) {
+      onMatch?.(path, word)
       dropped.push({ path, reason: 'sensitive category' })
       return { ...topic, category: 'Personal' }
     }
@@ -191,19 +227,39 @@ export function applyEnrichment(stats: Stats, e: Enrichment, guard: GuardContext
     }
     eras.push({ ...era, label: tier(era.label, path + '.label', copy.era(eras.length)) })
   })
-  // The viewer chooses a non-duplicate rapidLines template based on transcript coverage.
-  const rapidFire = e.rapidFire.map((fact, i) => ({
-    stat: fact.stat, line: tier(fact.line, (paths?.get(fact) ?? `rapidFire[${i}]`) + '.line', ''),
-  }))
+  if (eras.length) {
+    eras[0].from = eras[0].from.slice(0, 4) + '-01-01'
+    const last = eras[eras.length - 1]
+    last.to = last.to.slice(0, 4) + '-12-31'
+    for (let i = 1; i < eras.length; i++) {
+      const previous = eras[i - 1]
+      const until = Date.parse(eras[i].from) - 86400000
+      if (until - Date.parse(previous.to) <= 7 * 86400000)
+        previous.to = new Date(until).toISOString().slice(0, 10)
+    }
+  }
+  const rapidFire: Enrichment['rapidFire'] = []
+  const seen = new Set<string>()
+  e.rapidFire.forEach((fact, i) => {
+    const path = paths?.get(fact) ?? `rapidFire[${i}]`
+    const key = canonicalStat(fact.stat)
+    if (!values.get(key) || seen.has(key)) {
+      dropped.push({ path: path + '.stat', reason: seen.has(key) ? 'duplicate stat' : 'stat not available' })
+      onMatch?.(path + '.stat', fact.stat)
+      return
+    }
+    seen.add(key)
+    rapidFire.push({ stat: fact.stat, line: tier(fact.line, path + '.line', '') })
+  })
   const result: Enrichment = { schemaVersion: 1, topics, eras, rapidFire }
   if (e.title) {
     result.title = {
       text: safe(e.title.text, 'title.text', fallbackTitle(stats)),
-      why: tier(e.title.why, 'title.why', copy.why(stats)),
+      why: tier(e.title.why, 'title.why', ''),
     }
     if (e.title.emoji) result.title.emoji = safe(e.title.emoji, 'title.emoji', copy.emoji)
   }
-  if (e.growth) result.growth = tier(e.growth, 'growth', copy.growthLine(stats))
-  if (e.bigOne) result.bigOne = tier(e.bigOne, 'bigOne', stats.biggestDay.date ? copy.biggest(stats.biggestDay) : '')
+  if (e.growth) result.growth = tier(e.growth, 'growth', '')
+  if (e.bigOne) result.bigOne = tier(e.bigOne, 'bigOne', '')
   return result
 }

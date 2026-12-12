@@ -1,3 +1,4 @@
+import { commonProject } from './common-words.js'
 import type { Enrichment, Stats } from './types.js'
 
 export interface GuardContext { projectLabels: string[]; extraTerms: string[] }
@@ -7,7 +8,7 @@ export function guardContext(s: Stats, e: Enrichment | undefined, hidden: string
     projectLabels: [...new Set([
       ...s.projects.map(p => p.label), ...Object.keys(s.cost.byProject), s.longestSession.project ?? '',
     ])],
-    extraTerms: [...hidden, ...(e?.topics.flatMap(t => [t.label, ...t.match]) ?? [])],
+    extraTerms: [...hidden, ...(e?.topics.map(t => t.label) ?? [])],
   }
 }
 
@@ -30,19 +31,24 @@ function forms(text: string) {
   return { literal: text.trim(), words: ' ' + words + ' ', compact: words.replaceAll(' ', '') }
 }
 
-function matches(value: ReturnType<typeof forms>, terms: string[]) {
-  return terms.some(term => {
+function matchingTerm(value: ReturnType<typeof forms>, terms: string[], projects = false) {
+  return terms.find(term => {
     const needle = forms(fold(term))
     // A symbol-only label has no word tokens. Keep it hideable without matching empty terms.
     if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal)
-    if ([...needle.compact].length < 5)
-      return value.words.includes(needle.words)
-    return value.compact.includes(needle.compact)
+    const found = [...needle.compact].length < 5
+      ? value.words.includes(needle.words) : value.compact.includes(needle.compact)
+    return found && !(projects && commonProject(term))
   })
 }
 
 export function mentions(text: string, terms: string[]) {
-  return matches(forms(fold(text)), terms)
+  return !!matchingTerm(forms(fold(text)), terms)
+}
+
+export function matchingWord(text: string, terms: string[]) {
+  const words = forms(fold(text)).words
+  return terms.find(term => words.includes(' ' + term + ' '))
 }
 
 const url = /\bwww\.|[\p{L}\d-]+\.(?:com|net|org|io|dev|ai|co|app|me|de|uk|fr|eu|us|ca|au|info|biz|xyz|gg|sh)\b|\w+:\/\//iu
@@ -50,15 +56,25 @@ const sensitive = /diagnos|therapy|lawsuit|divorce|salary|debt|pregnan|medicat|c
 const key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|bearer\s+)[\w-]{6,}/i
 const token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i
 
-export function guardPublic(text: string, ctx: GuardContext): { ok: true } | { ok: false; reason: string } {
+export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: string) => void): { ok: true } | { ok: false; reason: string } {
   const value = fold(text)
   const normalized = forms(value)
-  if (matches(normalized, ctx.projectLabels)) return { ok: false, reason: 'project' }
-  if (matches(normalized, ctx.extraTerms) || sensitive.test(value)) return { ok: false, reason: 'topic' }
-  if (value.includes('@')) return { ok: false, reason: 'email' }
-  if (key.test(value) || token.test(value)) return { ok: false, reason: 'key' }
-  if (url.test(value)) return { ok: false, reason: 'url' }
-  if (/[\\/]/.test(value)) return { ok: false, reason: 'path' }
-  if (/mcp(?:__|\s*:)/i.test(value)) return { ok: false, reason: 'tool' }
+  // The viewer and persisted diagnostics never receive matching terms.
+  function reject(reason: string, term: string) {
+    onMatch?.(term)
+    return { ok: false, reason } as const
+  }
+  const project = matchingTerm(normalized, ctx.projectLabels, true)
+  if (project) return reject('project', project)
+  const topic = matchingTerm(normalized, ctx.extraTerms) ?? value.match(sensitive)?.[0]
+  if (topic) return reject('topic', topic)
+  if (value.includes('@')) return reject('email', '@')
+  if (key.test(value) || token.test(value)) return reject('key', '[redacted]')
+  const link = value.match(url)
+  if (link) return reject('url', link[0])
+  const slash = value.match(/[\\/]/)
+  if (slash) return reject('path', slash[0])
+  const tool = value.match(/mcp(?:__|\s*:)/i)
+  if (tool) return reject('tool', tool[0])
   return { ok: true }
 }

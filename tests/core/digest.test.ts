@@ -88,3 +88,12 @@ test('both excerpt limits count Unicode code points', async () => {
   const result = await buildDigest(events(...[11, 12, 121].map(n => prompt('🪡'.repeat(n)))), 'web', 7)
   expect(result.samples.map(s => [...s.text].length).sort((a, b) => a - b)).toEqual([12, 120])
 })
+
+test('available contains only nonzero canonical keys, including unsampled events, and merges by union', async () => {
+  const a = await buildDigest(events({ ...prompt('Thanks'), phraseHits: { thanks: 1 } }), 'web', 7)
+  const b = await buildDigest(events({ ...prompt(''), kind: 'tool', tool: 'Read' }), 'cli', 7)
+  expect(a.available.sort()).toEqual(['activeDays', 'activeHours', 'biggestDay.prompts', 'longestStreak.days', 'prompts', 'sessions', 'thanks'])
+  expect(b.available).toContain('toolCalls')
+  expect(merge([a, b]).available.sort()).toEqual([...new Set([...a.available, ...b.available])].sort())
+  expect((await buildDigest(events(), 'cli', 7)).available).toEqual([])
+})

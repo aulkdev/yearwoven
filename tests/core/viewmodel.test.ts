@@ -213,10 +213,10 @@ test('trusted copy, dates, source IDs, badges and categories survive collisions 
   expect(actual).toEqual(buildViewModel(y, options))
 })
 
-test('project and keyword matches guard enrichment only, with stable slot ids and prose fallbacks', () => {
+test('project and topic label matches guard enrichment only, with stable slot ids and prose fallbacks', () => {
   const y = fixture('synthetic')
   y.stats.projects[0].label = 'codex'
-  y.enrichment!.topics[0].match = ['day', 'session', 'line']
+  y.enrichment!.topics[0].label = 'First session'
   const line = { public: 'We shipped codex all year', reveal: 'ok' }
   y.enrichment!.bigOne = line
   y.enrichment!.growth = { ...line, public: 'First session' }
