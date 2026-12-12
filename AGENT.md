@@ -22,71 +22,75 @@ Say “I’ll count your Claude Code and Codex activity and look for related Git
 npx -y github:aulkdev/yearwoven collect --out stats.json
 ```
 
-If blocked, ask for approval to download and run yearwoven from GitHub, or print the commands for the user. If Git works, use `git clone https://github.com/aulkdev/yearwoven && node yearwoven/dist/cli.mjs <command>`. Clone once and keep using the Node prefix with the same arguments.
+If blocked, ask for approval to download and run yearwoven, or give the user the commands to run. If npx is unavailable, download yearwoven once with Git and run it with Node.
 
 ```sh
 git clone https://github.com/aulkdev/yearwoven
 node yearwoven/dist/cli.mjs collect --out stats.json
 ```
 
+If Git is blocked too, ask the user to open [yearwoven on GitHub](https://github.com/aulkdev/yearwoven), choose **Code → Download ZIP**, unzip the repository here and tell you the folder name. Run `node <folder>/dist/cli.mjs collect --out stats.json` with that name. For all later commands, replace `npx -y github:aulkdev/yearwoven` with `node <folder>/dist/cli.mjs` and keep the rest unchanged.
+
 Report the dates covered and any gaps using the command summary.
 
 ## 3. Include other computers
 
-Ask “Do you use other machines?” If yes, tell them “You can bring the counts over without moving your chat history.” Give them `npx -y github:aulkdev/yearwoven collect --out stats-<name>.json` with a different name filled in for each machine. Here’s the laptop example.
+Ask “Do you use other machines?” If no, go to step 4. If yes, explain “We can combine counts without moving your chat history. To find themes across computers, we’d also need a small sample of private prompt excerpts from each one.” Ask “Would you like themes from those computers too?” Topic match counts still cover only this machine.
 
-```sh
-npx -y github:aulkdev/yearwoven collect --out stats-laptop.json
-```
+For counts alone, skip all digest commands here and transfer only stats. Use a distinct name in place of `laptop` for each additional machine.
 
-Have them copy the file back to this folder by USB or any file transfer between their machines. This example runs here and assumes the file is in their home folder on a machine called laptop.
+1. Make the local digest here.
 
-```sh
-scp laptop:stats-laptop.json .
-```
+   ```sh
+   npx -y github:aulkdev/yearwoven digest --profile cli --out digest-local.json
+   ```
 
-Once copied, merge here. Include each extra file once.
+2. Give the user these commands to run on the other computer.
 
-```sh
-npx -y github:aulkdev/yearwoven merge stats.json stats-laptop.json --out merged.json
-```
+   ```sh
+   npx -y github:aulkdev/yearwoven collect --out stats-laptop.json
+   npx -y github:aulkdev/yearwoven digest --profile cli --out digest-laptop.json
+   ```
+
+3. Have them copy both files (only stats for counts alone) back to this private folder. They can use a USB stick, cloud drive, or any file transfer they trust with private data. Recommend an offline transfer for digests. If the files are in the laptop’s home folder, you can run this scp example here.
+
+   ```sh
+   scp laptop:stats-laptop.json laptop:digest-laptop.json .
+   ```
+
+4. Merge stats here, including each extra stats file once.
+
+   ```sh
+   npx -y github:aulkdev/yearwoven merge stats.json stats-laptop.json --out merged.json
+   ```
+
+5. Merge digests separately here, including each extra digest once.
+
+   ```sh
+   npx -y github:aulkdev/yearwoven merge digest-local.json digest-laptop.json --out digest.json
+   ```
 
 ## 4. Offer web history
 
 Ask “Would you like to include chats from claude.ai or ChatGPT?” If yes, walk them through Settings → Privacy (Claude) or Data controls (ChatGPT) → Export data. Have them download the ZIP from the email and tell you its local path. Leave it zipped.
 
-Run `collect --import <zip>` here with the actual path quoted. Repeat `--import` in the same command for more ZIPs.
+Run `collect --import <zip>` here with the actual path quoted. This collects local activity again and adds web activity to the same `stats.json`. Repeat `--import` in the same command for more ZIPs.
 
 ```sh
 npx -y github:aulkdev/yearwoven collect --import "export.zip" --out stats.json
 ```
 
-Check the summary for web coverage before saying it worked. If imports are unavailable, tell them and continue with the existing stats. After a successful import, repeat any step 3 merge with the refreshed stats.
+Check the summary for web coverage before saying it worked. If imports are unavailable, tell them and continue with the existing stats. After a successful import, repeat only the stats merge in step 3 if combining computers.
 
 ## 5. Prepare the story
 
-Say “I’ll make a small sample to find recurring themes. You can review it before I read it.” A digest comes from each machine’s local history. It takes no stats file.
-
-If using multiple machines, ask “Should I look for themes from those computers too?” Explain that digests contain private excerpts and topic counts still use only this machine’s sessions.
-
-**Local themes only.** Run here.
+If step 3 produced `digest.json`, keep it and skip this command. Otherwise make a digest here from local history. It takes no stats file.
 
 ```sh
 npx -y github:aulkdev/yearwoven digest --profile cli --out digest.json
 ```
 
-**Themes from multiple computers.** Skip the command above. Have them run this on the other machine and copy the result back as in step 3.
-
-```sh
-npx -y github:aulkdev/yearwoven digest --profile cli --out digest-laptop.json
-```
-
-Here, merge digests separately from stats.
-
-```sh
-npx -y github:aulkdev/yearwoven digest --profile cli --out digest-local.json
-npx -y github:aulkdev/yearwoven merge digest-local.json digest-laptop.json --out digest.json
-```
+Say “I’ll use the sample to find recurring themes. You can review it first.” Give them a chance to review it.
 
 Read [ENRICHMENT.md](https://github.com/aulkdev/yearwoven/blob/main/ENRICHMENT.md), then `digest.json`. Write `enrichment.json` using only supported themes and available stat placeholders.
 
@@ -108,20 +112,32 @@ npx -y github:aulkdev/yearwoven apply enrichment.json --stats merged.json --out 
 
 Fix drops and narrow broad keywords. Match counts follow the order of the topics kept. Try apply up to 3 times total. Keep diagnostics private. If items still drop, use the successful output with its defaults. Building from that yearbook preserves the story and all included stats.
 
-Start the viewer in the background. Normally use the default host and give the user the printed URL.
+Choose one build command below. Start it as a background process using your tool’s background or long-running option. Otherwise use `nohup <command> > yearwoven-serve.log 2>&1 &` in a Unix shell. Read the URL from the output or log. Keep the job handle or identify the viewer process listening on the printed port.
 
-```sh
-npx -y github:aulkdev/yearwoven build --open --yearbook yearbook.json
-```
-
-On a remote or headless machine (e.g. `SSH_CONNECTION` set and no `DISPLAY`), tell them “Anyone who can reach this port can see the private yearbook. Use a trusted network and stop the server when finished.” Start the remote viewer with this command.
+**Remote or headless.** If `SSH_CONNECTION` is set (even with a display), or the machine is headless, print “Anyone who can reach this port can see your private yearbook. Use a trusted network and stop the viewer when you’re done.” Start this viewer by default.
 
 ```sh
 npx -y github:aulkdev/yearwoven build --open --host 0.0.0.0 --yearbook yearbook.json
 ```
 
-Tell them to open `http://<this machine's address>:<port>` using the remote machine’s address and the actual printed port. On Tailscale they can use the machine’s Tailscale IP. Offer to stop the server when they finish.
+Give them `http://<this machine's address>:<port>` using the remote address and printed port in place of the printed localhost URL. On Tailscale they can use the machine’s Tailscale IP. Alternatively, stop the viewer and have them copy `yearwoven-out` to their computer (e.g. `scp -r remote:yearwoven-out .` from their computer with the correct host and path) and open `index.html`.
+
+**Local desktop.** Use the default host.
+
+```sh
+npx -y github:aulkdev/yearwoven build --open --yearbook yearbook.json
+```
+
+The viewer tries nearby ports automatically. If it still fails because the port is in use, retry with `--port 4174` or another free port. Keep the same host setting. Here’s a local desktop example.
+
+```sh
+npx -y github:aulkdev/yearwoven build --open --yearbook yearbook.json --port 4174
+```
+
+Offer to stop the viewer when they finish. Stop the background job or run `kill <pid>` with the verified viewer process ID. If bound to `0.0.0.0`, tell the user to stop it when done and give them the exact stop command for their machine.
 
 ## 7. Show how to share
 
-Say “Public keeps the wording general and hides project names. Reveal shows names and specifics for you. Switch to Public, open **Share images**, check the previews, select your favorites and choose **Download**. Share only the PNG images you’ve reviewed. Keep the link, HTML, folder and data files private.”
+Finish with a short “What next” summary. Give the working URL or the full path to `yearwoven-out/index.html`. Say “Public hides project names and keeps the wording general, while Reveal shows names and specifics for you. In Public, open **Share images**, check the previews, select your favorites and choose **Download**. Share only reviewed PNGs. Keep the link, folder and data files private.”
+
+Ask “Would you like me to delete `digest.json` and `enrichment.json` when you’re done?” If there are separate machine digests, mention those too. Delete only files they approve.
