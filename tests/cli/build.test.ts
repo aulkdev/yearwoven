@@ -79,6 +79,34 @@ test('build defaults to the matching collect file and announces it', async () =>
   expect((await injected('default')).meta.year).toBe(year)
 })
 
+test('build explains how to collect missing stats', () => {
+  for (const args of [['--stats', 'missing.json'], ['--year', '1999']]) {
+    const result = cli(...args)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('run yearwoven collect first')
+    expect(result.stderr).toContain(args[1])
+    expect(result.stderr).not.toContain('ENOENT')
+  }
+})
+
+test('build rejects help tokens in a required value position', () => {
+  for (const flag of ['-h', '--help']) {
+    const result = cli('--out', flag)
+    expect(result.status).toBe(2)
+    expect(result.stderr).toContain('Missing value for --out')
+    expect(result.stdout).toBe('')
+  }
+})
+
+test('screenshots explains how to install missing pngquant', () => {
+  const result = spawnSync(process.execPath, ['scripts/screenshots.mjs'], {
+    encoding: 'utf8', env: { ...process.env, PATH: home, HOME: home, USERPROFILE: home },
+  })
+  expect(result.status).toBe(1)
+  expect(result.stderr).toMatch(/install pngquant/i)
+  expect(result.stderr).not.toContain('ENOENT')
+})
+
 test('bad input does not print private JSON or write a story', async () => {
   await writeFile(join(home, 'bad.json'), 'private-data')
   for (const flag of ['--stats', '--yearbook']) {
@@ -177,12 +205,40 @@ test('server binds the requested host and serves index.html; 404 elsewhere; no d
   }
 })
 
+test('server hides dotfiles and hidden directories', async ({ onTestFinished }) => {
+  const root = join(home, 'site')
+  await mkdir(join(root, '.hidden'), { recursive: true })
+  await writeFile(join(root, '.env'), 'private')
+  await writeFile(join(root, '.hidden/data.json'), '{}')
+  await symlink(join(root, '.hidden'), join(root, 'alias'), 'junction')
+  const { server, port } = await serve(root, '127.0.0.1', 0)
+  onTestFinished(() => { server.close() })
+  for (const path of ['/.env', '/%2eenv', '/.hidden/data.json', '/alias/data.json']) {
+    const response = await fetch('http://127.0.0.1:' + port + path)
+    expect.soft(response.status, path).toBe(404)
+  }
+})
+
+test('build preserves existing custom output directory permissions', async () => {
+  if (process.platform === 'win32') return
+  const yearbook = resolve('fixtures/yearbook.synthetic.json')
+  await mkdir(join(home, 'shared'))
+  for (const out of ['.', 'shared']) {
+    const root = join(home, out)
+    await chmod(root, 0o750)
+    expect(cli('--yearbook', yearbook, '--out', out).status).toBe(0)
+    expect.soft((await stat(root)).mode & 0o777, out).toBe(0o750)
+  }
+  expect(cli('--yearbook', yearbook, '--out', 'new').status).toBe(0)
+  expect((await stat(join(home, 'new'))).mode & 0o777).toBe(0o700)
+})
+
 test('private builds and stats replace permissive files', async () => {
   if (process.platform === 'win32') return
-  const root = join(home, 'permissive')
+  const root = join(home, 'permissive', 'yearwoven-out')
   const index = join(root, 'index.html')
   const path = join(home, 'permissive.json')
-  await mkdir(root)
+  await mkdir(root, { recursive: true })
   await chmod(root, 0o755)
   for (const file of [index, path]) {
     await writeFile(file, '')

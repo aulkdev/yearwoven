@@ -23,11 +23,11 @@ async function sendFile(root: string, url: string, head: boolean, res: ServerRes
   try {
     // Check decoded segments before any URL or filesystem normalization.
     const path = decodeURIComponent(url.split('?')[0])
-    if (!path.startsWith('/') || path.startsWith('//') || /[\\:\0]/.test(path) || path.split('/').includes('..'))
+    if (!path.startsWith('/') || path.startsWith('//') || /[\\:\0]/.test(path) || path.split('/').some(part => part.startsWith('.')))
       return missing()
     const file = await realpath(join(root, path === '/' ? 'index.html' : path.slice(1)))
     const local = relative(root, file)
-    if (local === '..' || local.startsWith('..' + sep) || isAbsolute(local)) return missing()
+    if (isAbsolute(local) || local.split(sep).some(part => part.startsWith('.'))) return missing()
     const info = await stat(file)
     if (!info.isFile()) return missing()
     res.writeHead(200, {

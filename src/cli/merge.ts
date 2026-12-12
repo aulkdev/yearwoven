@@ -19,7 +19,13 @@ async function readInput(path: string): Promise<unknown> {
 }
 
 export async function readStatsInput(path: string) {
-  return parseStatsFile(await readInput(path))
+  try {
+    return parseStatsFile(await readInput(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new Error(`Missing stats file ${path}. Please run yearwoven collect first.`, { cause: error })
+    throw error
+  }
 }
 
 function record(value: unknown): value is Record<string, unknown> {

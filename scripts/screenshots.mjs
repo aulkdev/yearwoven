@@ -3,6 +3,14 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { unzipSync } from 'fflate'
 
+try {
+  execFileSync('pngquant', ['--version'])
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+  console.error('Install pngquant on your PATH before running pnpm screenshots.')
+  process.exit(1)
+}
+
 // Match playwright.config.ts when Chromium is installed inside the repository.
 const cache = 'node_modules/.cache/ms-playwright'
 if (existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH ??= cache

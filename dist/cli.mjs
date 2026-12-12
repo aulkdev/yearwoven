@@ -1364,8 +1364,8 @@ async function countTopics(e, events) {
 }
 
 // src/cli/build.ts
-import { chmod, mkdir as mkdir3, readFile as readFile4 } from "node:fs/promises";
-import { join as join6 } from "node:path";
+import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3 } from "node:fs/promises";
+import { basename as basename4, join as join6 } from "node:path";
 
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
@@ -2735,14 +2735,15 @@ function defaultYear(now = /* @__PURE__ */ new Date()) {
   return year;
 }
 function parseArgs(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
   const [command = "collect", ...args] = argv;
+  if (command === "--help" || command === "-h") return { command: "help" };
   if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
   const allowed = options[command];
   const files = [];
   const flags = /* @__PURE__ */ new Map();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === "--help" || flag === "-h") return { command: "help" };
     if (!flag.startsWith("-")) {
       files.push(flag);
       continue;
@@ -3049,7 +3050,13 @@ async function readInput(path) {
   }
 }
 async function readStatsInput(path) {
-  return parseStatsFile(await readInput(path));
+  try {
+    return parseStatsFile(await readInput(path));
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new Error(`Missing stats file ${path}. Please run yearwoven collect first.`, { cause: error });
+    throw error;
+  }
 }
 function record3(value) {
   return !!value && typeof value === "object";
@@ -3103,11 +3110,11 @@ async function sendFile(root, url2, head, res) {
   const missing = () => res.writeHead(404, headers).end();
   try {
     const path = decodeURIComponent(url2.split("?")[0]);
-    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").includes(".."))
+    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").some((part) => part.startsWith(".")))
       return missing();
     const file = await realpath2(join5(root, path === "/" ? "index.html" : path.slice(1)));
     const local = relative(root, file);
-    if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return missing();
+    if (isAbsolute(local) || local.split(sep).some((part) => part.startsWith("."))) return missing();
     const info = await stat2(file);
     if (!info.isFile()) return missing();
     res.writeHead(200, {
@@ -3235,8 +3242,9 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
   if (year && book.meta.year !== year) throw new Error("Yearbook year does not match --year");
   const html = await render(book);
   const path = join6(out, "index.html");
-  await mkdir3(out, { recursive: true, mode: 448 });
-  if (process.platform !== "win32") await chmod(out, 448);
+  const created = await mkdir3(out, { recursive: true, mode: 448 });
+  if (process.platform !== "win32" && (created || basename4(await realpath3(out)) === "yearwoven-out"))
+    await chmod(out, 448);
   await writePrivate(path, html);
   console.error("Wrote " + path);
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");

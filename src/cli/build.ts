@@ -1,5 +1,5 @@
-import { chmod, mkdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, mkdir, readFile, realpath } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { derive } from '../core/derive.js'
 import { writePrivate } from '../core/stats-file.js'
 import { machineIds, overlapNote, mergeStatsFiles } from '../core/merge.js'
@@ -76,8 +76,9 @@ export async function build({ stats, year, yearbook, out = './yearwoven-out', op
   if (year && book.meta.year !== year) throw new Error('Yearbook year does not match --year')
   const html = await render(book)
   const path = join(out, 'index.html')
-  await mkdir(out, { recursive: true, mode: 0o700 })
-  if (process.platform !== 'win32') await chmod(out, 0o700)
+  const created = await mkdir(out, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32' && (created || basename(await realpath(out)) === 'yearwoven-out'))
+    await chmod(out, 0o700)
   await writePrivate(path, html)
   console.error('Wrote ' + path)
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")
