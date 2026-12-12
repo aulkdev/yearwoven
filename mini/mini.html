@@ -22,8 +22,13 @@ header span { margin-left: auto }
 main, section { flex: 1; display: grid; align-content: center; justify-items: center }
 main { position: relative; cursor: pointer; overflow-wrap: anywhere; padding: 70px 0; margin: 14px 0 }
 canvas { position: absolute; width: 100%; height: 100%; inset: 0; z-index: -1 }
+#track { display: flex; gap: 4px; margin-top: 10px }
+#play { min-width: 102px }
+i { flex: 1; height: 4px; background: linear-gradient(currentColor 0 0) left/var(--fill, 0%) 100% no-repeat #333 }
+h1::after { content: attr(data-rest); visibility: hidden }
 article { background: #0d0c0b; padding: 18px 0; width: 100% }
 h1 { font-size: clamp(36px, 8vw, 78px); line-height: 1; letter-spacing: -.05em; margin: 16px 0 }
+article p { opacity: var(--fade) }
 p { max-width: 42ch; margin: 16px auto }
 textarea { width: 100%; background: #222; color: inherit; padding: 12px; margin: 16px 0 }
 nav { justify-content: center }
@@ -59,6 +64,7 @@ footer { margin-top: 18px; font-size: 12px }
 </svg>
 yearwoven mini <span></span>
 </header>
+<div id="track"></div>
 <section>
 <p role="alert"></p>
 <label for="json">Paste your AI’s JSON</label>
@@ -87,8 +93,10 @@ const find = selector => document.querySelector(selector)
 const canvas = find('canvas')
 const colors = [...document.querySelectorAll('svg path:not([stroke-width])')].map(p => p.getAttribute('stroke'))
 
-function weave(name) {
-  const ctx = canvas.getContext('2d')
+const final = canvas.cloneNode()
+
+function weave(name, ms, target) {
+  const ctx = target.getContext('2d')
   let seed = 0
   for (const char of name) seed = (seed * 31 + char.codePointAt(0)) >>> 0
   ctx.fillStyle = '#0d0c0b'
@@ -96,10 +104,13 @@ function weave(name) {
   ctx.font = 'bold 20px monospace'
   for (let x = 0; x < 1080; x += 15) {
     for (let y = 16; y < 1080; y += 20) {
+      const age = ms - Math.hypot(x - 540, y - 540) * .9
+      if (age < 0) continue
       const row = y / 22 + 4 * Math.sin(x / (92 + seed % 70) + seed % 50)
       const band = Math.floor(row + 8)
       ctx.fillStyle = colors[(band + seed) % 8]
-      ctx.fillText(' .:+*#%*+:. '[band % 12], x, y)
+      const noise = '   .:<>+ '[Math.floor(age / 40 + x + seed) % 9]
+      ctx.fillText(age < 210 ? noise : ' .:+*#%*+:. '[band % 12], x, y)
     }
   }
 }
@@ -117,38 +128,93 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
     ...rapidFire.map(line => ['Rapid fire', line, '']),
     [year + ' · My year with AI', title.name, signoff]
   ].map(card => card.map(text))
-  weave(text(title.name))
+  const name = text(title.name)
+  weave(name, 900, final)
   find('section').hidden = true
   find('main').hidden = find('nav').hidden = false
-  let index = 0
-  let timer
-  function pause() {
-    clearInterval(timer)
-    timer = null
-    find('#play').textContent = 'Play'
+  const bars = cards.map((_, i) => {
+    const bar = document.createElement('i')
+    bar.style.color = colors[i % 8]
+    return find('#track').appendChild(bar)
+  })
+  const motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const play = find('#play')
+  const head = find('h1')
+  const end = cards.length - 1
+  let index = 0, playing = false, paused = false
+  let frame, previous, elapsed, held, letters, hold
+
+  function tick() {
+    const now = performance.now()
+    const delta = now - previous
+    previous = now
+    if (playing) held += delta
+    if (held >= hold) return show(1)
+    const last = index === end
+    const intro = Math.max(900, letters.length * 30 + 300)
+    const before = elapsed
+    elapsed = motion.matches ? intro : elapsed + delta
+    if (elapsed < 900) weave(name, elapsed, canvas)
+    else if (before < 900) canvas.getContext('2d').drawImage(final, 0, 0)
+    if (before < intro) {
+      const n = Math.floor(elapsed / 30)
+      const typed = letters.slice(0, n).join('')
+      if (!before || head.textContent !== typed) {
+        head.textContent = typed
+        head.dataset.rest = letters.slice(n).join('')
+      }
+      find('article').style.setProperty('--fade', (elapsed - letters.length * 30) / 300)
+    }
+    const wave = 50 + 60 * Math.sin(elapsed / 1500)
+    canvas.style.maskImage = elapsed > 900 && !last && !motion.matches
+      ? 'linear-gradient(120deg, #000, #000c ' + wave + '%, #000)' : ''
+    bars[index].style.setProperty('--fill', last || motion.matches ? '100%' : held / hold * 100 + '%')
+    if (!document.hidden && !motion.matches && (elapsed < intro || !last && !paused))
+      frame = requestAnimationFrame(tick)
   }
+
+  function sync() {
+    cancelAnimationFrame(frame)
+    find('main p').textContent = !index && !playing && !motion.matches ? 'Tap to play' : cards[index][2]
+    play.textContent = index === end ? 'Replay' : playing ? 'Pause' : 'Play'
+    previous = performance.now()
+    tick()
+  }
+
   function show(step) {
-    index = Math.max(0, Math.min(cards.length - 1, index + step))
-    const last = index === cards.length - 1
-    if (last) pause()
+    if (index + step < 0 || index + step > end) return
+    index += step
+    const last = index === end
+    if (last || !index || motion.matches) playing = false
+    const [label, headline] = cards[index]
+    letters = [...headline]
+    head.ariaLabel = headline
     find('span').textContent = (index + 1) + ' / ' + cards.length
-    const [label, name, line] = cards[index]
     find('small').textContent = label
-    find('h1').textContent = name
-    find('main p').textContent = line
     find('#themes').hidden = find('#save').hidden = !last
     find('#next').disabled = last
     find('#back').disabled = !index
-    find('#play').textContent = last ? 'Replay' : timer ? 'Pause' : 'Play'
+    play.hidden = motion.matches && !last
+    bars.forEach((bar, i) => bar.style.setProperty('--fill', i < index ? '100%' : '0%'))
+    hold = label === 'Rapid fire' ? 4500 : 6000
+    elapsed = held = 0
+    paused = false
+    sync()
   }
-  find('#play').onclick = () => {
-    if (timer) return pause()
-    if (index === cards.length - 1) show(-index)
-    timer = setInterval(() => show(1), 6000)
-    find('#play').textContent = 'Pause'
+  document.onvisibilitychange = sync
+  motion.onchange = () => show(0)
+  play.onclick = () => {
+    if (index === end) show(-index)
+    paused = playing
+    playing = !playing && !motion.matches
+    sync()
   }
   find('#back').onclick = () => show(-1)
-  find('#next').onclick = find('main').onclick = () => show(1)
+  find('#next').onclick = () => show(1)
+  find('main').onclick = () => {
+    if (!index) playing = true
+    show(1)
+  }
   document.onkeydown = e => {
     if (find('dialog').open) return
     if (e.key === 'ArrowRight') show(1)
@@ -162,13 +228,13 @@ find('#save').onclick = event => {
   event.stopPropagation()
   const card = canvas.cloneNode()
   const ctx = card.getContext('2d')
-  ctx.drawImage(canvas, 0, 0)
+  ctx.drawImage(final, 0, 0)
   ctx.fillStyle = '#0d0c0b'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const rows = []
   function print(selector, size, family, weight = '') {
-    const words = find(selector).textContent.trim().split(/\s+/)
+    const words = (find(selector).ariaLabel || find(selector).textContent).trim().split(/\s+/)
     for (;;) {
       const font = weight + size + 'px ' + family
       ctx.font = font
