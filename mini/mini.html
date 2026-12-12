@@ -130,21 +130,29 @@ const palettes = {
   ember: '#fa484c #ff7352 #ffac40 #ffda66 #ffe8ad #fc876a #ee5178 #c0549d',
   mono: '#878787 #9a9a9a #ababab #bbbbbb #cccccc #dddddd #eeeeee #ffffff'
 }
-let colors
-const ink = i => colors[(i % colors.length + colors.length) % colors.length]
+const hash = (value, seed = 1) => {
+  for (const c of value) seed = Math.imul(seed ^ c.codePointAt(0), 16777619) >>> 0
+  return seed
+}
+const clamp = n => Math.min(1, Math.max(0, n))
 const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4
 
-function lift(hex, minimum) {
-  const base = hex.slice(1).match(/../g).map(v => parseInt(v, 16))
-  const peak = Math.max(...base)
-  // Preserve hue by scaling to full intensity, then mixing with white.
+function lift(hex, minimum = .12, shift = 0) {
+  let base = hex.slice(1).match(/../g).map(v => parseInt(v, 16))
+  const peak = Math.max(...base), range = peak - Math.min(...base)
+  if (range && shift) {
+    // Rotate hue in sixths of a turn, preserving the channel extrema.
+    const k = base.indexOf(peak)
+    const h = 2 * k + (base[(k + 1) % 3] - base[(k + 2) % 3]) / range + shift / 60
+    base = [0, 2, 4].map(i => peak - range * clamp(abs((h - i + 9) % 6 - 3) - 1))
+  }
   for (let level = peak; level < 510; level++) {
     const rgb = base.map(v => Math.round(!peak ? level : level <= 255
       ? v * level / peak : v + (255 - v) * (level - 255) / 255))
     const [r, g, b] = rgb.map(linear)
     if (.2126 * r + .7152 * g + .0722 * b >= minimum) return 'rgb(' + rgb + ')'
   }
-  return '#fff' // Fully mixed with white at level 510.
+  return '#fff'
 }
 
 const final = canvas.cloneNode()
@@ -177,36 +185,36 @@ const fields = {
 
 const heat = (glow, now) => glow.power * (1 - (now - glow.at) / 750)
 
-function field(target, scale, card, index, sample, energy, focus, threshold) {
+function field(target, scale, seed, sample, energy, focus, threshold, inks) {
   const ctx = target.getContext('2d')
   const width = target.width / scale, height = target.height / scale
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.font = 'bold 20px monospace'
-  let seed = index + 1
-  for (const char of card.join('|')) seed = Math.imul(seed ^ char.codePointAt(0), 16777619) >>> 0
-  const clamp = n => Math.min(1, Math.max(0, n))
-  const centre = (n, offset) => focus ? clamp(clamp(n) + .025 * offset) : .5 + .24 * offset
-  const cx = width * centre(focus?.x, sin(seed))
-  const cy = height * centre(focus?.y, cos(seed))
+  const cx = width * clamp(focus.x), cy = height * clamp(focus.y)
   const cells = []
   for (let x = 0; x < width; x += 15) {
     for (let y = 16; y < height; y += 20) {
       const u = (x - cx) / 15, v = (y - cy) / 20
       const band = sample === fields.weave ? v + 4 * sin(u / 8) : hypot(u, v) / 3
-      const color = ink(seed + floor(band))
-      cells.push({ x, y, u, v, color, delay: abs(sin(seed + x * 7 + y) * 1e5) % 13 })
+      const color = inks[abs(seed + floor(band)) % inks.length]
+      const light = .8 - .65 * clamp(hypot((x - cx) / width, (y - cy) / height))
+      cells.push({ x, y, u, v, color, light, delay: abs(sin(seed + x * 7 + y) * 1e5) % 13 })
     }
   }
-  return (ms, now, trail = new Map()) => {
+  return (ms, now, trail = new Map(), old) => {
     ctx.fillStyle = '#0d0c0b'
     ctx.fillRect(0, 0, width, height)
+    if (old && ms < arrival) {
+      ctx.globalAlpha = 1 - ms / arrival
+      ctx.drawImage(old, 0, 0, width, height)
+    }
     const t = ms * energy / 1000
     for (const c of cells) {
       const local = ms / arrival * 14 - c.delay
       if (local < 0) continue
       const density = sample(c.u, c.v, t)
       if (local >= 1 && density < threshold) continue
-      ctx.globalAlpha = .52 + energy * .1 * sin(t + c.v / 4)
+      ctx.globalAlpha = c.light + energy * .08 * sin(seed + t + c.v / 4)
       ctx.fillStyle = c.color
       const glyph = local < 1 ? noise[floor((local + c.delay * 7) * 13) % noise.length]
         : ramp[Math.max(1, Math.round(9 * density))]
@@ -236,21 +244,27 @@ const separator = ' · '
 const text = value => String(value ?? '').trim()
 
 function start({year, title, eras, themes, rapidFire, signoff, style}) {
-  const motif = m => Object.keys(fields).includes(m)
+  const seed = hash(text(title.name))
+  const order = Object.keys(fields)
+  const motif = m => order.includes(m)
+  order.sort((a, b) => hash(a, seed) - hash(b, seed))
   const energy = e => ['calm', 'lively'].includes(e)
   const focus = f => Number.isFinite(f?.x) && Number.isFinite(f?.y)
-  const extras = ['colors', 'focus', 'cards', 'density']
+  const extras = ['colors', 'focus', 'cards', 'density', 'slides']
   const keys = Object.keys(style ?? {})
-  // Legacy styles require the complete trio. New settings can stand alone.
-  const legacy = motif(style?.motif) && Object.keys(palettes).includes(style.palette) && energy(style.energy)
+  // A motif can start the rotation on its own or in the legacy trio.
+  const legacy = motif(style?.motif) &&
+    (keys.length === 1 || Object.keys(palettes).includes(style.palette) && energy(style.energy))
   const allowed = [...extras, 'motif', 'palette', 'energy']
   if (!keys.every(k => allowed.includes(k)) || !(legacy || keys.some(k => extras.includes(k)))) style = {}
-  const custom = Array.isArray(style.colors)
-    ? style.colors.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) : []
+  if (motif(style.motif)) order.unshift(...order.splice(order.indexOf(style.motif), 1))
+  function valid(list) {
+    const a = Array.isArray(list) ? list.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) : []
+    if (a.length >= 3 && a.length <= 8) return a
+  }
   const palette = Object.keys(palettes).includes(style.palette) ? style.palette : 'dawn'
-  const useCustom = custom.length >= 3 && custom.length <= 8
-  colors = useCustom ? custom.map(c => lift(c, .12)) : palettes[palette].split(' ')
-  const threshold = style.density === 'sparse' ? .25 : style.density === 'dense' ? .005 : 1 / 18
+  const colors = valid(style.colors) || palettes[palette].split(' ')
+  const slides = Array.isArray(style.slides) ? style.slides : []
   const article = find('article')
   const tiles = article.querySelectorAll('aside')
   tiles.forEach((tile, i) => {
@@ -259,8 +273,6 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
       span.textContent = text(item.label)
       tile.append(span)
     }
-    const slot = (i * 3 + 1) % colors.length
-    tile.querySelector('b').style.color = useCustom ? lift(custom[slot], .22) : colors[slot]
   })
   const cards = [
     ['My year with AI', String(year), 'Tap to turn the page', title.name],
@@ -274,18 +286,40 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
   const kinds = ['cover', 'title', ...eras.map(() => 'era'), ...themes.map(() => 'theme'),
     ...rapidFire.map(() => 'rapid'), 'summary']
   function render(target, scale, i) {
-    const card = style.cards?.[kinds[i]] ?? {}
-    const name = motif(card.motif) ? card.motif : motif(style.motif) ? style.motif : 'weave'
-    const speed = energy(card.energy) ? card.energy : style.energy
-    const point = focus(card.focus) ? card.focus : focus(style.focus) ? style.focus : null
-    return field(target, scale, cards[i], i, fields[name], speed === 'calm' ? .4 : 1, point, threshold)
+    const card = style.cards?.[kinds[i]]
+    const slide = slides[i]
+    const pick = (key, ok, fallback) => [slide?.[key], card?.[key]].find(ok) ?? fallback
+    const rapid = kinds[i] === 'rapid'
+    const pace = pick('energy', energy, style.energy)
+    const speed = pace === 'calm' ? .4 : pace === 'lively' || rapid || !(i % 2) ? 1 : .78
+    const density = ['sparse', 'normal', 'dense'].includes(slide?.density) ? slide.density : style.density
+    const limit = density === 'sparse' ? .25 : density === 'dense' ? .005 :
+      density === 'normal' ? 1 / 18 : rapid ? .25 : i % 2 ? .11 : 1 / 18
+    const pos = (seed + i * 5) % 8
+    const [x, y] = [[.15,.16], [.5,.16], [.85,.16], [.92,.33],
+      [.85,.84], [.5,.84], [.15,.84], [.08,.67]][pos]
+    const point = pick('focus', focus, !i && focus(style.focus) ? style.focus : { x, y })
+    const list = valid(slide?.colors) || colors
+    const start = seed + i * (list.length === 3 ? 1 : 3)
+    const shift = 20 * sin(seed + i)
+    const ink = (j, min) => lift(list[(start + j) % list.length], min, shift)
+    const primary = ink(0)
+    const inks = [primary, ink(1), primary, ink(2), primary]
+    if (target === final) tiles.forEach((tile, j) => tile.querySelector('b').style.color = ink(j, .22))
+    // Keep the penultimate slide distinct when the summary reprises the cover.
+    let name = order[i % 6]
+    if (motif(style.motif)) {
+      if (i === end) name = order[0]
+      else if (i === end - 1 && !(i % 6)) name = order[1]
+    }
+    return field(target, scale, hash(cards[i].join('|'), i + 1), fields[pick('motif', motif, name)], speed, point, limit, inks)
   }
   render(final, 1, end)(arrival)
   find('section').hidden = true
   find('main').hidden = find('nav').hidden = false
   const bars = cards.map((_, i) => {
     const bar = document.createElement('i')
-    bar.style.color = ink(i)
+    bar.style.color = lift(colors[i % colors.length])
     return find('#track').appendChild(bar)
   })
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -294,7 +328,7 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
   const trail = new Map()
   let index = 0, playing = false
   let frame, previous, elapsed, held, letters, hold
-  let draw, unit, fade
+  let draw, unit, fade, old
 
   function tick() {
     const now = performance.now()
@@ -306,7 +340,8 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
     const intro = Math.max(arrival, letters.length * 30 + 300)
     const before = elapsed
     elapsed = motion.matches ? intro : elapsed + delta
-    draw(motion.matches ? arrival : elapsed, now, trail)
+    draw(motion.matches ? arrival : elapsed, now, trail, old)
+    if (elapsed >= arrival) old = null
     if (before < intro) {
       const n = Math.floor(elapsed / 30)
       const typed = letters.slice(0, n).join('')
@@ -331,6 +366,10 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
 
   function show(step) {
     if (index + step < 0 || index + step > end) return
+    if (step && !motion.matches) {
+      old = canvas.cloneNode()
+      old.getContext('2d').drawImage(canvas, 0, 0)
+    }
     index += step
     const last = index === end
     if (last || !index || motion.matches) playing = false
@@ -450,7 +489,7 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
   window.onresize = () => {
     trail.clear()
     layout()
-    draw(motion.matches ? arrival : elapsed)
+    draw(motion.matches ? arrival : elapsed, performance.now(), trail, old)
   }
   show(0)
 }

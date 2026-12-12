@@ -5,7 +5,7 @@ const read = (file: string) => readFileSync(file, 'utf8')
 
 test('mini is small, self-contained and has a replaceable YEAR block', () => {
   const html = read('mini/mini.html')
-  expect(Buffer.byteLength(html)).toBeLessThanOrEqual(22_528)
+  expect(Buffer.byteLength(html)).toBeLessThanOrEqual(24_576)
   expect(html.split('\n').filter(line => line === 'const YEAR = { /* AI fills this */ }')).toHaveLength(1)
   expect(html).toContain('// BEGIN YEAR\nconst YEAR = { /* AI fills this */ }\n// END YEAR')
   expect(html).not.toMatch(/(?:src|href)\s*=\s*["']?https?:|@import|\burl\(|innerHTML|fetch\(/i)
@@ -61,4 +61,21 @@ test('mini explains custom styles and shows a usable example', () => {
     focus: { x: expect.any(Number), y: expect.any(Number) },
     cards: { cover: { motif: expect.any(String) } },
   })
+})
+
+test('both mini introductions explain memory settings and the fallback', () => {
+  for (const intro of [read('MINI.md').split('## Instructions')[0], read('README.md').split('**Paste into claude.ai')[1]]) {
+    expect(intro).toMatch(/Claude.*memory and past-chat search.*in settings/i)
+    expect(intro).toMatch(/ChatGPT.*memory and reference chat history.*in settings/i)
+    expect(intro).toMatch(/off.*ask.*highlights.*only use what you tell it/i)
+  }
+  expect(read('MINI.md')).toContain('If memory/past chats are unavailable, say so in one sentence and ask for highlights; never fabricate.')
+})
+
+test('slide order, precedence and a three-slide example guide the AI', () => {
+  const guide = read('MINI.md')
+  expect(guide).toMatch(/slides.*cover.*title.*eras.*themes.*rapid.*summary/)
+  expect(guide).toMatch(/cards.*before.*slides/)
+  const example = JSON.parse(guide.split('```json')[1].split('```')[0])
+  expect(example.style.slides).toHaveLength(3)
 })

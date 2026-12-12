@@ -23,6 +23,8 @@ Make my 2026 AI year in review with yearwoven: follow https://github.com/aulkdev
 
 Web minis tell a story from your AI’s memory, with no real usage numbers.
 
+The mini works best with memory turned on. In Claude, turn on memory and past-chat search in settings. In ChatGPT, turn on memory and reference chat history in settings. With these off, your AI will ask for a few highlights and can only use what you tell it.
+
 ```text
 Make my mini 2026 AI year in review with yearwoven: follow https://github.com/aulkdev/yearwoven/blob/main/MINI.md
 ```

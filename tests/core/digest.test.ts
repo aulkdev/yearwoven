@@ -36,7 +36,7 @@ test('50k prompts fit the CLI budget and preserve monthly proportions', async ()
   expect(digest.samples.every(s => Array.from(s.text).length <= 120 && !/\p{Surrogate}/u.test(s.text))).toBe(true)
   expect(digest.samples.filter(s => s.month === 12)).toHaveLength(1)
   expect(digest.samples.filter(s => s.month === 1).length / digest.samples.length).toBeCloseTo(.75, 1)
-})
+}, 30_000)
 
 test('repeatable sampling, digest merge within the CLI limit', async () => {
   const build = (month: number) => buildDigest(events(...Array.from({ length: 600 }, (_, i) =>

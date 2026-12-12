@@ -184,11 +184,12 @@ test('weave resolves once per card, then breathes behind the typed headline and 
   const settled = await hash(page)
   expect(settled).not.toBe(middle)
   await page.clock.fastForward(7000)
-  expect(await hash(page)).not.toBe(settled)
+  const outgoing = await hash(page)
+  expect(outgoing).not.toBe(settled)
   expect(await page.locator('h1').textContent()).toBe('2026')
-  // A mouse click would also add a ripple to the otherwise blank first frame.
+  // At time zero the dissolve still shows the entire outgoing field.
   await page.keyboard.press('ArrowRight')
-  expect(await hash(page)).toBe(start)
+  expect(await hash(page)).toBe(outgoing)
   const detail = page.locator('main p').first()
   await page.clock.runFor(170)
   expect(await page.locator('h1').textContent()).toBe('The G')
@@ -553,7 +554,8 @@ test('palettes and energy change the art, malformed styles restore the defaults'
     return hash(page)
   }
   const original = await render()
-  expect(await render(defaults)).toBe(original)
+  const weave = await render(defaults)
+  expect(await render({ motif: 'weave' })).toBe(weave)
   const palettes = new Set<string>()
   for (const palette of ['dawn', 'ocean', 'forest', 'neon', 'ember', 'mono']) {
     palettes.add(await render({ ...defaults, palette }))
@@ -561,9 +563,9 @@ test('palettes and energy change the art, malformed styles restore the defaults'
     expect(new Set(inks).size).toBe(8)
   }
   expect(palettes.size).toBe(6)
-  expect(await render({ ...defaults, energy: 'calm' })).not.toBe(original)
+  expect(await render({ ...defaults, energy: 'calm' })).not.toBe(weave)
   for (const style of [
-    null, { motif: 'grid' }, { ...defaults, motif: 'constructor', palette: 'neon' },
+    null, { motif: 'unknown' }, { ...defaults, motif: 'constructor', palette: 'neon' },
     { ...defaults, motif: 'grid', extra: 'script' }, { ...defaults, palette: ['ocean'] },
     { ...defaults, motif: 'rain', energy: 'fast' },
   ]) expect(await render(style)).toBe(original)
@@ -586,17 +588,22 @@ test.describe('custom style', () => {
       const { width, height } = canvas
       const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
       const counts = [0, 0, 0, 0]
+      let shifted = 0
       for (let i = 0; i < data.length; i += 4) {
         const r = data[i], g = data[i + 1], b = data[i + 2]
         // Ignore faint antialiased edges. Allow rounding over the near-black canvas.
         if (Math.max(r, g, b) < 70) continue
-        if (g < 16 && b < 16) counts[0]++
-        else if (r < 16 && b < 16) counts[1]++
-        else if (r < 16 && Math.abs(g - b) < 4) counts[2]++
+        // Allow the seeded ±20° shift plus antialiasing and the canvas tint.
+        const hue = Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180 / Math.PI
+        if (hue < -10 && hue > -25) shifted++
+        if (Math.abs(hue) < 25) counts[0]++
+        else if (Math.abs(hue - 120) < 25) counts[1]++
+        else if (Math.abs(hue) > 155) counts[2]++
         else counts[3]++
       }
-      return counts
+      return [...counts, shifted]
     })
+    expect(hues[4]).toBeGreaterThan(100) // This title shifts red by about -19°.
     expect(hues.slice(0, 3).every(n => n > 100)).toBe(true)
     expect(hues[3]).toBe(0)
     expect(await render([null, 'red', '#fff', ['#abcdef'], '#00000000', ...colors])).toBe(custom)
@@ -660,23 +667,15 @@ test.describe('custom style', () => {
   test('card overrides affect only the requested kinds and inherit other settings', async ({ page }) => {
     const base = { ...defaults, palette: 'ocean', focus: { x: .6, y: .4 } }
     const changed = { motif: 'bloom', energy: 'calm', focus: { x: .2, y: .7 } }
-    const frames = async (style: object) => {
-      await pasteStory(page, { ...year, style })
-      const result = [await hash(page)]
-      while (await page.locator('#next').isEnabled()) {
-        await page.keyboard.press('ArrowRight')
-        result.push(await hash(page))
-      }
-      return result
-    }
+    const frames = (style: object) => deck(page, style)
     const original = await frames(base)
-    const all = await frames({ ...base, ...changed })
-    const motif = await frames({ ...base, motif: 'rings' })
+    const all = await frames({ ...base, slides: original.map(() => changed) })
+    const motif = await frames({ ...base, slides: original.map(() => ({ motif: 'rings' })) })
     const cards = { cover: changed, theme: { motif: 'rings', extra: 1 }, summary: changed, unknown: changed }
     const mixed = await frames({ ...base, cards })
     expect(mixed).toEqual([all[0], ...original.slice(1, 3), ...motif.slice(3, 6), ...original.slice(6, 9), all[9]])
     expect(mixed[0]).not.toBe(original[0])
-    expect(mixed[3]).not.toBe(original[3])
+    expect(mixed.slice(3, 6)).not.toEqual(original.slice(3, 6))
     const others = await frames({ ...base, cards: { title: changed, era: changed, rapid: changed } })
     expect(others).toEqual([original[0], ...all.slice(1, 3), ...original.slice(3, 6), ...all.slice(6, 9), original[9]])
   })
@@ -720,4 +719,131 @@ test.describe('custom style', () => {
     }
     expect(errors).toEqual([])
   })
+})
+
+async function deck(page: Page, style?: object, name = year.title.name) {
+  await pasteStory(page, { ...year, title: { ...year.title, name }, style })
+  const frames = [await hash(page)]
+  while (await page.locator('#next').isEnabled()) {
+    await page.keyboard.press('ArrowRight')
+    frames.push(await hash(page))
+  }
+  return frames
+}
+
+test.describe('slide rotation', () => {
+  test.use({ reducedMotion: 'reduce', viewport: { width: 540, height: 540 } })
+
+  test('default motifs cycle through all six in title-seeded order', async ({ page }) => {
+    const motifs = ['weave', 'tide', 'rings', 'rain', 'bloom', 'grid']
+    // Identify each rendered motif by comparing with explicitly styled frames.
+    const identify = async (name: string, style?: object) => {
+      const auto = await deck(page, style, name)
+      const matches = auto.map(() => [] as string[])
+      for (const motif of motifs) {
+        const forced = await deck(page, { ...style, slides: auto.map(() => ({ motif })) }, name)
+        forced.forEach((frame, i) => { if (frame === auto[i]) matches[i].push(motif) })
+      }
+      expect(matches.every(m => m.length === 1)).toBe(true)
+      return matches.flat()
+    }
+    const original = await identify(year.title.name)
+    expect(new Set(original.slice(0, 6)).size).toBe(6)
+    expect(original.slice(6)).toEqual(original.slice(0, 4))
+    expect(await identify('The Painter')).not.toEqual(original)
+    const styled = await identify(year.title.name, { ...defaults, motif: 'rain' })
+    expect(styled[0]).toBe('rain')
+    expect(styled.at(-1)).toBe('rain')
+    expect(new Set(styled.slice(0, 6)).size).toBe(6)
+  })
+
+  test('adjacent slides move the bright centroid and shift dominant hue', async ({ page }) => {
+    await pasteStory(page)
+    let previous
+    for (let slide = 0; slide < 10; slide++) {
+      const frame = await page.locator('canvas').evaluate(element => {
+        const canvas = element as HTMLCanvasElement
+        const { width, height } = canvas
+        const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
+        let x = 0, y = 0, count = 0
+        const bins = Array<number>(36).fill(0)
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2]
+          if (Math.max(r, g, b) < 70) continue
+          const hue = Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b)
+          bins[(Math.round(hue * 18 / Math.PI) + 36) % 36]++
+          count++
+          x += i / 4 % width
+          y += Math.floor(i / 4 / width)
+        }
+        return { x: x / count / width, y: y / count / height, hue: bins.indexOf(Math.max(...bins)) }
+      })
+      if (previous) {
+        const delta = Math.abs(frame.hue - previous.hue)
+        expect.soft(Math.min(delta, 36 - delta), 'hue at ' + slide).toBeGreaterThan(1)
+        expect.soft(Math.hypot(frame.x - previous.x, frame.y - previous.y), 'focus at ' + slide).toBeGreaterThan(.1)
+      }
+      previous = frame
+      await page.keyboard.press('ArrowRight')
+    }
+  })
+
+  test('focus is cover-only and rapid fire defaults to sparse, lively glyphs', async ({ page }) => {
+    const auto = await deck(page)
+    const focused = await deck(page, { focus: { x: .1, y: .9 } })
+    expect(focused[0]).not.toBe(auto[0])
+    expect(focused.slice(1)).toEqual(auto.slice(1))
+    const explicit = await deck(page, { density: 'sparse', energy: 'lively' })
+    expect(explicit.slice(6, 9)).toEqual(auto.slice(6, 9))
+    expect(explicit[1]).not.toBe(auto[1])
+  })
+
+  test('slide 3 wins over kind, inherits other fields and leaves siblings alone', async ({ page }) => {
+    const theme = { motif: 'grid', focus: { x: 0, y: .2 }, energy: 'calm' }
+    const base = { cards: { theme } }
+    const before = await deck(page, base)
+    const atThree = (entry: unknown) => deck(page, { ...base, slides: [null, {}, false, entry] })
+    const changed = { motif: 'rings', focus: { x: 1, y: .8 }, energy: 'lively' }
+    const reference = await deck(page, { cards: { theme: changed } })
+    const mixed = await atThree(changed)
+    expect(mixed[3]).not.toBe(before[3])
+    expect(mixed).toEqual(before.map((frame, i) => i === 3 ? reference[i] : frame))
+    for (const entry of [{ motif: 'rings' }, { energy: 'lively' }, { focus: changed.focus },
+      { colors: Array(3).fill('#00ff00') }, { density: 'sparse' }]) {
+      const single = await atThree(entry)
+      expect(single[3]).not.toBe(before[3])
+      expect(single.slice(4)).toEqual(before.slice(4))
+      const inherited = await atThree({ ...theme, ...entry })
+      expect(single).toEqual(inherited)
+    }
+    expect(await atThree({ motif: 'constructor', colors: ['red'], focus: { x: '0', y: 1 },
+      density: ['dense'], energy: 1 })).toEqual(before)
+    expect(await deck(page, { ...base, slides: { 3: changed } })).toEqual(before)
+  })
+})
+
+test('dissolve mixes outgoing red glyphs with green arrival before clearing red', async ({ page }) => {
+  await openStory(page)
+  await pasteStory(page, { ...year, style: { slides: ['#ff0000', '#00ff00'].map(c => ({ colors: [c, c, c] })) } })
+  const sample = () => page.locator('canvas').evaluate(element => {
+    const canvas = element as HTMLCanvasElement
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+    let red = 0, green = 0
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 45 && data[i] > 2 * data[i + 1]) red++
+      if (data[i + 1] > 45 && data[i + 1] > 2 * data[i]) green++
+    }
+    return { red, green }
+  })
+  await page.clock.fastForward(3000)
+  const start = await sample()
+  expect(start.green).toBe(0)
+  await page.keyboard.press('ArrowRight')
+  await page.clock.fastForward(1000)
+  const middle = await sample()
+  expect(middle.red).toBeGreaterThan(500)
+  expect(middle.red).toBeLessThan(start.red)
+  expect(middle.green).toBeGreaterThan(500)
+  await page.clock.fastForward(1700)
+  expect((await sample()).red).toBe(0)
 })
