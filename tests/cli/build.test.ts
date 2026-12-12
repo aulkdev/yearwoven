@@ -2,13 +2,13 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmod, stat, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
-import { serve } from '../../src/cli/serve.js'
+import { isLoopback, serve } from '../../src/cli/serve.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
@@ -159,6 +159,41 @@ test('bare invocation collects, serves despite a missing opener, and stops on Ct
   } finally {
     if (child.exitCode === null) child.kill()
   }
+})
+
+test.each([
+  ['127.0.0.0', true], ['127.42.0.1', true], ['127.255.255.255', true],
+  ['::1', true], ['localhost', true],
+  ['127.example.com', false], ['128.0.0.0', false], ['192.168.1.2', false],
+  ['100.64.0.1', false], ['::', false], ['::ffff:0.0.0.0', false], ['0.0.0.0', false],
+] as const)('isLoopback(%s) returns %s', (host, expected) => {
+  expect(isLoopback(host)).toBe(expected)
+})
+
+const lan = Object.values(networkInterfaces()).flat().find(info => info?.family === 'IPv4' && !info.internal)
+test.each([
+  ['::', true], ['0.0.0.0', true], ['::ffff:0.0.0.0', true],
+  ...(lan ? [[lan.address, true] as const] : []),
+  ['::1', false], ['127.0.0.1', false], ['localhost', false],
+] as const)('build --open --host %s sets network warning to %s', async (host, expected) => {
+  const child = spawn(process.execPath, [
+    'bin/cli.mjs', 'build', '--yearbook', resolve('fixtures/yearbook.synthetic.json'),
+    '--out', 'preview', '--open', '--host', host,
+  ], { cwd: home, env: { ...process.env, HOME: home, USERPROFILE: home, PATH: home }, timeout: 4000 })
+  let stderr = ''
+  child.stderr.on('data', data => { stderr += data })
+  const closed = once(child, 'close')
+  try {
+    await Promise.race([
+      once(child.stdout, 'data'),
+      closed.then(() => { throw new Error(stderr) }),
+    ])
+  } finally {
+    child.kill('SIGINT')
+    await closed
+  }
+  expect(stderr).toContain('Viewer running')
+  expect(stderr.includes('reachable on your network')).toBe(expected)
 })
 
 test('server binds the requested host and serves index.html; 404 elsewhere; no directory listing', async ({ onTestFinished }) => {

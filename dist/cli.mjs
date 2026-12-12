@@ -3090,6 +3090,7 @@ import { once } from "node:events";
 import { createReadStream as createReadStream2 } from "node:fs";
 import { realpath as realpath2, stat as stat2 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { isIPv4 } from "node:net";
 import { extname, isAbsolute, join as join5, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 var types = {
@@ -3166,19 +3167,23 @@ function openBrowser(url2) {
     warn();
   }
 }
+function isLoopback(host) {
+  return host === "localhost" || host === "::1" || isIPv4(host) && host.startsWith("127.");
+}
 async function openStory(out, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested);
   process.once("SIGINT", () => {
     server.close();
     server.closeAllConnections();
   });
-  const network = address === "0.0.0.0" || address === "::";
-  const name3 = network ? "localhost" : address.includes(":") ? `[${address}]` : address;
+  const loopback = isLoopback(address);
+  const wildcard = address === "0.0.0.0" || address === "::";
+  const name3 = wildcard ? "localhost" : address.includes(":") ? `[${address}]` : address;
   const url2 = `http://${name3}:${port}`;
   console.log(url2);
   console.error(`Viewer running (PID ${process.pid}). Stop it with: kill ${process.pid}`);
-  if (network) console.error("The folder is reachable on your network.");
-  if (network || address.startsWith("127.") || address === "::1") openBrowser(url2);
+  if (!loopback) console.error("The folder is reachable on your network.");
+  if (wildcard || loopback) openBrowser(url2);
 }
 
 // src/cli/build.ts
