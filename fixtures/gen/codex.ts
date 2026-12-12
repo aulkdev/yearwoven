@@ -17,7 +17,8 @@ export async function makeCodexFixture() {
   const after = new Date(2026, 0, 1, 1).toISOString()
   const row = (type: string, payload: unknown, timestamp = now) => ({ type, timestamp, payload })
   const meta = (id: string, cwd: string, extra = {}, timestamp = now) => row('session_meta', {
-    id, timestamp, cwd, creator_user_id: 'private-creator', creator_account_id: 'private-account', ...extra,
+    id, timestamp, cwd, originator: 'codex-tui', source: 'cli',
+    creator_user_id: 'private-creator', creator_account_id: 'private-account', ...extra,
   }, timestamp)
   const event = (type: string, fields = {}, timestamp = now) => row('event_msg', { type, ...fields }, timestamp)
   const user = (message: string, ts = now) => event('user_message', { message }, ts)
@@ -44,7 +45,9 @@ export async function makeCodexFixture() {
     row('response_item', { type: 'function_call', name: 'exec_command', arguments: 'private-args' }),
     row('response_item', { type: 'function_call_output', output: 'private-output' }),
     row('response_item', { type: 'custom_tool_call', name: 'apply_patch', input: 'private-input' }),
-    context('model-b'), usage(90, 50, 3), usage(140, 80, 8),
+    row('response_item', { type: 'web_search_call', action: 'private-query' }),
+    row('response_item', { type: 'tool_search_call', arguments: 'private-tools' }),
+    context('model-b'), usage(90, 50, 3), usage(96, 53, 4),
     message('system', 'private-system'), message('developer', 'private-developer'),
     message('user', '<environment_context>private-env</environment_context>'),
     message('user', '# AGENTS.md instructions for private-location'),
@@ -68,10 +71,21 @@ export async function makeCodexFixture() {
     context('model-c'), usage(5, 2, 1),
   )
   await rollout('2025/12/25', 'rollout-crossing',
-    meta('crossing', '/u/b/archive', {}, before), context('model-d', before),
+    meta('crossing', '/u/b/archive', { originator: 'codex_cli_rs' }, before), context('model-d', before),
     user('private-old', before), usage(50, 20, 4, before), user('Perfect', after), usage(60, 25, 6, after),
   )
   for (const day of ['2025/12/24', '2025/11/30', '2027/01/01'])
     await rollout(day, 'rollout-outside', meta('outside', '/private-outside'), user('private-outside'))
-  return { home, dir }
+  async function addTurns(originator: string, source: string, ...triggers: (string | undefined)[]) {
+    await rollout('2026/06/01', 'rollout-turns',
+      meta('turns', '/u/a/turns', { originator, source }),
+      ...triggers.flatMap((turn_trigger, i) => [
+        event('task_started', { turn_id: String(i), root_turn_id: String(i), turn_attribution: { turn_trigger } }),
+        i === 0 ? completed('Please check turn zero') : user('Thanks for turn ' + i),
+        row('response_item', { type: 'function_call', name: 'read' }),
+        usage(10 * (i + 1), 0, i + 1),
+      ]),
+    )
+  }
+  return { home, dir, addTurns }
 }

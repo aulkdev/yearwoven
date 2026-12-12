@@ -1,6 +1,6 @@
 import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { makeCodexFixture } from '../../../fixtures/gen/codex.js'
 import { codexCwds, codexEvents } from '../../../src/core/sources/codex.js'
 import { StatsBuilder } from '../../../src/core/stats-builder.js'
@@ -8,10 +8,12 @@ import type { ActivityEvent } from '../../../src/core/types.js'
 
 let home: string
 let dir: string
+let addTurns: Awaited<ReturnType<typeof makeCodexFixture>>['addTurns']
 beforeEach(async () => {
   const fixture = await makeCodexFixture()
   home = fixture.home
   dir = fixture.dir
+  addTurns = fixture.addTurns
 })
 afterEach(async () => {
   await rm(home, { recursive: true, force: true })
@@ -38,20 +40,26 @@ it('token_count events are cumulative per session: emit deltas, never double cou
   expect(events.filter(e => e.sessionKey === 'e78f85063a461541' && e.kind === 'assistant').map(e => e.tokens))
     .toEqual([
       { input: 30, cacheRead: 70, output: 5, cacheWrite: 0 },
-      { input: 30, cacheRead: 10, output: 3, cacheWrite: 0 },
+      // After a reset from (100, 70, 5) to (90, 50, 3), count the rise to (96, 53, 4).
+      { input: 3, cacheRead: 3, output: 1, cacheWrite: 0 },
     ])
-  expect(raw.days['2026-06-01'].tokens).toEqual({ input: 63, cacheRead: 82, output: 9, cacheWrite: 0 })
+  expect(raw.days['2026-06-01'].tokens).toEqual({ input: 36, cacheRead: 75, output: 7, cacheWrite: 0 })
 })
 
 it('model attributed from the latest turn context', async () => {
   const { raw } = await collect()
   expect(raw.models['model-a']).toMatchObject({ messages: 1, cacheRead: 70 })
-  expect(raw.models['model-b']).toMatchObject({ messages: 1, cacheRead: 10 })
+  expect(raw.models['model-b']).toMatchObject({ messages: 1, cacheRead: 3 })
   expect(raw.models['model-c']).toMatchObject({ messages: 1, cacheRead: 2 })
 })
 
 it('function calls → tool events with tool name', async () => {
-  expect((await collect()).raw.tools).toEqual({ exec_command: 1, apply_patch: 1, read: 1 })
+  const { events, raw } = await collect()
+  expect(events.filter(e => e.sessionKey === 'e78f85063a461541' && e.kind === 'tool').map(e => e.tool))
+    .toEqual(['exec_command', 'apply_patch', 'web_search', 'tool_search'])
+  expect(raw.tools).toEqual({
+    exec_command: 1, apply_patch: 1, read: 1, web_search: 1, tool_search: 1,
+  })
 })
 
 it('account ids never emitted', async () => {
@@ -69,7 +77,7 @@ it('2025 file with 2026 events counts only the 2026 events', async () => {
   })
   expect(raw.models['model-d'].input).toBe(5)
   expect(raw.coverage.codex).toEqual({ from: '2026-01-01', to: '2026-06-01', transcriptFrom: '2026-01-01' })
-  expect((await codexCwds(dir)).sort()).toEqual(['/u/a/web', '/u/b/archive'])
+  expect((await codexCwds(dir, 2026)).sort()).toEqual(['/u/a/web', '/u/b/archive'])
 })
 
 it('counts only human prompts across both formats, excluding context, agents, review and compaction', async () => {
@@ -80,6 +88,49 @@ it('counts only human prompts across both formats, excluding context, agents, re
   expect(raw.projects.web.prompts).toBe(2)
   expect(raw.days['2026-06-01'].interrupts).toBe(1)
   expect(raw.warnings).toEqual(['Invalid Codex transcript line 8'])
+})
+
+it.each([
+  ['Claude Code', 'vscode', 'user'],
+  ['claude code', 'vscode', 'user'],
+  ['codex_exec', 'exec', 'exec'],
+  ['codex_exec', 'cli', 'user'],
+  ['codex-tui', 'exec', 'user'],
+  ['unknown', 'cli', 'user'],
+  ['codex-tui', 'cli', 'guardian_review'],
+  ['codex-tui', 'cli', 'exec'],
+])('keeps only tools and usage for %s / %s / %s', async (originator, source, trigger) => {
+  await addTurns(originator, source, trigger)
+  const { events } = await collect(true)
+  const turn = events.filter(e => e.project === 'turns')
+  expect(turn.map(e => e.kind)).toEqual(['tool', 'assistant'])
+  expect(turn[1].tokens?.output).toBe(1)
+  expect(turn.every(e => !('text' in e) && !('phraseHits' in e))).toBe(true)
+})
+
+it('resets turn attribution for user and legacy turns in interactive sessions', async () => {
+  await addTurns('codex_vscode', 'vscode', 'guardian_review', 'user', 'guardian_review', undefined)
+  const { events } = await collect(true)
+  expect(events.filter(e => e.project === 'turns' && e.kind === 'prompt').map(e => e.text))
+    .toEqual(['Thanks for turn 1', 'Thanks for turn 3'])
+})
+
+it('discovers cwds in the requested year', async () => {
+  vi.setSystemTime(new Date(2027, 5, 1))
+  try {
+    expect(await codexCwds(dir)).toEqual(['/private-outside'])
+    expect((await codexCwds(dir, 2026)).sort()).toEqual(['/u/a/web', '/u/b/archive'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('only reads cwd from the first valid JSON row', async () => {
+  const day = join(dir, 'sessions/2026/06/01')
+  const header = JSON.stringify({ type: 'session_meta', payload: { cwd: '/later' } })
+  await writeFile(join(day, 'no-header.jsonl'), '{}\n' + header)
+  await writeFile(join(day, 'bad-line.jsonl'), 'bad\n' + header.replace('/later', '/first'))
+  expect((await codexCwds(dir, 2026)).sort()).toEqual(['/first', '/u/a/web', '/u/b/archive'])
 })
 
 it('reports every 250 files inside the window and tolerates a missing source', async () => {

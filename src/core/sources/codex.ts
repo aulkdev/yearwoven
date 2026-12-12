@@ -11,6 +11,8 @@ import { readJsonl } from './jsonl.js'
 
 type Row = Record<string, unknown>
 const source = 'codex'
+// The vscode source alone also covers automated clients such as Claude Code.
+const interactiveClients = new Set(['codex-tui', 'codex_cli_rs', 'codex_vscode'])
 const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v)
 const name = (v: unknown) => typeof v === 'string' && v.length ? v : undefined
 const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
@@ -35,12 +37,12 @@ async function* rollouts(dir: string, year: number) {
   yield* transcripts(join(sessions, String(year)))
 }
 
-export async function codexCwds(codexDir: string): Promise<string[]> {
+export async function codexCwds(codexDir: string, year = new Date().getFullYear()): Promise<string[]> {
   const paths = new Set<string>()
-  for await (const path of rollouts(codexDir, 2026)) {
+  for await (const path of rollouts(codexDir, year)) {
     // The event pass reports corrupt lines. Stop before any inherited metadata.
     for await (const row of readJsonl(path, () => {})) {
-      if (!isRow(row) || row.type !== 'session_meta' || !isRow(row.payload)) continue
+      if (!isRow(row) || row.type !== 'session_meta' || !isRow(row.payload)) break
       const cwd = name(row.payload.cwd)
       if (cwd) paths.add(cwd)
       break
@@ -76,10 +78,10 @@ function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): To
     output: total.output - (prev?.output ?? 0),
     cacheWrite: 0,
   }
-  // Rate-limit updates can repeat a snapshot. Ignore stale or incomplete totals too.
+  // A decrease starts a new baseline. Only subsequent increases count.
+  totals.set(key, total)
   if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return
   if (!delta.input && !delta.cacheRead && !delta.output) return
-  totals.set(key, total)
   return delta
 }
 
@@ -89,6 +91,8 @@ async function* fileEvents(
   let sessionKey: string | undefined
   let cwd: string | undefined
   let model: string | undefined
+  let interactive = false
+  let userTurn = true
   let spawned = false
   let replaying = false
   let reviewing = false
@@ -101,14 +105,18 @@ async function* fileEvents(
       if (!id || sessionKey) continue
       sessionKey = createHash('sha256').update(source + ':' + id).digest('hex').slice(0, 16)
       cwd = name(payload.cwd)
+      interactive = interactiveClients.has(name(payload.originator) ?? '') && payload.source !== 'exec'
       // Structural markers only. Never read parent identifiers or agent metadata values.
       spawned = 'parent_thread_id' in payload || 'agent_path' in payload || 'subagent_history_start_ordinal' in payload
       continue
     }
     if (!sessionKey) continue
-    if (spawned && row.type === 'event_msg' && payload.type === 'task_started') {
+    if (row.type === 'event_msg' && payload.type === 'task_started') {
+      const attribution = payload.turn_attribution
+      const trigger = isRow(attribution) ? attribution.turn_trigger : undefined
+      userTurn = trigger === undefined || trigger === 'user'
       // Spawned rollouts can include root turns copied from the parent.
-      replaying = !!name(payload.root_turn_id) && payload.root_turn_id === payload.turn_id
+      replaying = spawned && !!name(payload.root_turn_id) && payload.root_turn_id === payload.turn_id
       continue
     }
     if (replaying) continue
@@ -132,10 +140,12 @@ async function* fileEvents(
       detail = { kind: 'assistant', model, tokens }
     } else if (!event && (payload.type === 'function_call' || payload.type === 'custom_tool_call')) {
       detail = { kind: 'tool', tool: name(payload.name) ?? 'other' }
+    } else if (!event && (payload.type === 'web_search_call' || payload.type === 'tool_search_call')) {
+      detail = { kind: 'tool', tool: payload.type === 'web_search_call' ? 'web_search' : 'tool_search' }
     } else if (event && payload.type === 'turn_aborted') {
       detail = { kind: 'interrupt' }
     } else {
-      if (!event || spawned || reviewing) continue
+      if (!event || !interactive || !userTurn || spawned || reviewing) continue
       const text = userText(payload)
       if (!text?.trim() || injected.test(text.trimStart())) continue
       detail = { kind: 'prompt', phraseHits: countPhrases(text), ...(opts.includeText ? { text } : {}) }
