@@ -239,7 +239,7 @@ test('digest uses human prompts, local identity redaction, default path and kind
 
 test('apply counts local prompts, merges stats, reports drops privately and writes a yearbook', async () => {
   await cp(claude.dir, join(home, '.claude'), { recursive: true })
-  await writeFile(join(home, 'gitconfig'), '[user]\n name = SyntheticName\n')
+  await writeFile(join(home, 'gitconfig'), '[user]\n name = SyntheticName\n email = synthetic@example.com\n')
   expect(cli(...collect, '--out', 'local/a.json').status).toBe(0)
   expect(cli(...collect, '--claude-dir', 'missing', '--codex-dir', codex.dir, '--out', 'b.json').status).toBe(0)
   await cp(codex.dir, join(home, '.codex'), { recursive: true })
@@ -253,9 +253,9 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
       { stat: 'commits', line: { public: 'Made {commits}', reveal: 'Made {commits}' } },
     ],
     topics: [null, { category: 'Learning', label: 'Review', match: ['check'], count: 100 },
-      { category: 'SyntheticName', label: 'Feedback', match: ['thanks'] }],
+      { category: 'SyntheticName', label: 'Feedback', match: ['suggestion'] }],
     growth: { public: 'Zinnia vault', reveal: 'Well done' },
-    title: { text: 'SyntheticName', why: { public: 'Made progress', reveal: 'Well done' } },
+    title: { text: 'SyntheticName', why: { public: 'synthetic@example.com', reveal: 'Well done' } },
   }))
   const args = ['apply', 'enrichment.json', '--stats', 'local/a.json', '--stats', 'b.json']
   const result = cli(...args)
@@ -265,12 +265,15 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(result.stderr).toContain('yearwoven build --yearbook local/yearbook.json --open')
   const json = await readFile(join(home, 'local/yearbook.json'), 'utf8')
   expect(json).not.toMatch(/SyntheticName|Please check this/)
-  expect(result.stderr).toContain("matches private term 'SyntheticName'")
+  expect(result.stderr).not.toMatch(/SyntheticName|synthetic@example\.com/i)
+  expect(result.stderr).toContain("title.text: public line matches private term '[your git identity]'")
+  expect(result.stderr).toContain("title.why.public: public line matches private term '[your git identity]'")
   expect(result.stderr).toContain("growth.public: public line matches project label 'ZinniaVault'")
   expect(result.stderr).toContain("stat not available 'commits'")
   expect(result.stderr).toContain('Hint: use broader public wording')
   expect(JSON.stringify(JSON.parse(json).enrichment)).not.toContain('ZinniaVault')
   expect(result.stderr).toContain('Topics kept 2/3')
+  expect(result.stderr).toMatch(/^Topic matches: 2, 0$/m)
   expect(result.stderr).toContain('Eras kept 0/0')
   expect(result.stderr).toContain('Rapid-fire: 1 public, 1 reveal-only, 1 dropped')
   expect(result.stderr).toContain('Fallbacks: title, bigOne, growth')

@@ -2731,7 +2731,7 @@ async function apply({
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
   const guard = { projectLabels: [], extraTerms: await identities() };
   const terms = /* @__PURE__ */ new Map();
-  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path2, term) => terms.set(path2, term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
+  const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
   let warnings = 0;
   const opts = {
     year,
@@ -2766,6 +2766,7 @@ async function apply({
   const broad = rapidFire.filter((f) => f.line.public).length;
   const fallbacks = ["title", "bigOne", "growth"].filter((key2) => !guarded[key2] || dropped.some((d) => d.path.startsWith(key2 + ".")));
   console.error(`Topics kept ${topics.length}/${totals.topics}. Eras kept ${eras.length}/${totals.eras}.`);
+  if (topics.length) console.error("Topic matches: " + book.enrichment.topics.map((t) => t.count).join(", "));
   console.error(`Rapid-fire: ${broad} public, ${rapidFire.length - broad} reveal-only, ${totals.rapidFire - rapidFire.length} dropped`);
   console.error("Fallbacks: " + (fallbacks.join(", ") || "none"));
   console.error("Wrote " + path);

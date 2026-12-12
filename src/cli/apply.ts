@@ -52,7 +52,8 @@ export async function apply({ enrichment, stats, out, claudeDir = join(homedir()
   // Keep matched terms out of serializable validation results and the yearbook.
   const terms = new Map<string, string>()
   const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, (path, term) =>
-    terms.set(path, term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')))
+    terms.set(path, guard.extraTerms.includes(term) ? '[your git identity]'
+      : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')))
   let warnings = 0
   const opts: SourceOpts = {
     year, includeText: true, labels: new Map(), onWarn: () => warnings++, onCoverage: () => {},
@@ -85,6 +86,7 @@ export async function apply({ enrichment, stats, out, claudeDir = join(homedir()
   const fallbacks = (['title', 'bigOne', 'growth'] as const).filter(key =>
     !guarded[key] || dropped.some(d => d.path.startsWith(key + '.')))
   console.error(`Topics kept ${topics.length}/${totals.topics}. Eras kept ${eras.length}/${totals.eras}.`)
+  if (topics.length) console.error('Topic matches: ' + book.enrichment.topics.map(t => t.count).join(', '))
   console.error(`Rapid-fire: ${broad} public, ${rapidFire.length - broad} reveal-only, ${totals.rapidFire - rapidFire.length} dropped`)
   console.error('Fallbacks: ' + (fallbacks.join(', ') || 'none'))
   console.error('Wrote ' + path)

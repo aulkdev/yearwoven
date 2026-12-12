@@ -1,6 +1,6 @@
 // Frequent lowercase words from Jane Austen's Pride and Prejudice and Arthur Conan Doyle's
 // The Adventures of Sherlock Holmes (public domain, Project Gutenberg #1342 and #1661).
-// Top 3,200 by combined frequency, with abbreviations pruned and everyday development terms added.
+// 3,581 distinct words after pruning abbreviations and adding everyday development terms.
 const common = new Set(`
 a abhorrence abilities able abode abominable about above abroad absence absent absolute absolutely absurd
 accent accept acceptable acceptance accepted access accessibility accessible accident accidentally
