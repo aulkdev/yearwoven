@@ -2960,7 +2960,11 @@ async function* gitEvents(locations, emails, opts) {
       }
       configured = true;
       const promisor = await config("--name-only", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$");
-      const trees = await git([...dir, "worktree", "list", "--porcelain", "-z"]);
+      let trees = "";
+      try {
+        trees = await git([...dir, "worktree", "list", "--porcelain", "-z"]);
+      } catch {
+      }
       const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map((m) => m[1]);
       log = await git([
         ...dir,

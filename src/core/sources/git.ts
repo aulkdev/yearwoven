@@ -115,7 +115,12 @@ export async function* gitEvents(
       configured = true
       const promisor = await config('--name-only', '--get-regexp', '^(remote\\..*\\.promisor|extensions\\.partialclone)$')
       // --branches misses detached tips, including those in linked worktrees.
-      const trees = await git([...dir, 'worktree', 'list', '--porcelain', '-z'])
+      let trees = ''
+      try {
+        trees = await git([...dir, 'worktree', 'list', '--porcelain', '-z'])
+      } catch {
+        // Older Git lacks -z. Detached tips are optional, so keep scanning branches quietly.
+      }
       const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map(m => m[1])
       log = await git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
         ...(promisor ? [] : ['--numstat']), ...detached, '--'], opts.logMaxBuffer)

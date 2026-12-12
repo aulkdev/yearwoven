@@ -366,3 +366,22 @@ test('merges long requests and hourly writes without changing input histories', 
   expect(s.cost.byProject.demo).toBeCloseTo(2 * (0.4 + 0.6 * 0.625), 9)
   expect(s.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 2000000, total: 2000000 })
 })
+
+test('parses legacy stats and merges them with hourly writes and long requests in either order', () => {
+  const legacy = builder(), current = builder()
+  const model = 'claude-haiku-5-5'
+  const event = { source: 'claude-code', kind: 'assistant', ts: start, project: 'demo', model } as const
+  const old = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000000 }
+  const counts = { ...old, cacheWrite1h: 400000 }
+  legacy.add({ ...event, sessionKey: 'a', tokens: old })
+  current.add({ ...event, sessionKey: 'b', tokens: { ...counts, longContext: counts } })
+  const file = JSON.stringify(createStatsFile(legacy.result(), 'test'))
+  expect(file).not.toMatch(/cacheWrite1h|longContext/)
+  const a = parseStatsFile(JSON.parse(file)).raw, b = current.result()
+  for (const raw of [mergeRaw(a, b), mergeRaw(b, a)]) {
+    expect(raw.tokensBySource['claude-code']?.[model]).toEqual({ ...counts, cacheWrite: 2000000, longContext: counts })
+    const stats = derive(raw, defaultPricing)
+    expect(stats.tokens.total).toBe(2000000)
+    expect(stats.cost.byProject.demo).toBeCloseTo(0.125 + 0.4 + 0.6 * 0.625, 9)
+  }
+})

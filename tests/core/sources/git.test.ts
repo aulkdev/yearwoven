@@ -8,6 +8,7 @@ import { digest } from '../../../src/cli/digest.js'
 import * as gitSource from '../../../src/core/sources/git.js'
 import { gitEvents } from '../../../src/core/sources/git.js'
 import { StatsBuilder } from '../../../src/core/stats-builder.js'
+import * as statValues from '../../../src/core/stat-values.js'
 import type { ActivityEvent } from '../../../src/core/types.js'
 
 const run = promisify(execFile)
@@ -190,6 +191,23 @@ it('counts the per-repository email even when global email is unset', async () =
   expect((await collect([repo], [])).events).toHaveLength(1)
 })
 
+it('counts branch commits when worktree listing fails', async () => {
+  const branch = await commit('branch')
+  await git(['switch', '--detach'])
+  await commit('detached')
+  await writeFile(join(home, 'git'), `#!/bin/sh
+case " $* " in
+  *" worktree list "*) exit 129 ;;
+esac
+PATH="$REAL_GIT_PATH" exec git "$@"
+`, { mode: 0o755 })
+  vi.stubEnv('REAL_GIT_PATH', process.env.PATH)
+  vi.stubEnv('PATH', home)
+  const { events, raw } = await collect()
+  expect(events.map(e => e.commit?.key)).toEqual([branch])
+  expect(raw.warnings).toEqual([])
+})
+
 it('includes detached commits in the main and linked worktrees exactly once', async () => {
   const base = await commit('base')
   const main = repo
@@ -210,5 +228,24 @@ it('digest gives Git no chat coverage callback', async () => {
     expect(spy.mock.calls[0][2]).not.toHaveProperty('onCoverage')
   } finally {
     spy.mockRestore()
+  }
+})
+
+it('digest counts a Git-only day without setting chat coverage', async () => {
+  await git(['config', 'user.email', email])
+  await commit('branch')
+  // An earlier year supplies the repository path but no chat activity this year.
+  await writeFile(join(home, 'history.jsonl'), JSON.stringify({
+    project: repo, sessionId: 'old', timestamp: '2025-03-01T12:00:00Z', display: 'old prompt',
+  }))
+  // The digest stores available stat keys, so inspect the stats used to select them.
+  const values = vi.spyOn(statValues, 'statValues')
+  try {
+    await digest({ command: 'digest', year: 2026, noGit: false, claudeDir: home, codexDir: home, out: join(home, 'digest.json') })
+    const [stats] = values.mock.calls[0]
+    expect(stats.commits.count).toBe(1)
+    expect(stats.coverage).toEqual({})
+  } finally {
+    values.mockRestore()
   }
 })
