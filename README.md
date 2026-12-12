@@ -88,11 +88,11 @@ If you want a full year of transcripts, set `"cleanupPeriodDays": 400` in your e
 
 **Does this upload my data?** No. If you use an agent, it sees the reviewed digest and command summaries, including topic counts and generic reasons for dropped wording. Only use `--show-terms` yourself in a private terminal to inspect matches.
 
-**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail. For sessions found only in history, the span from first to last prompt gives a minimum duration.
+**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail. The longest session measures a continuous stretch of events, capped at your total active time. Gaps over six hours start a new stretch. For history alone, only prompt times are available, so the duration is a lower bound.
 
 **Multiple computers?** Yes. [Combine stats](#multiple-computers) without moving raw logs.
 
-**What is “API-equivalent cost”?** An estimate in US dollars using recorded tokens and [API list prices](src/core/pricing.json). It excludes unpriced models and chats without token counts. Your subscription or actual bill can differ. In Reveal, ≈ marks projects whose cost includes a share of daily usage based on their share of that day’s prompts. Days without project prompts stay unlinked.
+**What is “API-equivalent cost”?** An estimate in US dollars using recorded tokens and [API list prices](src/core/pricing.json). It excludes unpriced models and chats without token counts. Your subscription or actual bill can differ. In Reveal, ≈ marks projects whose cost includes a share of daily usage based on their share of that day’s project prompts from the same source. Usage without matching project prompts stays unlinked.
 
 **What’s Public vs Reveal?** Public hides project names and uses general wording. Reveal can show projects and specific topics. Share images always opens in Public. From Reveal, choose **Include Reveal details** and confirm to save specifics. These filenames end in `-reveal.png`.
 

@@ -5,12 +5,12 @@ import { StatsBuilder } from './stats-builder.js'
 import { canonicalStatKeys, statKeys, statValues } from './stat-values.js'
 import type { ActivityEvent, Coverage, SourceId, Stats } from './types.js'
 
-export const DIGEST_LIMIT = { cli: 200_000, web: 30_000 }
+export const DIGEST_LIMIT = 200_000
 export interface Digest {
   kind: 'yearwoven.digest'
   schemaVersion: 1
   year: number
-  profile: 'cli' | 'web'
+  profile: 'cli'
   samples: { month: number; source: SourceId; project?: string; text: string }[]
   projects: { label: string; samples: string[] }[]
   statKeys: string[]
@@ -70,10 +70,10 @@ function sampler(seed: number, options?: ScrubOptions) {
     return items
   }
 
-  function finish(year: number, profile: Digest['profile'], available: string[]): Digest {
-    const digest: Digest = { kind: 'yearwoven.digest', schemaVersion: 1, year, profile,
+  function finish(year: number, available: string[]): Digest {
+    const digest: Digest = { kind: 'yearwoven.digest', schemaVersion: 1, year, profile: 'cli',
       samples: [], projects: [], statKeys: [...statKeys], available }
-    let remaining = DIGEST_LIMIT[profile] - bytes(digest) - 1 // trailing newline on disk
+    let remaining = DIGEST_LIMIT - bytes(digest) - 1 // trailing newline on disk
     // Reserve most of the file for month-weighted excerpts. Count UTF-8
     // including escaping and array separators, without serializing the whole file per pick.
     let budget = remaining * .2
@@ -143,7 +143,7 @@ function sampler(seed: number, options?: ScrubOptions) {
   return { add, finish, project }
 }
 
-export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile: Digest['profile'], seed: number,
+export async function buildDigest(events: AsyncIterable<ActivityEvent>, seed: number,
   options: ScrubOptions & { year?: number; stats?: Stats; coverage?: Partial<Record<SourceId, Coverage>> } = {}): Promise<Digest> {
   const samples = sampler(seed, options)
   let year = options.year
@@ -160,7 +160,7 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile:
     for (const [source, range] of Object.entries(options.coverage)) builder.setCoverage(source as SourceId, range)
   const stats = options.stats ?? (builder && derive(builder.result(), defaultPricing))
   const values = stats && statValues(stats)
-  return samples.finish(year ?? new Date().getFullYear(), profile, canonicalStatKeys.filter(key => values?.get(key)))
+  return samples.finish(year ?? new Date().getFullYear(), canonicalStatKeys.filter(key => values?.get(key)))
 }
 
 export function mergeDigests(files: readonly Digest[]): Digest {
@@ -172,6 +172,5 @@ export function mergeDigests(files: readonly Digest[]): Digest {
     for (const p of file.projects) for (const text of p.samples) samples.project(p.label, text)
   }
   const available = new Set(files.flatMap(file => file.available ?? []))
-  return samples.finish(year, files.some(f => f.profile === 'web') ? 'web' : 'cli',
-    canonicalStatKeys.filter(key => available.has(key)))
+  return samples.finish(year, canonicalStatKeys.filter(key => available.has(key)))
 }

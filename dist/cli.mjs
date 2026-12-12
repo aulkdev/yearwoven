@@ -1666,7 +1666,8 @@ function costUsd(tokens2, p) {
 
 // src/core/session.ts
 var slotMs = 15 * 6e4;
-var maxSlots = 4 * 96;
+var maxLaps = 7;
+var maxSlots = maxLaps * 96;
 function validTrace({ start, activity: activity2, elapsedMinutes }) {
   if (start !== void 0) {
     if (typeof start !== "string" || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(start)) return false;
@@ -1674,6 +1675,21 @@ function validTrace({ start, activity: activity2, elapsedMinutes }) {
     if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 16) !== start) return false;
   }
   return (activity2 === void 0 || Array.isArray(activity2) && activity2.length <= maxSlots && activity2.every((n) => Number.isSafeInteger(n) && n >= 0)) && (elapsedMinutes === void 0 || typeof elapsedMinutes === "number" && Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0);
+}
+function longestStretch(times, prompts) {
+  let best = { start: times[0], elapsed: 0, count: 0 };
+  let first = 0, nextPrompt = 0;
+  for (let i = 0; i < times.length; i++) {
+    if (i + 1 < times.length && times[i + 1] - times[i] <= 6 * 36e5) continue;
+    const start = times[first], elapsed = times[i] - start;
+    const before = nextPrompt;
+    while (nextPrompt < prompts.length && prompts[nextPrompt] <= times[i]) nextPrompt++;
+    const count4 = nextPrompt - before;
+    if (elapsed > best.elapsed || elapsed === best.elapsed && count4 > best.count)
+      best = { start, elapsed, count: count4 };
+    first = i + 1;
+  }
+  return best;
 }
 
 // src/core/stats-builder.ts
@@ -1699,6 +1715,10 @@ function newDay() {
     tokens: emptyTokens(),
     bySource: { "claude-code": 0, codex: 0 }
   };
+}
+function dailyUsage(day, source5) {
+  const sources = day.usageBySource ??= {};
+  return sources[source5] ??= {};
 }
 function newProject() {
   return {
@@ -1796,7 +1816,7 @@ var StatsBuilder = class {
         prompts.push(ts);
         if (e.historyOnly) session.historyOnly = true;
         if (project && e.project !== void 0) {
-          const counts2 = day.promptsByProject ??= /* @__PURE__ */ Object.create(null);
+          const counts2 = dailyUsage(day, source5).promptsByProject ??= /* @__PURE__ */ Object.create(null);
           counts2[e.project] = (counts2[e.project] ?? 0) + 1;
           this.include(project.days, date4);
           project.prompts++;
@@ -1830,7 +1850,7 @@ var StatsBuilder = class {
         addTokens(day.tokens, e.tokens);
         const sourceModels = raw.tokensBySource[source5] ??= /* @__PURE__ */ Object.create(null);
         addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
-        const models = project ? project.tokensByModel : day.unlinkedByModel ??= /* @__PURE__ */ Object.create(null);
+        const models = project ? project.tokensByModel : dailyUsage(day, source5).unlinkedByModel ??= /* @__PURE__ */ Object.create(null);
         addTokens(models[model] ??= emptyTokens(), e.tokens);
         break;
       }
@@ -1843,16 +1863,19 @@ var StatsBuilder = class {
       const session = this.raw.sessions[key2];
       const prompts = this.promptTimes.get(key2);
       if (!prompts) continue;
-      const { date: date4, hour: hour2, minute } = this.clock(session.first);
+      times.sort((a, b) => a - b);
+      prompts.sort((a, b) => a - b);
+      const { start, elapsed, count: count4 } = longestStretch(session.historyOnly ? prompts : times, prompts);
+      session.stretchPrompts = count4;
+      const { date: date4, hour: hour2, minute } = this.clock(start);
       session.start = date4 + "T" + pad(hour2) + ":" + pad(minute);
-      const elapsed = session.last - session.first;
       const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1);
       session.activity = Array(bins).fill(0);
       for (const ts of prompts) {
-        const slot = Math.floor((ts - session.first) / slotMs);
+        if (ts < start || ts > start + elapsed) continue;
+        const slot = Math.floor((ts - start) / slotMs);
         if (slot < bins) session.activity[slot]++;
       }
-      times.sort((a, b) => a - b);
       let active = 0;
       for (let i = 0; i < times.length; i++) {
         const { date: date5, hour: hour3, minute: minute2 } = this.clock(times[i]);
@@ -1865,7 +1888,7 @@ var StatsBuilder = class {
         this.raw.days[date5].minutes += gap / 6e4;
       }
       session.minutes = active / 6e4;
-      if (elapsed > active) session.elapsedMinutes = elapsed / 6e4;
+      if (elapsed !== active) session.elapsedMinutes = elapsed / 6e4;
       else delete session.elapsedMinutes;
     }
     for (const [date4, bits] of slots) this.raw.days[date4].slots = bits.toString(16).padStart(24, "0");
@@ -1940,16 +1963,20 @@ function costs(raw, table) {
   for (const [label, project] of Object.entries(raw.projects))
     cost.byProject[label] = subtotal(project.tokensByModel);
   const estimated = /* @__PURE__ */ new Set();
-  for (const { promptsByProject, unlinkedByModel } of Object.values(raw.days)) {
-    if (!promptsByProject || !unlinkedByModel) continue;
+  function allocate({ promptsByProject, unlinkedByModel }) {
+    if (!promptsByProject || !unlinkedByModel) return;
     const usd = subtotal(unlinkedByModel);
     const total = Object.values(promptsByProject).reduce((sum, count4) => sum + count4, 0);
-    if (!usd || !total) continue;
+    if (!usd || !total) return;
     for (const [label, count4] of Object.entries(promptsByProject)) {
       if (!count4) continue;
       cost.byProject[label] += usd * count4 / total;
       estimated.add(label);
     }
+  }
+  for (const day of Object.values(raw.days)) {
+    allocate(day);
+    for (const usage3 of Object.values(day.usageBySource ?? {})) allocate(usage3);
   }
   return { cost, estimated };
 }
@@ -2047,19 +2074,22 @@ function activity(raw) {
     } else run2 = 0;
     if (date4 === covered.at(-1)) currentStreak = run2;
   }
-  let longestSession = { minutes: 0, prompts: 0 };
+  let longestSession;
   for (const session of Object.values(raw.sessions)) {
-    const { source: source5, prompts: prompts2, project, start: start2, activity: activity2, historyOnly } = session;
-    if (prompts2 === 0) {
+    const { source: source5, project, start: start2, activity: activity2, historyOnly } = session;
+    if (session.prompts === 0) {
       bySource2[source5].agentRuns++;
       continue;
     }
     bySource2[source5].sessions++;
     const minutes = session.elapsedMinutes ?? (start2 ? session.minutes : (session.last - session.first) / 6e4);
-    const tie = !!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts2 > longestSession.prompts;
-    if (!longestSession.prompts || minutes > longestSession.minutes || minutes === longestSession.minutes && tie)
+    const prompts2 = session.stretchPrompts ?? session.prompts;
+    const winsTie = longestSession && minutes === longestSession.minutes && (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts2 > longestSession.prompts);
+    if (!longestSession || minutes > longestSession.minutes || winsTie)
       longestSession = { minutes, prompts: prompts2, project, start: start2, activity: activity2, ...historyOnly && { lowerBound: true } };
   }
+  longestSession ??= { minutes: 0, prompts: 0 };
+  longestSession.minutes = Math.min(longestSession.minutes, totalMinutes);
   for (const item of Object.values(bySource2)) item.share = prompts ? item.prompts / prompts : 0;
   const start = peak(raw.hours, 3);
   const peakHours = [start, (start + 3) % 24];
@@ -2130,14 +2160,17 @@ function isRecord(value) {
 }
 var source3 = (v) => sourceIds.some((id) => id === v);
 var count3 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-function dailyUsage(day, projects) {
-  const { promptsByProject, unlinkedByModel, bySource: bySource2 } = day;
-  return isRecord(bySource2) && Object.entries(bySource2).every(([key2, n]) => source3(key2) ? count3(n) : n === 0) && (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || isRecord(unlinkedByModel) && Object.values(unlinkedByModel).every((t) => isRecord(t) && ["input", "output", "cacheWrite", "cacheRead"].every((key2) => count3(t[key2]))));
+function dailyUsage2(day, projects) {
+  const { bySource: bySource2, usageBySource } = day;
+  return isRecord(bySource2) && Object.entries(bySource2).every(([key2, n]) => source3(key2) ? count3(n) : n === 0) && validPool(day, projects) && (usageBySource === void 0 || isRecord(usageBySource) && Object.entries(usageBySource).every(([key2, pool]) => source3(key2) && isRecord(pool) && validPool(pool, projects)));
+}
+function validPool({ promptsByProject, unlinkedByModel }, projects) {
+  return (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || isRecord(unlinkedByModel) && Object.values(unlinkedByModel).every((t) => isRecord(t) && ["input", "output", "cacheWrite", "cacheRead"].every((key2) => count3(t[key2]))));
 }
 function hasAggregates(raw) {
   if (!isRecord(raw) || !isRecord(raw.projects)) return false;
   const projects = raw.projects;
-  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && typeof s.minutes === "number" && validTrace(s));
+  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -2242,7 +2275,7 @@ function createScrubber(options2) {
 }
 
 // src/core/digest.ts
-var DIGEST_LIMIT = { cli: 2e5, web: 3e4 };
+var DIGEST_LIMIT = 2e5;
 var encoder = new TextEncoder();
 var bytes = (value) => encoder.encode(JSON.stringify(value)).length;
 function compare(a, b) {
@@ -2287,18 +2320,18 @@ function sampler(seed, options2) {
     }
     return items;
   }
-  function finish(year, profile, available) {
+  function finish(year, available) {
     const digest2 = {
       kind: "yearwoven.digest",
       schemaVersion: 1,
       year,
-      profile,
+      profile: "cli",
       samples: [],
       projects: [],
       statKeys: [...statKeys],
       available
     };
-    let remaining = DIGEST_LIMIT[profile] - bytes(digest2) - 1;
+    let remaining = DIGEST_LIMIT - bytes(digest2) - 1;
     let budget = remaining * 0.2;
     for (const [label, texts] of shuffle([...projects].sort(([a], [b]) => compare(a, b)))) {
       const project2 = { label, samples: shuffle([...texts].sort()).slice(0, 8) };
@@ -2359,7 +2392,7 @@ function sampler(seed, options2) {
   }
   return { add, finish, project };
 }
-async function buildDigest(events, profile, seed, options2 = {}) {
+async function buildDigest(events, seed, options2 = {}) {
   const samples = sampler(seed, options2);
   let year = options2.year;
   let builder;
@@ -2375,7 +2408,7 @@ async function buildDigest(events, profile, seed, options2 = {}) {
     for (const [source5, range2] of Object.entries(options2.coverage)) builder.setCoverage(source5, range2);
   const stats2 = options2.stats ?? (builder && derive(builder.result(), defaultPricing));
   const values = stats2 && statValues(stats2);
-  return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), profile, canonicalStatKeys.filter((key2) => values?.get(key2)));
+  return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), canonicalStatKeys.filter((key2) => values?.get(key2)));
 }
 function mergeDigests(files) {
   const year = files[0].year;
@@ -2386,11 +2419,7 @@ function mergeDigests(files) {
     for (const p of file.projects) for (const text2 of p.samples) samples.project(p.label, text2);
   }
   const available = new Set(files.flatMap((file) => file.available ?? []));
-  return samples.finish(
-    year,
-    files.some((f) => f.profile === "web") ? "web" : "cli",
-    canonicalStatKeys.filter((key2) => available.has(key2))
-  );
+  return samples.finish(year, canonicalStatKeys.filter((key2) => available.has(key2)));
 }
 
 // src/core/merge.ts
@@ -2425,18 +2454,26 @@ function mergeDay(a, b) {
     sessions: union(a.sessions, b.sessions),
     tokens: sumTokens(a.tokens, b.tokens),
     bySource: sumCounts(a.bySource, b.bySource),
+    ...mergeUsage(a, b),
+    ...(a.usageBySource || b.usageBySource) && {
+      usageBySource: mergeRecords(a.usageBySource ?? {}, b.usageBySource ?? {}, mergeUsage)
+    },
+    midnightPrompt: a.midnightPrompt || b.midnightPrompt
+  };
+}
+function mergeUsage(a, b) {
+  return {
     ...(a.promptsByProject || b.promptsByProject) && {
       promptsByProject: sumCounts(a.promptsByProject ?? {}, b.promptsByProject ?? {})
     },
     ...(a.unlinkedByModel || b.unlinkedByModel) && {
       unlinkedByModel: mergeRecords(a.unlinkedByModel ?? {}, b.unlinkedByModel ?? {}, sumTokens)
-    },
-    midnightPrompt: a.midnightPrompt || b.midnightPrompt
+    }
   };
 }
 function mergeSession(a, b) {
   const project = [a.project, b.project].sort()[0];
-  const recorded = (s) => s.activity?.reduce((sum, n) => sum + n, 0) ?? -1;
+  const recorded = (s) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1;
   const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) || (y.elapsedMinutes ?? y.minutes) - (x.elapsedMinutes ?? x.minutes) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)));
   return {
     source: a.source,
@@ -2446,6 +2483,7 @@ function mergeSession(a, b) {
     tools: Math.max(a.tools, b.tools),
     ...a.historyOnly && b.historyOnly && { historyOnly: true },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
+    ...trace.stretchPrompts !== void 0 && { stretchPrompts: trace.stretchPrompts },
     ...trace.start && { start: trace.start },
     ...trace.activity && { activity: [...trace.activity] },
     ...trace.elapsedMinutes !== void 0 && { elapsedMinutes: trace.elapsedMinutes },
@@ -2672,7 +2710,7 @@ var usage2 = `Usage:
   yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]\u2026 [--no-git]
   yearwoven merge [--year 2026] <stats\u2026 | digests\u2026> [--out <file>]
-  yearwoven digest [--no-git] [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
+  yearwoven digest [--no-git] [--profile cli] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]\u2026 [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
@@ -2748,11 +2786,9 @@ function parseArgs(argv) {
     case "merge":
       if (!files.length) throw new UsageError("Expected at least one stats or digest file");
       return { command, year: requested, out, files };
-    case "digest": {
-      const profile = get("--profile") ?? "cli";
-      if (profile !== "cli" && profile !== "web") throw new UsageError("Expected profile cli or web");
-      return { command, out, ...sources, year: requested ?? defaultYear(), profile, noGit: flags.has("--no-git") };
-    }
+    case "digest":
+      if (flags.has("--profile") && get("--profile") !== "cli") throw new UsageError("Expected profile cli");
+      return { command, out, ...sources, year: requested ?? defaultYear(), noGit: flags.has("--no-git") };
     case "apply":
       if (files.length !== 1) throw new UsageError("Expected one enrichment file");
       return {
@@ -2975,7 +3011,6 @@ async function saveDigest(file, out) {
 }
 async function digest({
   year,
-  profile,
   out,
   noGit,
   claudeDir = join4(homedir5(), ".claude"),
@@ -2999,7 +3034,7 @@ async function digest({
     yield* codexEvents(codexDir, opts("codex"));
     if (roots) yield* gitEvents(roots, [], opts("claude-code"));
   }
-  const file = await buildDigest(events(), profile, year, { year, coverage: coverage2, redact: await identities() });
+  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities() });
   if (warnings) console.error("Source warnings: " + warnings);
   await saveDigest(file, out);
 }
@@ -3020,7 +3055,7 @@ function record3(value) {
   return !!value && typeof value === "object";
 }
 function isDigest(f) {
-  return record3(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && (f.available === void 0 || Array.isArray(f.available) && f.available.every((k) => typeof k === "string")) && Array.isArray(f.samples) && f.samples.every((s) => record3(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && sourceIds.some((id) => id === s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record3(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
+  return record3(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && f.profile === "cli" && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && (f.available === void 0 || Array.isArray(f.available) && f.available.every((k) => typeof k === "string")) && Array.isArray(f.samples) && f.samples.every((s) => record3(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && sourceIds.some((id) => id === s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record3(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
 }
 async function readMergeInput(path) {
   const file = await readInput(path);

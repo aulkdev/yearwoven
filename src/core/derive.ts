@@ -3,7 +3,7 @@ import { costUsd, priceFor, type PricingTable } from './pricing.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
-import { sourceIds as sources, type RawAggregates, type Stats, type Tokens, type ToolCategory } from './types.js'
+import { sourceIds as sources, type DailyUsage, type RawAggregates, type Stats, type Tokens, type ToolCategory } from './types.js'
 
 const families: [RegExp, string][] = [
   [/^claude-opus/i, 'claude-opus'],
@@ -60,16 +60,20 @@ function costs(raw: RawAggregates, table: PricingTable) {
     cost.byProject[label] = subtotal(project.tokensByModel)
   // Only divide the remainder, after merging daily counts and pricing each model.
   const estimated = new Set<string>()
-  for (const { promptsByProject, unlinkedByModel } of Object.values(raw.days)) {
-    if (!promptsByProject || !unlinkedByModel) continue
+  function allocate({ promptsByProject, unlinkedByModel }: DailyUsage) {
+    if (!promptsByProject || !unlinkedByModel) return
     const usd = subtotal(unlinkedByModel)
     const total = Object.values(promptsByProject).reduce((sum, count) => sum + count, 0)
-    if (!usd || !total) continue
+    if (!usd || !total) return
     for (const [label, count] of Object.entries(promptsByProject)) {
       if (!count) continue
       cost.byProject[label] += usd * count / total
       estimated.add(label)
     }
+  }
+  for (const day of Object.values(raw.days)) {
+    allocate(day)
+    for (const usage of Object.values(day.usageBySource ?? {})) allocate(usage)
   }
   return { cost, estimated }
 }
@@ -170,10 +174,10 @@ function activity(raw: RawAggregates) {
     if (date === covered.at(-1)) currentStreak = run
   }
 
-  let longestSession: Stats['longestSession'] = { minutes: 0, prompts: 0 }
+  let longestSession: Stats['longestSession'] | undefined
   for (const session of Object.values(raw.sessions)) {
-    const { source, prompts, project, start, activity, historyOnly } = session
-    if (prompts === 0) {
+    const { source, project, start, activity, historyOnly } = session
+    if (session.prompts === 0) {
       bySource[source].agentRuns++
       continue
     }
@@ -181,10 +185,14 @@ function activity(raw: RawAggregates) {
     // A merged session can span several machines. Use the same recording
     // as its dial, falling back to event timestamps for pre-dial stats.
     const minutes = session.elapsedMinutes ?? (start ? session.minutes : (session.last - session.first) / 60000)
-    const tie = !!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts
-    if (!longestSession.prompts || minutes > longestSession.minutes || (minutes === longestSession.minutes && tie))
+    const prompts = session.stretchPrompts ?? session.prompts
+    const winsTie = longestSession && minutes === longestSession.minutes &&
+      (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts)
+    if (!longestSession || minutes > longestSession.minutes || winsTie)
       longestSession = { minutes, prompts, project, start, activity, ...(historyOnly && { lowerBound: true }) }
   }
+  longestSession ??= { minutes: 0, prompts: 0 }
+  longestSession.minutes = Math.min(longestSession.minutes, totalMinutes)
   for (const item of Object.values(bySource)) item.share = prompts ? item.prompts / prompts : 0
   const start = peak(raw.hours, 3)
   const peakHours: [number, number] = [start, (start + 3) % 24]

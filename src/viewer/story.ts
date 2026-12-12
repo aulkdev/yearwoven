@@ -109,7 +109,7 @@ export function renderer(card: Card, width: number, reducedMotion: boolean, heig
   return (ctx: CanvasRenderingContext2D, ms: number, pointer: { x: number; y: number; scale?: number } | null, hoverMs = ms) => {
     const time = scene.introMs === INTRO_MS ? ms : Math.min(INTRO_MS, ms * INTRO_MS / scene.introMs)
     animator.frame(time, pointer, hoverMs)
-    scene.draw(ctx, vm, reducedMotion ? Infinity : time, width, zones => animator.draw(ctx, zones), plan)
+    scene.draw(ctx, vm, reducedMotion ? Infinity : plan.dial ? ms : time, width, zones => animator.draw(ctx, zones), plan)
   }
 }
 

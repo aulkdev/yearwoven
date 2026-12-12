@@ -2,7 +2,7 @@ export const usage = `Usage:
   yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--no-git]
   yearwoven merge [--year 2026] <stats… | digests…> [--out <file>]
-  yearwoven digest [--no-git] [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
+  yearwoven digest [--no-git] [--profile cli] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
@@ -78,11 +78,9 @@ export function parseArgs(argv: string[]) {
     case 'merge':
       if (!files.length) throw new UsageError('Expected at least one stats or digest file')
       return { command, year: requested, out, files } as const
-    case 'digest': {
-      const profile = get('--profile') ?? 'cli'
-      if (profile !== 'cli' && profile !== 'web') throw new UsageError('Expected profile cli or web')
-      return { command, out, ...sources, year: requested ?? defaultYear(), profile, noGit: flags.has('--no-git') } as const
-    }
+    case 'digest':
+      if (flags.has('--profile') && get('--profile') !== 'cli') throw new UsageError('Expected profile cli')
+      return { command, out, ...sources, year: requested ?? defaultYear(), noGit: flags.has('--no-git') } as const
     case 'apply':
       if (files.length !== 1) throw new UsageError('Expected one enrichment file')
       return {

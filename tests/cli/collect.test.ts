@@ -133,7 +133,7 @@ test('parser retains repeated emails and sets build defaults', () => {
 test('unknown flag → usage + exit 2', () => {
   for (const args of [
     ['collect', '--unknown'], ['unknown'], ['collect', '--year', '2026x'], ['collect', '--out', '--no-git'],
-    ['merge'], ['digest', '--profile', 'bad'], ['apply'], ['build', '--stats', 's', '--yearbook', 'y'],
+    ['merge'], ['digest', '--profile', 'web'], ['apply'], ['build', '--stats', 's', '--yearbook', 'y'],
     ['build', '--port', '65536'], ['merge', 's', '--no-git'], ['collect', 'unexpected'],
     ['collect', '--year', '2025', '--year', '2026'], ['apply', 'a', 'b'],
   ]) {
@@ -199,11 +199,11 @@ test('digest uses human prompts, local identity redaction, default path and kind
   await writeFile(join(home, 'gitconfig'), '[user]\n name = Please check\n email = test@example.com\n')
   const args = ['digest', '--year', '2026', '--claude-dir', claude.dir, '--codex-dir', codex.dir]
   const path = join(home, 'yearwoven/2026/digest.json')
-  const result = cli(...args, '--profile', 'web')
+  const result = cli(...args)
   expect(result.status).toBe(0)
   const json = await readFile(path, 'utf8')
   const digest = JSON.parse(json)
-  expect(digest).toMatchObject({ kind: 'yearwoven.digest', profile: 'web', year: 2026 })
+  expect(digest).toMatchObject({ kind: 'yearwoven.digest', profile: 'cli', year: 2026 })
   expect(digest.available).toEqual(expect.arrayContaining(['prompts', 'please']))
   expect(digest.available).not.toContain('toolCalls')
   expect(json).toContain('«redacted» this')
@@ -214,7 +214,9 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(result.stderr).toContain('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
   expect(cli(...args, '--out', 'another.json').status).toBe(0)
   expect(cli('merge', path, 'another.json', '--out', 'combined.json').status).toBe(0)
-  expect(JSON.parse(await readFile(join(home, 'combined.json'), 'utf8')).profile).toBe('web')
+  expect(JSON.parse(await readFile(join(home, 'combined.json'), 'utf8')).profile).toBe('cli')
+  await writeFile(join(home, 'retired.json'), JSON.stringify({ ...digest, profile: 'web' }))
+  expect(cli('merge', 'retired.json').status).toBe(1)
   await writeFile(join(home, 'bad-digest.json'), JSON.stringify({ ...digest, samples: [{ source: 'private' }] }))
   expect(cli('merge', 'bad-digest.json').status).toBe(1)
   expect(cli(...collect, '--claude-dir', claude.dir, '--codex-dir', codex.dir, '--out', 'counts.json').status).toBe(0)

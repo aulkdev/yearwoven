@@ -1,4 +1,4 @@
-import { dialPlan, drawThread, duration } from './woven/dial.js'
+import { dialIntroMs, dialPlan, drawThread, duration } from './woven/dial.js'
 import type { SceneVM } from '../core/viewmodel.js'
 import type { Scene } from './story.js'
 import type { Bounds } from './canvas.js'
@@ -124,8 +124,7 @@ export const HOLD_READ_MS = 6000
 export const RAPID_READ_MS = 5500
 
 export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: View) {
-  const notes = vm.coverageNote && view.tall && vm.id === 'fuel'
-    ? vm.coverageNote.split(/ (?=\()/) : vm.coverageNote ? [vm.coverageNote] : []
+  const notes = vm.coverageNote?.split(view.tall && vm.id === 'fuel' ? /\n| (?=\()/ : /\n/) ?? []
   if (notes.length) view = { ...view, bottom: view.noteY - 38 - (notes.length - 1) * 40 }
   const copy = scene.copy(vm)
   if (vm.id === 'rapidFire' && view.exporting) copy.kicker = vm.texts.heading
@@ -137,7 +136,7 @@ export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: V
 
 export function defineScene(spec: Omit<Scene, 'draw' | 'holdMs' | 'introMs'>): Scene {
   const burst = spec.id === 'rapidFire'
-  const introMs = burst ? 550 : INTRO_MS
+  const introMs = burst ? 550 : spec.art === 'dial' ? dialIntroMs : INTRO_MS
   return {
     ...spec, introMs, holdMs: introMs + (burst ? RAPID_READ_MS : HOLD_READ_MS),
     draw(ctx, vm, ms, size, art, plan = prepare(spec, vm, viewport(size, size))) {

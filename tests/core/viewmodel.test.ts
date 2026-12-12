@@ -364,7 +364,16 @@ test('fuel ranks by dollars and distinguishes missing attribution from hidden or
   }
   y.stats.projects[0].costUsd = y.stats.cost.byProject[y.stats.projects[0].label] = 11400
   expect(fuel(reveal).data.unlinkedUsd).toBe(2600)
-  expect(fuel(reveal).coverageNote).toBe(copy.projectCoverage)
+  expect(fuel(reveal).coverageNote).toBeUndefined()
+  y.stats.projects[0].costEstimated = true
+  expect(fuel(reveal).coverageNote).toBe(copy.projectEstimate)
+  y.stats.cost.byProject[y.stats.projects[1].label] = 0
+  expect(fuel(reveal).coverageNote).toContain(copy.projectEstimate)
+  expect(fuel(reveal).coverageNote).toContain(copy.projectCoverage)
+  expect(fuel(reveal).data.byProject).toHaveLength(3)
+  y.stats.cost.usd = .10
+  y.stats.cost.byProject = { [y.stats.projects[0].label]: .09 }
+  expect(fuel(reveal).coverageNote).toBe(copy.projectEstimate)
 })
 
 test('late coverage shows the detailed range and explains retention only for Claude Code', () => {

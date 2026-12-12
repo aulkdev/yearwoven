@@ -254,20 +254,23 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const estimated = new Set(s.projects.filter(p => p.costEstimated).map(p => p.label))
     // Ignore floating-point drift, but keep real sub-cent daily usage.
     const unlinkedUsd = s.cost.usd - linked
+    const tolerance = 1e-9 * Math.max(1, s.cost.usd)
     const fuel = add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
       tokens: s.tokens.total,
       ...(cost && { costUsd: s.cost.usd, asOf: s.cost.asOf }),
       ...(cost && reveal && {
-        byProject: Object.entries(s.cost.byProject).filter(([label]) => visible(label))
+        byProject: Object.entries(s.cost.byProject).filter(([label, usd]) => usd > 0 && visible(label))
           .map(([label, costUsd]) => ({ label, costUsd, costEstimated: estimated.has(label) })).sort(descending),
-        ...(unlinkedUsd > 1e-9 * Math.max(1, s.cost.usd) && { unlinkedUsd }),
+        ...(unlinkedUsd > tolerance && { unlinkedUsd }),
         byModel: Object.entries(s.cost.byModel).filter(([name]) => visible(name)).map(([name, costUsd]) => ({ name, costUsd })).sort(descending),
         unpriced: s.cost.unpriced.filter(visible),
       }),
     })
     if (cost && reveal) {
-      if (estimated.size) fuel.coverageNote = copy.projectEstimate
-      else if (fuel.data.unlinkedUsd) fuel.coverageNote = copy.projectCoverage
+      const notes = []
+      if (estimated.size) notes.push(copy.projectEstimate)
+      if (unlinkedUsd > s.cost.usd * .1 + tolerance) notes.push(copy.projectCoverage)
+      if (notes.length) fuel.coverageNote = notes.join('\n')
     }
   }
   const moves = ranked(bars.filter(b => b.label !== 'other').map(b => ({ label: copy.moveLabel(b.label), value: b.count })))

@@ -63,15 +63,15 @@ test('empty leap year has a complete daily series and no badges', () => {
   expect(JSON.stringify(s)).not.toContain('null')
 })
 
-test('uses elapsed minutes for longest session and prompt share for sources', () => {
+test('compares continuous stretches and preserves session-wide prompt shares', () => {
   const b = new StatsBuilder(2026, 'UTC')
   for (const min of [0, 10, 50])
     b.add({ ...prompt, ts: prompt.ts + min * 60000, project: 'single' })
   for (const min of [0, 30, 1440])
     b.add({ ...prompt, source: 'claude-code', sessionKey: 'other', project: 'multi', ts: prompt.ts + min * 60000 })
   const s = stats(b)
-  expect(s.longestSession).toMatchObject({ minutes: 1440, prompts: 3, project: 'multi' })
-  expect(s.longestSession.activity?.[96]).toBe(1)
+  expect(s.longestSession).toMatchObject({ minutes: 50, prompts: 3, project: 'single' })
+  expect(s.longestSession.activity).toEqual([2, 0, 0, 1])
   expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, activeMinutes: 45 })
   expect(s.bySource['claude-code']).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
   expect(s.projects.map(p => p.label)).toEqual(['multi', 'single'])
@@ -156,9 +156,9 @@ test('the dial uses local session start and deduplicated prompts in elapsed quar
   expect(stats(b).longestSession).toMatchObject({ minutes: 45, prompts: 4, ...trace })
   b.add({ ...prompt, ts: first + 384 * 900000 })
   const longest = stats(b).longestSession
-  expect(longest.activity).toHaveLength(384)
+  expect(longest.activity).toEqual(trace.activity)
   expect(longest.activity!.reduce((sum, n) => sum + n)).toBe(4)
-  expect(longest.prompts).toBe(5)
+  expect(longest.prompts).toBe(4)
 })
 
 test('stats and yearbooks accept legacy sessions and reject unsafe clocks or slot counts', () => {
@@ -177,7 +177,7 @@ test('stats and yearbooks accept legacy sessions and reject unsafe clocks or slo
     expect(parseYearbook(book).stats.longestSession).toEqual(book.stats.longestSession)
   }
   for (const extra of [{ start: '2026-02-29T04:30' }, { start: '2026-01-01T24:00' }, { start: 'project' },
-    { elapsedMinutes: -1 }, { elapsedMinutes: 'private' }, { activity: 'private' }, { activity: [1, -1] }, { activity: [0.5] }, { activity: Array(385).fill(0) }]) {
+    { elapsedMinutes: -1 }, { elapsedMinutes: 'private' }, { activity: 'private' }, { activity: [1, -1] }, { activity: [0.5] }, { activity: Array(673).fill(0) }]) {
     const session = { ...raw.sessions.s, ...extra }
     book.stats.longestSession = session
     expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, sessions: { s: session } } })).toThrow(/Incomplete/)
@@ -187,6 +187,8 @@ test('stats and yearbooks accept legacy sessions and reject unsafe clocks or slo
 
 test('compares full transcript spans to local first-to-last history prompt spans', () => {
   const b = new StatsBuilder(2026, 'Asia/Kathmandu')
+  // Enough independent occupied quarters for the elapsed spans below.
+  for (let i = 0; i < 8; i++) b.add({ ...prompt, sessionKey: 'short' + i, ts: prompt.ts + (i + 10) * 900000 })
   const history = { ...prompt, historyOnly: true, source: 'claude-code', project: 'iris' } as const
   for (const min of [61, 0]) b.add({ ...history, ts: prompt.ts + min * 60000 })
   const transcript = { ...prompt, sessionKey: 'other', project: 'lily' }
@@ -216,6 +218,8 @@ test('rejects retired sources, malformed daily weights and non-boolean estimate 
     invalid.stats.cost.bySource[source] = 1
     expect.soft(() => parseYearbook(invalid)).toThrow()
   }
+  for (const stretchPrompts of [-1, 2, 'private'])
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, sessions: { s: { ...raw.sessions.s, stretchPrompts } } } })).toThrow()
   const day = raw.days['2026-01-01']
   for (const extra of [{ promptsByProject: { a: -1 } }, { unlinkedByModel: { b: { input: 'x' } } }])
     expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, days: { '2026-01-01': { ...day, ...extra } } } })).toThrow()
@@ -226,4 +230,52 @@ test('rejects retired sources, malformed daily weights and non-boolean estimate 
   expect.soft(() => parseYearbook(book)).toThrow()
   book.stats.longestSession.lowerBound = true
   expect(parseYearbook(book).stats.longestSession.lowerBound).toBe(true)
+})
+
+test.each([true, false])('a 20-day break starts a new stretch (historyOnly=%s)', historyOnly => {
+  const b = new StatsBuilder(2026, 'UTC')
+  const later = prompt.ts + 20 * 86400000
+  b.add({ ...prompt, historyOnly, ts: later })
+  b.add({ ...prompt, historyOnly })
+  expect.soft(stats(b).longestSession).toMatchObject({ minutes: 0, prompts: 1, activity: [1] })
+  b.add({ ...prompt, historyOnly, ts: later + 1800000 })
+  const s = stats(b)
+  expect(s).toMatchObject({ sessions: 1, prompts: 3, longestSession: {
+    minutes: 30, prompts: 2, start: '2026-01-21T00:00', activity: [1, 0, 1],
+  } })
+  expect(!!s.longestSession.lowerBound).toBe(historyOnly)
+})
+
+test('all transcript events bridge a ten-hour stretch, including six-hour gaps exactly', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let i = 0; i < 40; i++) b.add({ ...prompt, sessionKey: 'short' + i, ts: prompt.ts + i * 900000 })
+  for (const [kind, hour] of [['assistant', 10], ['prompt', 4], ['tool', 0], ['prompt', 17]] as const)
+    b.add({ ...prompt, kind, ts: prompt.ts + hour * 3600000 })
+  const { longestSession } = stats(b)
+  expect(longestSession).toMatchObject({ minutes: 600, prompts: 1, start: '2026-01-01T00:00' })
+  expect(longestSession.activity?.[16]).toBe(1)
+  expect(longestSession.activity).toHaveLength(41)
+})
+
+test('a sparse stretch cannot exceed the year’s occupied quarters', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  b.add(prompt)
+  b.add({ ...prompt, ts: prompt.ts + 5 * 3600000 })
+  expect(stats(b)).toMatchObject({ activeHours: .5, longestSession: { minutes: 30, prompts: 2 } })
+})
+
+test('keeps seven days of stitches and counts later prompts in the same stretch', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let i = 0; i < 700; i++) b.add({ ...prompt, ts: prompt.ts + i * 900000 })
+  const { longestSession } = stats(b)
+  expect(longestSession.activity).toEqual(Array(672).fill(1))
+  expect(longestSession.prompts).toBe(700)
+})
+
+test('ten hours of continuous activity survive a later, shorter stretch', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let i = 0; i <= 40; i++) b.add({ ...prompt, ts: prompt.ts + i * 900000 })
+  for (const hour of [18, 18.5]) b.add({ ...prompt, ts: prompt.ts + hour * 3600000 })
+  expect(b.result().sessions.s.minutes).toBe(630)
+  expect(stats(b).longestSession).toMatchObject({ minutes: 600, prompts: 41, activity: Array(41).fill(1) })
 })

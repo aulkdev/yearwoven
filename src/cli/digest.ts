@@ -39,7 +39,7 @@ export async function saveDigest(file: Digest, out?: string) {
   console.error('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
 }
 
-export async function digest({ year, profile, out, noGit, claudeDir = join(homedir(), '.claude'),
+export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
   const roots = noGit ? undefined : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
@@ -53,7 +53,7 @@ export async function digest({ year, profile, out, noGit, claudeDir = join(homed
     yield* codexEvents(codexDir, opts('codex'))
     if (roots) yield* gitEvents(roots, [], opts('claude-code'))
   }
-  const file = await buildDigest(events(), profile, year, { year, coverage, redact: await identities() })
+  const file = await buildDigest(events(), year, { year, coverage, redact: await identities() })
   if (warnings) console.error('Source warnings: ' + warnings)
   await saveDigest(file, out)
 }

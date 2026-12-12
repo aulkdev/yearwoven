@@ -28,7 +28,7 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function isDigest(f: unknown): f is Digest {
   return record(f) && f.kind === 'yearwoven.digest' && f.schemaVersion === 1 && Number.isInteger(f.year)
-    && (f.profile === 'cli' || f.profile === 'web')
+    && f.profile === 'cli'
     && Array.isArray(f.statKeys) && f.statKeys.every(k => typeof k === 'string')
     && (f.available === undefined || (Array.isArray(f.available) && f.available.every(k => typeof k === 'string')))
     && Array.isArray(f.samples) && f.samples.every((s: unknown) => record(s)

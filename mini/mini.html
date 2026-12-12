@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yearwoven mini</title>
-<script>
+<script type="text/plain" id="story">
 // BEGIN YEAR
 const YEAR = { /* AI fills this */ }
 // END YEAR
@@ -35,6 +35,9 @@ button:hover { background: white; box-shadow: 0 0 0 2px #999 }
 button:active { transform: scale(.96) }
 button:disabled { opacity: .4 }
 :focus-visible { outline: 2px solid #f3eee4; outline-offset: 3px }
+dialog { background: #222; color: inherit; max-width: 94vw; border: 0 }
+dialog::backdrop { background: #000c }
+dialog img { display: block; width: min(72svh, 80vw); margin: 12px auto }
 footer { margin-top: 18px; font-size: 12px }
 </style>
 <header>
@@ -57,11 +60,12 @@ footer { margin-top: 18px; font-size: 12px }
 yearwoven mini <span></span>
 </header>
 <section>
+<p role="alert"></p>
 <label for="json">Paste your AI’s JSON</label>
 <textarea id="json" rows="9"></textarea>
 <button id="start">Start</button>
-<p role="alert"></p>
 </section>
+<dialog>Right-click or long-press to save<p><button>Close</button></p></dialog>
 <main hidden>
 <canvas width="1080" height="1080"></canvas>
 <article aria-live="polite">
@@ -101,18 +105,19 @@ function weave(name) {
 }
 
 function start({year, title, eras, themes, rapidFire, signoff}) {
-  if (!year || !title.name || !title.why || !signoff || !eras.length || !themes.length || !rapidFire.length) throw Error()
-  find('#themes').textContent = themes.slice(0, 3).map(t => t.label).join(' · ')
+  if (![eras, themes, rapidFire].every(a => Array.isArray(a) && a.length)) throw Error()
+  const text = value => String(value ?? '').trim()
+  if (![year, title.name, title.why, signoff].every(text)) throw Error()
+  find('#themes').textContent = themes.slice(0, 3).map(t => text(t.label)).join(' · ')
   const cards = [
     ['My year with AI', String(year), 'Tap to turn the page'],
     ['My title', title.name, title.why],
-    ...eras.map(e => ['Era · ' + e.months, e.label, e.line]),
+    ...eras.map(e => ['Era · ' + (Array.isArray(e.months) ? e.months.join(' – ') : text(e.months)), e.label, e.line]),
     ...themes.map(t => ['Theme', t.label, t.line]),
     ...rapidFire.map(line => ['Rapid fire', line, '']),
     [year + ' · My year with AI', title.name, signoff]
-  ]
-  if (cards.some(card => card.some(t => typeof t !== 'string'))) throw Error()
-  weave(title.name)
+  ].map(card => card.map(text))
+  weave(text(title.name))
   find('section').hidden = true
   find('main').hidden = find('nav').hidden = false
   let index = 0
@@ -145,47 +150,101 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
   find('#back').onclick = () => show(-1)
   find('#next').onclick = find('main').onclick = () => show(1)
   document.onkeydown = e => {
+    if (find('dialog').open) return
     if (e.key === 'ArrowRight') show(1)
     if (e.key === 'ArrowLeft') show(-1)
   }
   show(0)
 }
 
+find('dialog button').onclick = () => find('dialog').close()
 find('#save').onclick = event => {
   event.stopPropagation()
   const card = canvas.cloneNode()
   const ctx = card.getContext('2d')
   ctx.drawImage(canvas, 0, 0)
   ctx.fillStyle = '#0d0c0b'
-  ctx.fillRect(0, 320, 1080, 440)
   ctx.textAlign = 'center'
-  ctx.fillStyle = '#f3eee4'
-  function print(selector, font, y) {
-    ctx.font = font
-    ctx.fillText(find(selector).textContent, 540, y, 980)
+  ctx.textBaseline = 'middle'
+  const rows = []
+  function print(selector, size, family, weight = '') {
+    const words = find(selector).textContent.trim().split(/\s+/)
+    for (;;) {
+      const font = weight + size + 'px ' + family
+      ctx.font = font
+      const lines = ['']
+      for (const word of words) {
+        if (lines.length > 2) break
+        if (ctx.measureText(word).width > 980) {
+          if (lines.at(-1)) lines.push('')
+          for (const char of word) {
+            if (ctx.measureText(lines.at(-1) + char).width > 980) lines.push('')
+            if (lines.length > 2) break
+            lines[lines.length - 1] += char
+          }
+          continue
+        }
+        const next = (lines.at(-1) + ' ' + word).trim()
+        if (lines.at(-1) && ctx.measureText(next).width > 980) lines.push(word)
+        else lines[lines.length - 1] = next
+      }
+      if (lines.length <= 2 && lines.every(l => ctx.measureText(l).width <= 980)) {
+        lines.forEach((line, i) => rows.push({ line, font, height: size * 1.16, gap: i ? 0 : 20 }))
+        return
+      }
+      // Bound the loop even if a browser enforces a minimum font size.
+      if (size < 2) {
+        rows.push({ line: '…', font, height: 20, gap: 20 })
+        return
+      }
+      size *= .92
+    }
   }
-  print('small', '32px monospace', 390)
-  print('h1', 'bold 84px system-ui', 508)
-  print('main p', '38px system-ui', 580)
-  print('#themes', '30px monospace', 650)
-  print('footer', '20px monospace', 715)
-  card.toBlob(blob => {
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = 'yearwoven-mini.png'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 5000)
-  })
+  print('small', 32, 'monospace')
+  print('h1', 84, 'system-ui', 'bold ')
+  print('main p', 38, 'system-ui')
+  print('#themes', 30, 'monospace')
+  print('footer', 20, 'monospace')
+  const height = rows.reduce((n, row) => n + row.height + row.gap, 0)
+  let y = 530 - height / 2
+  ctx.fillRect(0, y - 25, 1080, height + 70)
+  ctx.fillStyle = '#f3eee4'
+  for (const row of rows) {
+    ctx.font = row.font
+    y += row.gap
+    ctx.fillText(row.line, 540, y + row.height / 2)
+    y += row.height
+  }
+  const link = document.createElement('a')
+  link.href = card.toDataURL()
+  link.download = 'yearwoven-mini.png'
+  // Sandboxes can silently ignore clicks. Cross-origin frames cannot check their sandbox flags.
+  const allowed = self === top || frameElement &&
+    (!frameElement.hasAttribute('sandbox') || frameElement.sandbox.contains('allow-downloads'))
+  if ('download' in link && allowed) {
+    try {
+      link.click()
+      return
+    } catch { /* Offer the image below if the browser blocks the click. */ }
+  }
+  const dialog = find('dialog')
+  const image = new Image()
+  image.alt = 'Year in review'
+  image.src = link.href
+  dialog.querySelector('img')?.remove()
+  dialog.insertBefore(image, dialog.firstChild)
+  dialog.showModal()
 }
 
-function load(data) {
+function load(json) {
   try {
-    start(data || JSON.parse(find('textarea').value))
+    start(JSON.parse(json))
   } catch {
-    find('[role=alert]').textContent = 'Check the JSON and paste the complete story.'
+    find('[role=alert]').textContent = 'Invalid JSON. Paste the full story.'
   }
 }
-find('#start').onclick = () => load()
-if (Object.keys(YEAR).length) load(YEAR)
+find('#start').onclick = () => load(find('textarea').value)
+const json = find('#story').textContent.match(/const YEAR\s*=\s*([\s\S]*)\/\/ END YEAR/)?.[1].trim().replace(/;$/, '')
+if (!/^\{\s*\/\* AI fills this \*\/\s*\}$/.test(json)) load(json)
 </script>
 </html>

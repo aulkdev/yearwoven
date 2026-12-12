@@ -368,3 +368,53 @@ test('even a small day without project prompts stays visible alongside estimates
   expect(scene.copy(vm).details).toContain('Not linked to a project · <$0.01')
   expect(vm.coverageNote).toBe('≈ includes estimates from daily usage')
 })
+
+test('multi-day dial separates seven coloured laps with stitches at the right radius', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 9 * 1440, prompts: 9, start: '2026-11-10T18:00',
+    activity: Array.from({ length: 672 }, (_, i) => Number(i % 96 === 2)) }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  for (const [w, h] of [[1080, 1080], [1440, 900], [360, 640], [844, 390]]) {
+    const view = viewport(w, h, w === h ? undefined : Math.min(w, h))
+    const { dial, labels } = planCard(card, view)
+    expect.soft(labels.map(l => l.text)).toContain('+2 days')
+    const { laps, knots } = dial!
+    expect(laps.map(l => l.ink)).toEqual([10, 11, 0, 1, 2, 3, 4])
+    expect(knots.map(k => k.radius)).toEqual(laps.map(l => l.radius))
+    for (let i = 1; i < laps.length; i++) {
+      const gap = laps[i - 1].radius - laps[i].radius - dial!.width
+      expect(gap * view.scale).toBeGreaterThan(1.5)
+    }
+  }
+})
+
+test('cardinal ticks stay clear of both clocks and legacy elapsed sessions show just prompts', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 300, elapsedMinutes: 360, prompts: 5, start: '2026-01-01T18:00' }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const { labels, dial } = planCard(card, viewport(1080, 1080))
+  const texts = labels.map(l => l.text)
+  expect.soft(texts).toEqual(expect.arrayContaining(['00', '06', '12', '18', '18:00', '00:00']))
+  expect.soft(texts).toContain('5 prompts')
+  for (const { label } of dial!.ends)
+    expect(Math.hypot(label.x - dial!.x, label.y - dial!.y)).toBeGreaterThan(dial!.r * 1.12)
+})
+
+test('biggest-day details suppress repeated prompt counts but keep distinct enrichment', () => {
+  const book = structuredClone(yearbook)
+  book.stats.biggestDay.prompts = 1234
+  const plan = (line: string) => {
+    book.enrichment!.bigOne = { public: line, reveal: line }
+    const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+      .find(c => c.scene.id === 'bigOne')!
+    return planCard(card, viewport(1080, 1080))
+  }
+  const same = plan('With {biggestDay.prompts}, you hit a new high')
+  expect.soft(same.copy.details!.filter(Boolean)).toHaveLength(1)
+  expect.soft(same.labels.filter(l => l.text.includes('1,234'))).toHaveLength(1)
+  const distinct = plan('A burst of inspiration')
+  expect(distinct.copy.details).toContain('A burst of inspiration')
+  expect(distinct.labels.map(l => l.text)).toContain('A burst of inspiration')
+})

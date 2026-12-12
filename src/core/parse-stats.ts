@@ -16,14 +16,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const source = (v: unknown) => sourceIds.some(id => id === v)
-const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 
 function dailyUsage(day: Record<string, unknown>, projects: Record<string, unknown>) {
-  const { promptsByProject, unlinkedByModel, bySource } = day
+  const { bySource, usageBySource } = day
   // Older CLI files contain zero-valued counters for unused sources.
   return isRecord(bySource) && Object.entries(bySource).every(([key, n]) => source(key) ? count(n) : n === 0)
-    && (promptsByProject === undefined || isRecord(promptsByProject)
-      && Object.entries(promptsByProject).every(([key, n]) => Object.hasOwn(projects, key) && count(n)))
+    && validPool(day, projects)
+    && (usageBySource === undefined || isRecord(usageBySource)
+      && Object.entries(usageBySource).every(([key, pool]) => source(key) && isRecord(pool) && validPool(pool, projects)))
+}
+
+function validPool({ promptsByProject, unlinkedByModel }: Record<string, unknown>, projects: Record<string, unknown>) {
+  return (promptsByProject === undefined || isRecord(promptsByProject)
+    && Object.entries(promptsByProject).every(([key, n]) => Object.hasOwn(projects, key) && count(n)))
     && (unlinkedByModel === undefined || isRecord(unlinkedByModel)
       && Object.values(unlinkedByModel).every(t => isRecord(t)
         && ['input', 'output', 'cacheWrite', 'cacheRead'].every(key => count(t[key]))))
@@ -42,6 +48,7 @@ function hasAggregates(raw: unknown): boolean {
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)
       && (s.historyOnly === undefined || typeof s.historyOnly === 'boolean')
+      && (s.stretchPrompts === undefined || count(s.stretchPrompts) && count(s.prompts) && s.stretchPrompts <= s.prompts)
       && typeof s.minutes === 'number' && validTrace(s))
 }
 

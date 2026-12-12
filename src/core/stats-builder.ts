@@ -1,7 +1,7 @@
-import { maxSlots, slotMs } from './session.js'
+import { longestStretch, maxSlots, slotMs } from './session.js'
 import { phraseKeys } from './phrases.js'
 import { localClock } from './time.js'
-import type { ActivityEvent, Coverage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, Tokens } from './types.js'
+import type { ActivityEvent, Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, Tokens } from './types.js'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const hours = (): number[] => Array(24).fill(0)
@@ -19,6 +19,11 @@ function newDay(): DayAgg {
     prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0, slots: '0'.repeat(24), midnightPrompt: false,
     tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0 },
   }
+}
+
+function dailyUsage(day: DayAgg, source: SourceId): DailyUsage {
+  const sources = day.usageBySource ??= {}
+  return sources[source] ??= {}
 }
 
 function newProject(): ProjectAgg {
@@ -114,7 +119,7 @@ export class StatsBuilder {
         prompts.push(ts)
         if (e.historyOnly) session.historyOnly = true
         if (project && e.project !== undefined) {
-          const counts = day.promptsByProject ??= Object.create(null)
+          const counts = dailyUsage(day, source).promptsByProject ??= Object.create(null)
           counts[e.project] = (counts[e.project] ?? 0) + 1
           this.include(project.days, date)
           project.prompts++
@@ -148,7 +153,7 @@ export class StatsBuilder {
         addTokens(day.tokens, e.tokens)
         const sourceModels = raw.tokensBySource[source] ??= Object.create(null)
         addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
-        const models = project ? project.tokensByModel : (day.unlinkedByModel ??= Object.create(null))
+        const models = project ? project.tokensByModel : (dailyUsage(day, source).unlinkedByModel ??= Object.create(null))
         addTokens(models[model] ??= emptyTokens(), e.tokens)
         break
       }
@@ -162,16 +167,19 @@ export class StatsBuilder {
       const session = this.raw.sessions[key]
       const prompts = this.promptTimes.get(key)
       if (!prompts) continue
-      const { date, hour, minute } = this.clock(session.first)
+      times.sort((a, b) => a - b)
+      prompts.sort((a, b) => a - b)
+      const { start, elapsed, count } = longestStretch(session.historyOnly ? prompts : times, prompts)
+      session.stretchPrompts = count
+      const { date, hour, minute } = this.clock(start)
       session.start = date + 'T' + pad(hour) + ':' + pad(minute)
-      const elapsed = session.last - session.first
       const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1)
       session.activity = Array<number>(bins).fill(0)
       for (const ts of prompts) {
-        const slot = Math.floor((ts - session.first) / slotMs)
+        if (ts < start || ts > start + elapsed) continue
+        const slot = Math.floor((ts - start) / slotMs)
         if (slot < bins) session.activity[slot]++
       }
-      times.sort((a, b) => a - b)
       let active = 0
       for (let i = 0; i < times.length; i++) {
         const { date, hour, minute } = this.clock(times[i])
@@ -185,7 +193,7 @@ export class StatsBuilder {
         this.raw.days[date].minutes += gap / 60000
       }
       session.minutes = active / 60000
-      if (elapsed > active) session.elapsedMinutes = elapsed / 60000
+      if (elapsed !== active) session.elapsedMinutes = elapsed / 60000
       else delete session.elapsedMinutes
     }
     for (const [date, bits] of slots) this.raw.days[date].slots = bits.toString(16).padStart(24, '0')

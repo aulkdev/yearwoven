@@ -35,7 +35,13 @@ export interface Coverage {
   transcriptTo?: string
 }
 
-export interface DayAgg {
+export interface DailyUsage {
+  promptsByProject?: Record<string, number>
+  unlinkedByModel?: Record<string, Tokens>
+}
+
+// Flat usage is retained as a separate pool for stats collected before source attribution.
+export interface DayAgg extends DailyUsage {
   prompts: number
   assistant: number
   tools: number
@@ -44,13 +50,13 @@ export interface DayAgg {
   minutes: number
   tokens: Tokens
   bySource: Record<SourceId, number>
-  promptsByProject?: Record<string, number>
-  unlinkedByModel?: Record<string, Tokens>
+  usageBySource?: Partial<Record<SourceId, DailyUsage>>
   slots: string // 96 local quarter-hours, midnight is the least significant bit
   midnightPrompt: boolean
 }
 
 export interface SessionAgg extends SessionTrace {
+  stretchPrompts?: number
   historyOnly?: boolean
   interrupts?: number
   source: SourceId

@@ -1,7 +1,7 @@
 import { mergeDigests, type Digest } from './digest.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
-import type { Coverage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
+import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
 
 function mergeRecords<T>(
   a: Record<string, T>, b: Record<string, T>, combine: (x: T, y: T, key: string) => T,
@@ -37,13 +37,22 @@ function mergeDay(a: DayAgg, b: DayAgg): DayAgg {
     slots: (BigInt('0x' + a.slots) | BigInt('0x' + b.slots)).toString(16).padStart(24, '0'),
     minutes: a.minutes + b.minutes, sessions: union(a.sessions, b.sessions),
     tokens: sumTokens(a.tokens, b.tokens), bySource: sumCounts(a.bySource, b.bySource),
+    ...mergeUsage(a, b),
+    ...((a.usageBySource || b.usageBySource) && {
+      usageBySource: mergeRecords(a.usageBySource ?? {}, b.usageBySource ?? {}, mergeUsage),
+    }),
+    midnightPrompt: a.midnightPrompt || b.midnightPrompt,
+  }
+}
+
+function mergeUsage(a: DailyUsage, b: DailyUsage): DailyUsage {
+  return {
     ...((a.promptsByProject || b.promptsByProject) && {
       promptsByProject: sumCounts(a.promptsByProject ?? {}, b.promptsByProject ?? {}),
     }),
     ...((a.unlinkedByModel || b.unlinkedByModel) && {
       unlinkedByModel: mergeRecords(a.unlinkedByModel ?? {}, b.unlinkedByModel ?? {}, sumTokens),
     }),
-    midnightPrompt: a.midnightPrompt || b.midnightPrompt,
   }
 }
 
@@ -54,7 +63,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // gaps between machines and duplicate bins must not double the stitches.
   // Compare only fields kept together. The merged prompts maximum can
   // come from another machine and would make the choice order-dependent.
-  const recorded = (s: SessionAgg) => s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
+  const recorded = (s: SessionAgg) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
   const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) ||
     (y.elapsedMinutes ?? y.minutes) - (x.elapsedMinutes ?? x.minutes) || y.minutes - x.minutes ||
     recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
@@ -64,6 +73,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
     ...(a.historyOnly && b.historyOnly && { historyOnly: true }),
     ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
+    ...(trace.stretchPrompts !== undefined && { stretchPrompts: trace.stretchPrompts }),
     ...(trace.start && { start: trace.start }),
     ...(trace.activity && { activity: [...trace.activity] }),
     ...(trace.elapsedMinutes !== undefined && { elapsedMinutes: trace.elapsedMinutes }),

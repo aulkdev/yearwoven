@@ -4,6 +4,7 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { derive } from '../../src/core/derive.js'
+import { parseStatsFile } from '../../src/core/parse-stats.js'
 import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
@@ -77,7 +78,7 @@ test('merge sums days, unions session ids (same session on both → once), union
   })
   expect(merged.sessions.shared).toEqual({
     first: start + 3600000, last: start + 482 * 60000, minutes: 15,
-    start: '2026-01-01T01:00', activity: [1, 1],
+    start: '2026-01-01T01:00', activity: [1, 1], stretchPrompts: 2,
     source: 'codex', project: '__proto__', prompts: 2, tools: 2, interrupts: 1,
   })
   expect(merged.projects.__proto__).toMatchObject({
@@ -229,6 +230,7 @@ test('merging a legacy duplicate preserves one coherent clock and activity witho
   record(a, 's', 5)
   record(b, 's', 5)
   const old = a.result(), current = b.result()
+  delete old.sessions.s.stretchPrompts
   delete old.sessions.s.start
   delete old.sessions.s.activity
   for (const raw of [mergeRaw(old, current), mergeRaw(current, old)])
@@ -277,6 +279,7 @@ test('splits only unattributed priced usage by local daily prompts across merged
   for (const day of Object.values(raw.days)) {
     delete day.promptsByProject
     delete day.unlinkedByModel
+    delete day.usageBySource
   }
   expect(derive(raw, table).cost.byProject.rose).toBe(12)
 })
@@ -293,4 +296,56 @@ test('a transcript takes precedence over history of the same session in either m
     expect(longestSession.lowerBound).toBeUndefined()
     expect(longestSession).toMatchObject({ minutes: 15, start: '2026-01-01T00:00', activity: [1, 0] })
   }
+})
+
+test('daily estimates follow their own source across machines and preserve legacy pools', () => {
+  const a = builder(), b = builder()
+  const usage = { ...tokens, input: 12_000_000 }
+  const cache = { source: 'claude-code', kind: 'assistant', sessionKey: 'cache', ts: start, model: 'm', tokens: usage } as const
+  a.add(cache)
+  b.add({ kind: 'prompt', ts: start, sessionKey: 'a', source: 'claude-code', project: 'codex', historyOnly: true })
+  b.add({ kind: 'prompt', ts: start, sessionKey: 'b', source: 'codex', project: 'rose' })
+  const table = { asOf: '', models: [{ match: '^m$', source: 'test', input: 1, output: 0, cacheRead: 0, cacheWrite: 0 }] }
+  const claudeOnly = derive(mergeRaw(a.result(), b.result()), table)
+  expect(claudeOnly.cost).toMatchObject({ usd: 12, byProject: { codex: 12, rose: 0 } })
+  expect(claudeOnly.projects.find(p => p.label === 'rose')?.costEstimated).toBe(false)
+  a.add({ ...cache, source: 'codex', sessionKey: 'other', tokens: { ...tokens, input: 3_000_000 } })
+  for (const raw of [mergeRaw(a.result(), b.result()), mergeRaw(b.result(), a.result())]) {
+    const file = parseStatsFile(JSON.parse(JSON.stringify(createStatsFile(raw, 'test'))))
+    const { cost } = derive(file.raw, table)
+    expect.soft(cost.byProject).toEqual({ codex: 12, rose: 3 })
+    expect(Object.values(cost.byProject).reduce((a, b) => a + b)).toBe(cost.usd)
+  }
+  const legacy = structuredClone(a.result())
+  const day = legacy.days[date]
+  delete day.usageBySource
+  day.promptsByProject = { rose: 2, codex: 1 }
+  day.unlinkedByModel = { m: { ...tokens, input: 15_000_000 } }
+  legacy.projects = b.result().projects
+  expect(derive(parseStatsFile(createStatsFile(legacy, 'test')).raw, table).cost.byProject).toEqual({ rose: 10, codex: 5 })
+  expect(derive(mergeRaw(legacy, mergeRaw(a.result(), b.result())), table).cost.byProject).toEqual({ rose: 13, codex: 17 })
+})
+
+test('stats validation checks sources, project labels and token counts inside daily estimates', () => {
+  const b = builder()
+  record(b, 's', 2)
+  const file = createStatsFile(b.result(), 'test')
+  for (const usageBySource of [{ other: {} }, { codex: { promptsByProject: { missing: 1 } } },
+    { codex: { promptsByProject: { ['__proto__']: -1 } } },
+    { 'claude-code': { unlinkedByModel: { m: { ...tokens, input: -1 } } } }]) {
+    const day = { ...file.raw.days[date], usageBySource }
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...file.raw, days: { [date]: day } } })).toThrow(/Incomplete/)
+  }
+})
+
+test('a merged dial keeps the prompt count of its winning stretch', () => {
+  const a = builder(), b = builder()
+  const event = { kind: 'prompt', sessionKey: 's', source: 'codex', ts: start } as const
+  for (let i = 0; i < 4; i++) a.add(event)
+  for (const min of [0, 600, 615]) b.add({ ...event, ts: start + min * 60000 })
+  const raw = mergeRaw(a.result(), b.result())
+  expect(raw.sessions.s.prompts).toBe(4)
+  expect(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({
+    minutes: 15, prompts: 2, start: '2026-01-01T10:00', activity: [1, 1],
+  })
 })

@@ -435,22 +435,35 @@ test('the session thread counts up, shimmers and settles to the reduced-motion s
     const words: string[] = []
     const paint = ctx.fillText.bind(ctx)
     ctx.fillText = (...args) => { if (args[0].length > 1) words.push(args[0]); paint(...args) }
+    // The thread uses equal time steps. Inspect its actual path separately
+    // from the duration counter, which can still animate over a finished dial.
+    const lineTo = ctx.lineTo.bind(ctx)
+    let segments = 0
+    ctx.lineTo = (x, y) => { segments++; lineTo(x, y) }
     const draw = renderer(card, 1080, false)
     const frame = (ms: number) => {
+      segments = 0
       words.length = 0
       draw(ctx, ms, null)
       return canvas.toDataURL()
     }
-    frame(1000)
-    const middle = words.slice()
-    const complete = frame(2000)
-    const shine = frame(2300)
-    const final = frame(2600)
+    frame(1250)
+    const middle = words.slice(), halfway = segments
+    frame(2200)
+    const winding = words.slice(), late = segments
+    const complete = frame(2500)
+    const full = segments
+    const shine = frame(2800)
+    const final = frame(card.scene.introMs)
     words.length = 0
     renderSquare(card.scene, card.vm, canvas)
-    return { middle, words, shimmer: shine !== complete && shine !== final, settled: canvas.toDataURL() === final }
+    return { middle, winding, words, halfway, late, full, shimmer: shine !== complete && shine !== final, settled: canvas.toDataURL() === final }
   })
-  expect(result.middle).toContain('15h 36m')
+  expect(result.halfway / result.full).toBeCloseTo(.75, 2)
+  expect(result.late).toBeGreaterThan(result.halfway)
+  expect(result.late).toBeLessThan(result.full)
+  expect(result.middle).toContain('23h 24m')
+  expect.soft(result.winding).not.toContain('31h 12m')
   expect(result.words).toEqual(expect.arrayContaining(['31h 12m', '23:10', '06:22', 'Your longest session']))
   expect(result.words.join(' ')).not.toContain('paper-kite')
   expect(result.shimmer).toBe(true)
@@ -464,6 +477,7 @@ test('Reveal fits cost rows, dollar amounts and the attribution note on small sc
     const { buildStory, loadYearbook, renderer } = window.squareTest
     const book = loadYearbook()
     book.stats.cost.usd = 26000
+    book.stats.projects[0].costEstimated = true
     book.stats.cost.byModel = { 'a-long-model-name-that-may-require-truncation': 21000, middle: 4968, last: 32 }
     const card = buildStory(book, { mode: 'reveal', showCost: true, hiddenTopics: [], hiddenProjects: [] })
       .find(c => c.scene.id === 'fuel')!
@@ -482,6 +496,7 @@ test('Reveal fits cost rows, dollar amounts and the attribution note on small sc
     expect(row).toContain('Not linked to a project · $25,896')
     expect(row).toContain('· $21,000')
     expect(row).toContain('last · $32.00')
+    expect(row).toContain('≈ includes estimates from daily usage')
     expect(row).toContain('Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)')
   }
 })
