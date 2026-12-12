@@ -2,7 +2,7 @@ import { GlyphCanvas } from '../canvas.js'
 import type { Grid } from './grid.js'
 import { colours, MONTHS, RAMP, TEXT } from './palette.js'
 
-export type Intro = 'sweep' | 'fillHours' | 'roll' | 'resolve' | 'rise'
+export type Intro = 'sweep' | 'fillHours' | 'roll' | 'resolve' | 'rise' | 'settled'
 interface Options { reducedMotion: boolean; seed: number }
 const noise = '·:;+=*#%@<>/\\|{}[]~^'
 
@@ -21,9 +21,10 @@ export class WovenAnimator {
   private readonly sparks: Uint8Array
   private readonly next: () => number
   private readonly canvas: GlyphCanvas
+  private origin?: { x: number; y: number }
   private complete = false
 
-  constructor(private readonly grid: Grid, intro: Intro, private readonly opts: Options) {
+  constructor(private readonly grid: Grid, private readonly intro: Intro, private readonly opts: Options) {
     const { cells, cols, rows } = grid
     this.canvas = new GlyphCanvas(grid)
     this.base = new Uint8Array(cells.length)
@@ -42,7 +43,7 @@ export class WovenAnimator {
       }
     })
     this.settle()
-    if (!opts.reducedMotion) {
+    if (!opts.reducedMotion && intro !== 'settled') {
       this.complete = false
       this.frame(0, null)
     }
@@ -63,7 +64,8 @@ export class WovenAnimator {
   }
 
   frame(tMs: number, pointer: { x: number; y: number } | null) {
-    if (this.opts.reducedMotion) return
+    if (this.opts.reducedMotion || this.intro === 'settled') return
+    if (pointer) this.origin = pointer
     const t = tMs / 1000
     const sweep = Math.min(1, t / 2.6)
     this.complete = sweep === 1
@@ -71,8 +73,8 @@ export class WovenAnimator {
     const scale = 1080 / (cols * cellW)
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i]
-      const d = pointer ? Math.hypot(c.x - pointer.x, c.y - pointer.y) * scale : Infinity
-      const target = d < 160 ? (1 - d / 160) ** 1.5 : 0
+      const d = this.origin ? Math.hypot(c.x - this.origin.x, c.y - this.origin.y) * scale : Infinity
+      const target = pointer && d < 160 ? (1 - d / 160) ** 1.5 : 0
       c.heat += (target - c.heat) * (target > c.heat ? .18 : .06)
       const base = this.base[i]
       if (!c.on) {
@@ -95,14 +97,15 @@ export class WovenAnimator {
 
       c.alpha = c.opacity
       c.color = colours[c.ink].shades[0]
-      const local = (sweep - c.frac) * 14
+      // Reserve the last fourteenth for the final cells to finish resolving.
+      const local = sweep * 14 - c.frac * 13
       if (t <= 0 || local < 0) {
         c.ch = ' '
       } else if (!this.complete && local < 1) {
         c.ch = noise[Math.floor(this.next() * noise.length)]
         c.alpha *= .5 + .5 * local
       } else if (c.heat > .03) {
-        const wave = Math.sin(t * 7 - (pointer ? d : 0) * .055)
+        const wave = Math.sin(t * 7 - d * .055)
         const pulse = wave * c.heat
         c.ch = RAMP[Math.max(1, Math.min(9, Math.round(base + pulse * 4 + c.heat * 1.5)))]
         c.color = colours[c.ink].lighten(Math.max(0, pulse) * .45)

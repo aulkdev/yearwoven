@@ -198,3 +198,31 @@ test('the 160 px falloff and wave phase scale with canvas size', () => {
     expect(c.color).toBe('rgb(255,126,94)')
   }
 })
+
+test('all arts accept empty data and reserve a valid calm rectangle', () => {
+  for (const art of Object.values(arts)) {
+    const grid = art(vm({}), 1080)
+    animate(grid).settle()
+    const { x, y, w, h } = grid.calm
+    expect(Math.min(x, y, w, h, 1080 - x - w, 1080 - y - h)).toBeGreaterThanOrEqual(64)
+  }
+})
+
+test('malformed dates and absent labels do not break a frame', () => {
+  for (const from of ['2026-99-01', 'bad-date', '2026-00-01'])
+    animate(arts.wave(vm({ eras: [{ from }] }), 1080)).settle()
+  expect(arts.constellation(vm({ projects: [{}] }, 'reveal'), 1080).labels).toEqual([])
+})
+
+test('late cells finish their arrival and cooling keeps the last wave origin', () => {
+  const grid = year()
+  const a = animate(grid)
+  const c = on(grid).find(cell => cell.frac > .99)!
+  a.frame(2599, null)
+  expect(c.alpha).toBeGreaterThan(.99)
+  const pointer = { x: c.x + 80, y: c.y }
+  a.frame(2800, pointer)
+  a.frame(1000 * (6.5 * Math.PI + 80 * .055) / 7, null)
+  expect(c.color).not.toBe(MONTHS[c.ink])
+  expect(c.heat).toBeCloseTo(.18 * .5 ** 1.5 * .94)
+})

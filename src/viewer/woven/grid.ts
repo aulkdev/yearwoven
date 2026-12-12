@@ -72,7 +72,10 @@ export function grid(size: number, calm: Rect, paint: (c: Cell, u: number, v: nu
         on: false, heat: 0, spark: 0, ch: ' ', density: 0, ink: 12,
         color: colours[12].shades[0], opacity: .07, alpha: .07,
       }
-      paint(c, u, v)
+      // Leave space for full glyph bounds around copy and the common footer.
+      const behindText = u >= calm.x - .01 && u <= calm.x + calm.w + .01 &&
+        v >= calm.y - .014 && v <= calm.y + calm.h + .014
+      if (!behindText && v < .89) paint(c, u, v)
       cells.push(c)
     }
   }

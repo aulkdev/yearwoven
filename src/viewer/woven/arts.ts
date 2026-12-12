@@ -1,51 +1,87 @@
+import type { SceneId } from '../../core/viewmodel.js'
 import { angle, grid, mark, month, type ArtFn } from './grid.js'
 
 const centre = { x: .32, y: .37, w: .36, h: .26 }
 const above = { x: .08, y: .1, w: .84, h: .3 }
 
-const fingerprint: ArtFn = ({ data }, size) => {
+// The type layer shares the art's actual reservation, including wider hero layouts.
+export function reservation(id: SceneId) {
+  switch (id) {
+    case 'cover': return centre
+    case 'rhythm': return { ...above, h: .17 }
+    case 'title': return { x: .08, y: .25, w: .84, h: .46 }
+    case 'summary': case 'fuel': return { x: .12, y: .24, w: .76, h: .47 }
+    case 'rapidFire': return { ...above, h: .38 }
+    default: return above
+  }
+}
+
+const fingerprint: ArtFn = ({ id, data }, size) => {
   const daily = (data.daily ?? []) as number[]
   const peak = Math.max(1, ...daily)
   const leap = daily.length === 366
-  return grid(size, centre, (c, u, v) => {
+  const highlight = data.highlight
+  return grid(size, reservation(id), (c, u, v) => {
+    const dy = id === 'bigOne' ? v - .65 : v - .5
+    const turn = angle(u - .5, dy)
+    c.day = Math.floor(turn * 365)
     c.sparkMonth = month(c.day, leap)
     // Keep 365 angular bins. In leap years the last ray spans both final days.
+    const r = Math.hypot(u - .5, dy)
+    if (id === 'bigOne' && typeof highlight === 'number' && r > .09 && r < .24) {
+      // A single day is narrower than a glyph. Include cells within one
+      // half diagonal of the ray, including those across the January seam.
+      const delta = Math.abs(turn - (highlight + .5) / 365)
+      if (Math.min(delta, 1 - delta) * 2 * Math.PI * r < .014) {
+        mark(c, month(highlight, leap), 1)
+        return
+      }
+    }
     const count = daily[c.day] + (leap && c.day === 364 ? daily[365] : 0)
     if (!count) return
     const activity = Math.min(1, count / peak)
-    const r = Math.hypot(u - .5, v - .5)
-    if (r > .23 && r < .23 + .03 + activity * .22) mark(c, c.sparkMonth, activity)
+    if (id === 'bigOne') {
+      if (r > .09 && r < .13 + activity * .09) mark(c, 12, activity, .22)
+    } else if (r > .23 && r < .26 + activity * .22) mark(c, c.sparkMonth, activity)
   })
 }
 
-const clock: ArtFn = ({ data }, size) => {
+const clock: ArtFn = ({ id, data }, size) => {
   const hours = (data.hours ?? []) as number[]
   const [start, end] = (data.peakHours ?? [0, 0]) as number[]
   const max = Math.max(1, ...hours)
-  return grid(size, { ...above, h: .17 }, (c, u, v) => {
-    const dx = u - .5, dy = v - .615
+  const hero = id === 'title'
+  return grid(size, reservation(hero ? 'title' : 'rhythm'), (c, u, v) => {
+    const dx = u - .5, dy = v - (hero ? .48 : .615)
     const turn = angle(dx, dy)
     c.hour = Math.floor(turn * 24)
     c.day = Math.floor(turn * 365)
     c.sparkMonth = month(c.day)
     const strength = hours[c.hour] / max
-    if (Math.hypot(dx, dy) < .31 * strength) {
+    if (hero && strength && Math.hypot(dx, dy) < .3 + .2 * strength) {
+      mark(c, Math.floor(c.hour / 2), strength)
+    } else if (!hero && Math.hypot(dx, dy) < .31 * strength) {
       const peak = (c.hour - start + 24) % 24 < (end - start + 24) % 24
       mark(c, peak ? 0 : 12, strength, peak ? 1 : .22)
     }
   })
 }
 
-const wave: ArtFn = ({ data }, size) => {
-  const items = (data.eras ?? data.topics ?? data.lines ?? []) as { from?: string; count?: number }[]
+const wave: ArtFn = ({ id, data }, size) => {
+  let items = (data.eras ?? data.topics ?? data.lines ?? []) as { from?: string; count?: number }[]
+  if (!items.length && id === 'explored' && data.sessions) items = [{ count: Number(data.sessions) }]
   const max = Math.max(1, ...items.map(item => item.count ?? 1))
   const bands = items.map((item, i) => ({
-    ink: item.from ? Number(item.from.slice(5, 7)) - 1 : Math.floor(i * 12 / items.length),
+    ink: typeof item.from === 'string'
+      ? Math.min(11, Math.max(0, Math.trunc(Number(item.from.slice(5, 7)) || 1) - 1))
+      : (Math.floor(i * 12 / items.length) + Number(data.index ?? 0) * 3) % 12,
     weight: item.count === undefined ? .65 : item.count / max,
   }))
-  return grid(size, above, (c, u, v) => {
+  const burst = id === 'rapidFire'
+  return grid(size, burst ? reservation(id) : above, (c, u, v) => {
+    if (burst) u += Number(data.index ?? 0) * .19
     const drift = .055 * Math.sin(7 * u) + .025 * Math.sin(15 * u)
-    const position = (v - .525 - drift) / .32 * bands.length
+    const position = (v - (burst ? .575 : .525) - drift) / (burst ? .26 : .32) * bands.length
     const i = Math.floor(position)
     const band = bands[i]
     if (!band) return
@@ -55,18 +91,19 @@ const wave: ArtFn = ({ data }, size) => {
 }
 
 const bars: ArtFn = ({ data }, size) => {
-  const months = (data.months ?? Array(12).fill(0)) as number[]
-  if (!data.months && Array.isArray(data.daily)) {
+  const values = (data.bars ?? data.months ?? Array(12).fill(0)) as number[]
+  const columns = data.bars ? values.length : 12
+  if (!data.bars && !data.months && Array.isArray(data.daily)) {
     const daily = data.daily as number[]
-    daily.forEach((value, i) => { months[month(i, daily.length === 366)] += value })
+    daily.forEach((value, i) => { values[month(i, daily.length === 366)] += value })
   }
-  const max = Math.max(1, ...months)
+  const max = Math.max(1, ...values)
   return grid(size, above, (c, u, v) => {
-    const col = u * 12
+    const col = u * columns
     const i = Math.floor(col)
-    const height = months[i] / max
+    const height = values[i] / max
     const y = .9 - v
-    if (Math.abs(col - i - .5) < .4 && y >= 0 && y < height * .46) mark(c, i, height)
+    if (Math.abs(col - i - .5) < .4 && y >= 0 && y < height * .46) mark(c, Math.floor(i * 12 / columns), height)
   })
 }
 
@@ -122,9 +159,9 @@ const constellation: ArtFn = ({ data, mode }, size) => {
     }
   })
   if (projects) {
-    result.labels = clouds.map(({ x, y, r }, i) => ({
+    result.labels = clouds.flatMap(({ x, y, r }, i) => projects[i]?.label ? [{
       text: projects[i].label, x: x * size, y: (y + .85 * r) * size, maxWidth: 1.6 * r * size,
-    }))
+    }] : [])
   }
   return result
 }

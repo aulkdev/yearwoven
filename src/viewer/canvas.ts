@@ -6,6 +6,27 @@ for (const { shades } of colours) {
   for (const colour of shades) if (!ids.has(colour)) ids.set(colour, ids.size)
 }
 
+// A fixed paper texture keeps settled frames identical across replays.
+let paper: CanvasPattern | null
+function paperTexture(ctx: CanvasRenderingContext2D) {
+  if (paper) return paper
+  const tile = document.createElement('canvas')
+  tile.width = tile.height = 128
+  const surface = tile.getContext('2d')!
+  surface.fillStyle = PAPER
+  surface.fillRect(0, 0, tile.width, tile.height)
+  const pixels = surface.getImageData(0, 0, tile.width, tile.height)
+  let seed = 7919
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    seed = Math.imul(1664525, seed) + 1013904223
+    const grain = (seed >>> 29) - 3
+    for (let channel = 0; channel < 3; channel++) pixels.data[i + channel] += grain
+  }
+  surface.putImageData(pixels, 0, 0)
+  paper = ctx.createPattern(tile, 'repeat')
+  return paper ?? PAPER
+}
+
 // Reuse linked lists of cell indices. Only visit colours used in this frame.
 export class GlyphCanvas {
   private readonly heads = new Int32Array(ids.size).fill(-1)
@@ -33,7 +54,7 @@ export class GlyphCanvas {
 
     ctx.save()
     ctx.globalAlpha = 1
-    ctx.fillStyle = PAPER
+    ctx.fillStyle = paperTexture(ctx)
     ctx.fillRect(0, 0, cols * cellW, rows * cellH)
     ctx.font = this.font
     ctx.textAlign = 'center'
@@ -55,6 +76,7 @@ export class GlyphCanvas {
       ctx.globalAlpha = .6
       for (let i = 0; i < labels.length; i++) {
         const label = labels[i]
+        if (!label.text) continue
         ctx.fillText(label.text, label.x, label.y, label.maxWidth)
       }
     }

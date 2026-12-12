@@ -1,0 +1,73 @@
+:root {
+  color-scheme: dark;
+  background: #070706;
+  color: #f3eee4;
+  font: 14px "Geist Mono", monospace;
+  accent-color: #ff9e4a;
+}
+[hidden] { display: none }
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100svh; display: grid; place-items: center }
+main { width: min(94vw, max(320px, 100svh - 176px), 900px); padding: 14px 0 }
+header, nav, form, .switch, label, #progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header { justify-content: space-between; margin-bottom: 20px }
+strong, h2 { font: 800 24px "Bricolage Grotesque", sans-serif; letter-spacing: -.04em }
+strong span { color: #ff9e4a }
+button {
+  background: transparent;
+  border: 1px solid #49453f;
+  border-radius: 30px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 14px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:enabled:hover { border-color: #ff9e4a; color: #ff9e4a }
+button:disabled { opacity: .4; cursor: default }
+.switch { border-radius: 30px; background: #26241f; gap: 0; padding: 3px }
+.switch button { border-color: transparent; min-height: 34px }
+.switch button[aria-pressed=true], form button:last-child { background: #f3eee4; color: #0d0c0b }
+#progress { gap: 4px; margin-bottom: 10px }
+#progress span { flex: 1; background: #39342e; border-radius: 2px; overflow: hidden }
+#progress i { display: block; height: 3px; background: #ff9e4a; transform-origin: left }
+canvas {
+  display: block;
+  width: 100%;
+  border-radius: 18px;
+  background: #0d0c0b;
+  touch-action: manipulation;
+  user-select: none;
+  cursor: pointer;
+}
+nav { margin-top: 14px; flex-wrap: wrap }
+#previous, #next { font-size: 20px; padding: 0 }
+#position { margin: 0 auto 0 6px; color: #b7afa4 }
+label { min-height: 40px; cursor: pointer; overflow-wrap: anywhere }
+input { width: 17px; height: 17px; flex: none }
+dialog {
+  background: #1b1916;
+  color: inherit;
+  border: 1px solid #49453f;
+  border-radius: 20px;
+  width: min(92vw, 430px);
+  padding: 24px;
+  line-height: 1.6;
+}
+dialog::backdrop { background: #000b }
+form { margin-top: 24px; justify-content: flex-end }
+fieldset { border: none; padding: 12px 0 }
+legend { color: #ff9e4a }
+@media (max-width: 500px) {
+  :root { font-size: 12px }
+  button { padding: 0 10px }
+  strong { font-size: 21px }
+  nav { gap: 4px }
+  #position { display: none }
+  nav label { margin-left: auto }
+}
