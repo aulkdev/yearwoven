@@ -131,3 +131,21 @@ export function personaParts(text: string) {
   const [persona, edition] = text.split(/ (?=\(Claude \+ Codex edition\)$)/)
   return { persona, edition: edition?.slice(1, -1) }
 }
+
+// An empty result goes through the same recorded fallback as a rejected public string.
+export function interpolate(line: string, values: Map<string, number>, stat?: string) {
+  if (/\p{N}/u.test(line)) return ''
+  let used = false
+  let valid = true
+  const text = line.replace(/\{([^{}]+)\}/g, (_, key: string) => {
+    const name = key === 'stat' && stat ? stat : key
+    const value = values.get(name)
+    if (value === undefined || (stat !== undefined && stat !== name)) {
+      valid = false
+      return ''
+    }
+    used = true
+    return number(value)
+  })
+  return valid && (stat === undefined || used) && !/[{}]/.test(text) ? text : ''
+}

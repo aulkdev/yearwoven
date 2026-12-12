@@ -1,3 +1,4 @@
+import { apply } from './apply.js'
 import { digest } from './digest.js'
 import { buildDefaults, parseArgs, usage, UsageError } from './args.js'
 import { build } from './build.js'
@@ -28,9 +29,9 @@ async function main(argv: string[]) {
     case 'merge':
       await merge(args)
       return 0
-    default:
-      console.error(`yearwoven ${args.command}: not implemented yet`)
-      return 2
+    case 'apply':
+      await apply(args)
+      return 0
   }
 }
 

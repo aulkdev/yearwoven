@@ -10,7 +10,7 @@ import { resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
-async function identities() {
+export async function identities() {
   const redact = [userInfo().username]
   for (const key of ['user.name', 'user.email']) {
     try {

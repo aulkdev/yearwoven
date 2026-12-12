@@ -25,7 +25,7 @@ async function readYearbook(path: string): Promise<Yearbook> {
   return book as Yearbook
 }
 
-async function fromStats(paths: string[]): Promise<Yearbook> {
+export async function fromStats(paths: string[]): Promise<Yearbook> {
   if (!paths.length) {
     paths = [collectPath(new Date().getFullYear())]
     console.error('Using default stats file: ' + paths[0])

@@ -1,6 +1,6 @@
-import { copy, fallbackTitle, number, rapidKicker, rapidLines } from './copy.js'
+import { copy, fallbackTitle, interpolate, number, rapidKicker, rapidLines } from './copy.js'
 import { statValues } from './stat-values.js'
-import { guardPublic, mentions } from './public-guard.js'
+import { guardContext, guardPublic, mentions } from './public-guard.js'
 import type { Stats, ToolCategory } from './types.js'
 import type { Yearbook } from './yearbook.js'
 
@@ -35,24 +35,6 @@ function transcriptCoverage({ meta, stats }: Yearbook) {
     if (c.transcriptFrom > since) since = c.transcriptFrom
   }
   return { available: true, note: since > `${meta.year}-01-31` ? copy.since(since) : undefined }
-}
-
-// An empty result goes through the same recorded fallback as a rejected public string.
-function interpolate(line: string, values: Map<string, number>, stat?: string) {
-  if (/\p{N}/u.test(line)) return ''
-  let used = false
-  let valid = true
-  const text = line.replace(/\{([^{}]+)\}/g, (_, key: string) => {
-    const name = key === 'stat' && stat ? stat : key
-    const value = values.get(name)
-    if (value === undefined || (stat !== undefined && stat !== name)) {
-      valid = false
-      return ''
-    }
-    used = true
-    return number(value)
-  })
-  return valid && (stat === undefined || used) && !/[{}]/.test(text) ? text : ''
 }
 
 function toolBars(s: Stats) {
@@ -104,12 +86,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   for (const t of e?.topics ?? []) {
     if (mentions(t.label, o.hiddenTopics)) hidden.push(...t.match)
   }
-  const ctx = {
-    projectLabels: [...new Set([
-      ...s.projects.map(p => p.label), ...Object.keys(s.cost.byProject), s.longestSession.project ?? '',
-    ])],
-    extraTerms: [...hidden, ...(e?.topics.flatMap(t => [t.label, ...t.match]) ?? [])],
-  }
+  const ctx = guardContext(s, e, hidden)
   const visible = (text: string) => !mentions(text, hidden)
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
   const transcript = transcriptCoverage(y)

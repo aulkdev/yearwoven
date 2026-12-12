@@ -1,4 +1,15 @@
+import type { Enrichment, Stats } from './types.js'
+
 export interface GuardContext { projectLabels: string[]; extraTerms: string[] }
+
+export function guardContext(s: Stats, e: Enrichment | undefined, hidden: string[]): GuardContext {
+  return {
+    projectLabels: [...new Set([
+      ...s.projects.map(p => p.label), ...Object.keys(s.cost.byProject), s.longestSession.project ?? '',
+    ])],
+    extraTerms: [...hidden, ...(e?.topics.flatMap(t => [t.label, ...t.match]) ?? [])],
+  }
+}
 
 const lookalikes = new Map<string, string>()
 for (const [latin, variants] of Object.entries({

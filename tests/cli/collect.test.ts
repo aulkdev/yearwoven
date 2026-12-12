@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
 import { makeCodexFixture } from '../../fixtures/gen/codex.js'
 import { parseArgs } from '../../src/cli/args.js'
+import { buildViewModel } from '../../src/core/viewmodel.js'
 import { derive } from '../../src/core/derive.js'
 import { defaultPricing } from '../../src/core/pricing.js'
 import { readStatsFile } from '../../src/core/stats-file.js'
@@ -141,12 +142,7 @@ test('unknown flag → usage + exit 2', () => {
   }
 })
 
-test('future commands and repeatable imports report their specific usage errors', () => {
-  for (const args of [
-    ['apply', 'e', '--stats', 's', '--out', 'y'],
-  ]) {
-    expect(cli(...args)).toEqual({ status: 2, stderr: 'yearwoven ' + args[0] + ': not implemented yet\n' })
-  }
+test('repeatable imports report their specific usage error', () => {
   expect(cli(...collect, '--import', 'a.zip', '--import', 'b.json')).toEqual({
     status: 2, stderr: 'imports arrive in a later version\n',
   })
@@ -231,4 +227,46 @@ test('digest uses human prompts, local identity redaction, default path and kind
   await writeFile(join(home, 'extra.json'), JSON.stringify({ ...digest, statKeys: ['private'], extra: 'private' }))
   expect(cli('merge', 'extra.json', '--out', 'clean.json').status).toBe(0)
   expect(await readFile(join(home, 'clean.json'), 'utf8')).not.toContain('private')
+})
+
+test('apply counts local prompts, merges stats, reports drops privately and writes a yearbook', async () => {
+  await cp(claude.dir, join(home, '.claude'), { recursive: true })
+  await writeFile(join(home, 'gitconfig'), '[user]\n name = SyntheticName\n')
+  expect(cli(...collect, '--out', 'local/a.json').status).toBe(0)
+  expect(cli(...collect, '--claude-dir', 'missing', '--codex-dir', codex.dir, '--out', 'b.json').status).toBe(0)
+  await cp(codex.dir, join(home, '.codex'), { recursive: true })
+  const second = await readStatsFile(join(home, 'b.json'))
+  await writeFile(join(home, 'b.json'), JSON.stringify({ ...second, machine: 'second' }))
+  await writeFile(join(home, 'enrichment.json'), JSON.stringify({
+    schemaVersion: 1, eras: [], rapidFire: [],
+    topics: [null, { category: 'Learning', label: 'Review', match: ['check'], count: 100 },
+      { category: 'SyntheticName', label: 'Feedback', match: ['thanks'] }],
+    title: { text: 'SyntheticName', why: { public: 'Made progress', reveal: 'Well done' } },
+  }))
+  const args = ['apply', 'enrichment.json', '--stats', 'local/a.json', '--stats', 'b.json']
+  const result = cli(...args)
+  expect(result.status).toBe(0)
+  expect(result.stderr).toContain('title.text')
+  expect(result.stderr).toContain('topics[2].category')
+  expect(result.stderr).toContain('yearwoven build --yearbook local/yearbook.json --open')
+  const json = await readFile(join(home, 'local/yearbook.json'), 'utf8')
+  expect(json + result.stderr).not.toMatch(/SyntheticName|Please check this/)
+  expect(JSON.parse(json)).toMatchObject({
+    kind: 'yearwoven.yearbook', meta: { year: 2026, machines: 2 }, stats: { sessions: 5 },
+    enrichment: { topics: [{ category: 'Learning', count: 2 }, { category: 'Other interests' }] },
+  })
+  const options = { hiddenTopics: [], hiddenProjects: [], showCost: true }
+  const book = JSON.parse(json)
+  const ranking = (mode: 'public' | 'reveal') =>
+    buildViewModel(book, { ...options, mode }).find(scene => scene.id === 'topTopics')
+  expect(ranking('public')?.coverageNote).toBe("Topics counted on this machine's data")
+  expect(ranking('public')?.data.rows).toContainEqual({ label: 'Learning', value: 2 })
+  expect(ranking('reveal')?.data.rows).toContainEqual({ label: 'Review', value: 2 })
+  expect(cli(...args, '--out', 'custom/y.json').status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'custom/y.json'), 'utf8')).kind).toBe('yearwoven.yearbook')
+  await writeFile(join(home, 'enrichment.json'), '{"private-example":}')
+  const bad = cli(...args)
+  expect(bad.status).toBe(1)
+  expect(bad.stderr).not.toContain('private-example')
+  expect(await readFile(join(home, 'local/yearbook.json'), 'utf8')).toBe(json)
 })
