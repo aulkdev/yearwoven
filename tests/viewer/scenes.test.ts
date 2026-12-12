@@ -88,7 +88,7 @@ test('chart labels, edition and evidence follow the synthetic yearbook', () => {
   const crew = fallback.scene.copy(fallback.vm)
   expect(crew.headline).toEqual(['Claude Code 60%', 'Codex 40%'])
   expect(crew.labels?.map(l => l.ink)).toEqual(crew.inks)
-  expect(cardCopy('bigOne').headline).toBe('You opened the year with 8 prompts on Jan 1')
+  expect(cardCopy('bigOne').headline).toBe('Your longest session: 18 minutes.')
   expect(cardCopy('fuel').headline).toEqual(['32M tokens'])
   expect(cardCopy('title').kicker).toContain('Claude + Codex edition')
   expect(cardCopy('title').details).toEqual(['Your busiest stretch was 05:00–08:00.'])
@@ -120,7 +120,7 @@ test('landscape, portrait and square reserve space for copy, edges and bento pan
         c.x < x || c.x > x + w || c.y < y || c.y > y + h), card.vm.id).toBe(true)
       expect(labels.every(l => l.size >= 24 && l.x >= 64 && l.x <= view.w - 64 && l.y < view.footer), card.vm.id).toBe(true)
       if (card.vm.id === 'summary') {
-        expect(frames?.map(f => f.delay)).toEqual(Array.from({ length: 9 }, (_, i) => i * 80))
+        expect(frames?.map(f => f.delay)).toEqual(Array.from({ length: 10 }, (_, i) => i * 80))
         expect(new Set(frames?.map(f => f.x)).size).toBe(view.wide ? 4 : view.tall ? 2 : 3)
       }
     }
@@ -150,7 +150,7 @@ test('renderSquare resets a non-square canvas and draws the settled summary with
     painted.length = 0
     renderSquare(card.scene, card.vm, canvas as unknown as HTMLCanvasElement)
     expect([canvas.width, canvas.height]).toEqual([1080, 1080])
-    expect(painted).toEqual(expect.arrayContaining(['The Dawn Patrol Engineer', 'Top model', 'Active days', 'yearwoven']))
+    expect(painted).toEqual(expect.arrayContaining(['The Dawn Patrol Engineer', 'Top model', 'Active days', 'Tokens', '32M', 'yearwoven']))
     expect(painted.join(' ')).not.toMatch(/API list prices|Reveal on/)
   } finally {
     vi.unstubAllGlobals()
@@ -163,7 +163,7 @@ test('bento glyphs start in panel order and finish within the shared intro', () 
   const animator = new WovenAnimator(grid, scene.intro, { reducedMotion: false, seed: 7919 })
   const panels = grid.cells.filter(c => c.on)
   expect([...new Set(panels.map(c => c.delay))].sort((a, b) => Number(a) - Number(b)))
-    .toEqual(Array.from({ length: 9 }, (_, i) => i * 80))
+    .toEqual(Array.from({ length: 10 }, (_, i) => i * 80))
   animator.frame(400, null)
   expect(panels.some(c => c.delay === 0 && c.ch !== ' ')).toBe(true)
   expect(panels.filter(c => Number(c.delay) >= 400).every(c => c.ch === ' ')).toBe(true)
@@ -210,7 +210,8 @@ test('cost-off gives the remaining space to the top move across shapes', () => {
   for (const [w, h] of [[1440, 900], [390, 844], [1080, 1080]]) {
     const { frames, labels } = planCard(card, viewport(w, h))
     const panel = (name: string) => frames!.find(f => f.delay === labels.find(l => l.text === name)!.delay)!
-    expect(panel('Top move').w).toBeGreaterThan(panel('Badges').w)
+    if (w === h) expect(panel('Top move').w).toBeGreaterThan(panel('Badges').w)
+    else expect(panel('Top move').w).toBeCloseTo(panel('Badges').w)
     expect(panel('Badges').w).toBeCloseTo(panel('Active days').w)
   }
 })
@@ -248,6 +249,7 @@ test('each bento texture follows its own metric and both skies follow the person
   s.toolCategories.edit += 10000
   s.badges.pop()
   s.cost.bySource.codex += 10000
+  s.tokens.output += 100000000
   const changed = textures(book)
   for (const [label, cells] of baseline) {
     expect(cells.length, label).toBeGreaterThan(0)
@@ -265,4 +267,79 @@ test('each bento texture follows its own metric and both skies follow the person
   }
   expect(hero('The Knight of Dawn')).toEqual(hero('The Dawn Weaver'))
   expect(hero('The Yearly Day Weaver')).toEqual(hero('The Day Weaver'))
+})
+
+test('the session dial counts complete minutes, winds inward and marks measured quarters', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 1872, prompts: 4, project: 'paper-kite',
+    start: '2026-11-10T23:10', activity: [2, 0, 1, ...Array(94).fill(0), 1] }
+  const scene = () => buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const card = scene()
+  const plan = planCard(card, viewport(1080, 1080))
+  expect(plan.copy.details).toContain('You opened the year with 8 prompts on Jan 1')
+  expect(JSON.stringify(card.vm)).not.toContain('paper-kite')
+  expect(plan.dial).toBeDefined()
+  const half = arts[card.scene.art](card.vm, 540)
+  expect(half.width).toBe(540)
+  expect(half.calm.w).toBeCloseTo(plan.area.w / 2)
+  const dial = plan.dial!
+  expect(dial.knots.map(k => k.count)).toEqual([2, 1, 1])
+  expect(dial.point(1440).radius).toBeLessThan(dial.point(0).radius)
+  expect(dial.point(50).x).toBeCloseTo(dial.x)
+  expect(dial.point(50).y).toBeLessThan(dial.y)
+  const text = plan.labels.map(l => l.text)
+  expect(text).toEqual(expect.arrayContaining(['23:10', '06:22', 'Your longest session']))
+  delete book.stats.longestSession.start
+  delete book.stats.longestSession.activity
+  const legacy = planCard(scene(), viewport(1080, 1080))
+  expect(legacy.dial!.knots).toEqual([])
+  expect(legacy.labels.some(l => l.text.includes(':'))).toBe(false)
+})
+
+test('fuel details include the full dollar gap and explanation in Reveal only', () => {
+  const book = structuredClone(yearbook)
+  book.stats.cost.usd = 26000
+  book.stats.cost.byModel = { small: 8.5, large: 25991.5 }
+  book.stats.projects.forEach((p, i) => { p.costUsd = book.stats.cost.byProject[p.label] = [1000, 7000, 3000, 2000][i] })
+  const fuel = (mode: 'public' | 'reveal') => buildStory(book, { mode, hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'fuel')!
+  const { scene, vm } = fuel('reveal')
+  expect(scene.copy(vm).details).toEqual([
+    '≈ $26,000 of compute at API list prices', 'Top projects', 'bluebird · $7,000', 'inkwell · $3,000', 'lighthouse · $2,000',
+    'Not linked to a project · $13,000', 'Top models', 'large · $25,992', 'small · $8.50',
+  ])
+  expect(vm.coverageNote).toBe('Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)')
+  expect(scene.copy(fuel('public').vm).details).toEqual(['≈ $26,000 of compute at API list prices'])
+})
+
+test('tokens fit alongside every summary tile in both modes with either cost setting', () => {
+  const book = structuredClone(yearbook)
+  book.stats.tokens.total = 2100000000
+  for (const mode of ['public', 'reveal'] as const) for (const showCost of [true, false]) {
+    const card = buildStory(book, { mode, showCost, hiddenTopics: [], hiddenProjects: [] }).at(-1)!
+    for (const [w, h] of [[1440, 900], [360, 720], [1080, 1080]]) {
+      const view = viewport(w, h, w === h ? undefined : Math.min(w, h), mode === 'reveal')
+      const { frames, labels } = planCard(card, view)
+      const token = labels.find(l => l.text === 'Tokens')
+      expect(token).toBeDefined()
+      expect(labels.some(l => l.text === '2.1B' && l.delay === token!.delay)).toBe(true)
+      for (const [i, f] of frames!.entries()) {
+        expect(f.y + f.h).toBeLessThanOrEqual(view.bottom + .01)
+        expect(frames!.slice(i + 1).some(g => f.x < g.x + g.w && f.x + f.w > g.x &&
+          f.y < g.y + g.h && f.y + f.h > g.y)).toBe(false)
+      }
+    }
+  }
+})
+
+test('missing session data keeps the biggest-day scene without inventing a clock', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 0, prompts: 1 }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const plan = planCard(card, viewport(1080, 1080))
+  expect(plan.dial).toBeUndefined()
+  expect(plan.copy.headline).toBe('You opened the year with 8 prompts on Jan 1')
+  expect(plan.grid.cells.some(c => c.on && c.ink !== 12)).toBe(true)
 })

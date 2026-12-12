@@ -253,7 +253,7 @@ test('peak wraps at midnight with padded hours', () => {
 })
 
 test('session chooses units and singular after rounding', () => {
-  expect(copy.session(90)).toContain('2 hours.')
+  expect(copy.session(90)).toContain('1 hour 30 minutes.')
   expect(copy.session(59.97)).toContain('1 hour.')
   expect(copy.session(60.01)).toContain('1 hour.')
   expect(copy.session(119.99)).toContain('2 hours.')
@@ -357,4 +357,46 @@ test('history-only coverage cannot produce transcript scenes', () => {
     'claude-code': { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-03-01', transcriptTo: '2026-03-10' },
   }
   expect(ids(y)).not.toContain('topMoves')
+})
+
+test('the dial passes through numeric slots and local time while respecting project visibility', () => {
+  const y = fixture()
+  const trace = { minutes: 1872, prompts: 4, start: '2026-03-08T23:10', activity: [1, 0, 3] }
+  y.stats.longestSession = { ...trace, project }
+  const session = (o: ViewOptions) => buildViewModel(y, o).find(s => s.id === 'bigOne')!.data.longestSession
+  expect(session(options)).toEqual(trace)
+  expect(session(reveal)).toEqual(y.stats.longestSession)
+  expect(session({ ...reveal, hiddenProjects: [project] })).toEqual(trace)
+})
+
+test('fuel ranks by dollars and distinguishes missing attribution from hidden or unlisted projects', () => {
+  const y = fixture('synthetic')
+  y.stats.cost.usd = 26000
+  y.stats.cost.byModel = { first: 500, second: 19000, third: 6500 }
+  y.stats.projects.forEach((p, i) => { p.costUsd = y.stats.cost.byProject[p.label] = [1000, 7000, 3000, 2000][i] })
+  const fuel = (o: ViewOptions) => buildViewModel(y, o).find(s => s.id === 'fuel')!
+  expect(fuel(reveal).data).toMatchObject({
+    byProject: [7000, 3000, 2000, 1000].map(costUsd => ({ costUsd })),
+    byModel: [19000, 6500, 500].map(costUsd => ({ costUsd })), unlinkedUsd: 13000,
+  })
+  expect(fuel({ ...reveal, hiddenProjects: [y.stats.projects[1].label] }).data.unlinkedUsd).toBe(13000)
+  for (const o of [options, { ...reveal, showCost: false }]) {
+    expect(fuel(o).data).not.toHaveProperty('unlinkedUsd')
+    expect(fuel(o).coverageNote).toBeUndefined()
+  }
+  y.stats.projects[0].costUsd = y.stats.cost.byProject[y.stats.projects[0].label] = 11400
+  expect(fuel(reveal).data).not.toHaveProperty('unlinkedUsd')
+  expect(fuel(reveal).coverageNote).toBeUndefined()
+})
+
+test('late coverage shows the detailed range and explains retention only for Claude Code', () => {
+  const y = fixture()
+  const range = { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-11-10', transcriptTo: '2026-12-12' }
+  const note = () => buildViewModel(y, options).find(s => s.id === 'bigOne')!.coverageNote
+  y.stats.coverage = y.meta.coverage = { 'claude-code': range }
+  expect(note()).toBe('Detailed data: Nov 10 – Dec 12 (Claude Code keeps 30 days)')
+  y.stats.coverage = y.meta.coverage = { codex: { ...range, transcriptTo: undefined } }
+  expect(note()).toBe('Detailed data: Nov 10 – Dec 31')
+  y.stats.coverage['claude-code'] = { ...range, transcriptFrom: '2026-01-01' }
+  expect(note()).toBe('Detailed data: Nov 10 – Dec 12')
 })

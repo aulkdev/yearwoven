@@ -1,3 +1,5 @@
+import type { SessionTrace } from './session.js'
+
 export const sourceIds = ['claude-code', 'codex', 'claude-web', 'chatgpt'] as const
 export type SourceId = typeof sourceIds[number]
 export type PhraseKey = 'thanks' | 'please' | 'sorry' | 'wait' | 'perfect' | 'wtf' | 'lgtm' | 'again'
@@ -47,7 +49,7 @@ export interface DayAgg {
   midnightPrompt: boolean
 }
 
-export interface SessionAgg {
+export interface SessionAgg extends SessionTrace {
   historyOnly?: boolean
   interrupts?: number
   source: SourceId
@@ -112,7 +114,7 @@ export interface Stats {
   peakHours: [number, number]
   midnightDays?: number
   biggestDay: { date: string; prompts: number; activeMinutes: number }
-  longestSession: { minutes: number; prompts: number; project?: string }
+  longestSession: SessionTrace & { minutes: number; prompts: number; project?: string }
   bySource: Record<SourceId, { sessions: number; agentRuns: number; prompts: number; share: number }>
   models: { name: string; family: string; tokens: Tokens; messages: number }[]
   tokens: Tokens & { total: number }

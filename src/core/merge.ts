@@ -44,11 +44,23 @@ function mergeDay(a: DayAgg, b: DayAgg): DayAgg {
 function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // The key includes the source. Keep a known label even if one log lacks it.
   const project = [a.project, b.project].sort()[0]
+  // Keep the winning recording intact. The union of first/last can include
+  // gaps between machines and duplicate bins must not double the stitches.
+  // Compare only fields kept together. The merged prompts maximum can
+  // come from another machine and would make the choice order-dependent.
+  const recorded = (s: SessionAgg) => s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
+  const [trace] = [a, b].sort((x, y) => y.minutes - x.minutes ||
+    recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
+    (y.elapsedMinutes ?? 0) - (x.elapsedMinutes ?? 0) ||
+    String(x.activity).localeCompare(String(y.activity)))
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
     ...(a.historyOnly && b.historyOnly && { historyOnly: true }),
     ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
+    ...(trace.start && { start: trace.start }),
+    ...(trace.activity && { activity: [...trace.activity] }),
+    ...(trace.elapsedMinutes !== undefined && { elapsedMinutes: trace.elapsedMinutes }),
     minutes: Math.max(a.minutes, b.minutes), ...(project !== undefined && { project }),
   }
 }

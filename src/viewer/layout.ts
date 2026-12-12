@@ -1,3 +1,4 @@
+import type { Dial } from './woven/dial.js'
 import type { SceneVM } from '../core/viewmodel.js'
 import type { Copy } from './type.js'
 import type { Grid, Rect } from './woven/grid.js'
@@ -28,6 +29,7 @@ export interface Label {
   delay?: number
 }
 export interface Plan {
+  dial?: Dial
   grid: Grid
   area: Rect
   labels: Label[]
@@ -62,6 +64,19 @@ export function compose(vm: SceneVM, grid: Grid, view: View, copy: Copy): Plan {
     }
     const r = grid.calm
     area = { x: x + (r.x - 540) * factor, y: y + (r.y - cy) * factor, w: r.w * factor, h: r.h * factor }
+  }
+  if (id === 'fuel' && copy.details && copy.details.length > 1) {
+    const target = 160 + copy.details.length * (tall ? 44 : 32)
+    const height = Math.min(content, Math.max(area.h, target))
+    if (tall) {
+      const space = content - height
+      factor = Math.min(factor, space / 965)
+      y = top + space / 2
+      area.y = top + space
+    } else {
+      area.y = center - height / 2
+    }
+    area.h = height
   }
   const mapX = (v: number) => x + (v - 540) * factor
   const mapY = (v: number) => y + (v - cy) * factor

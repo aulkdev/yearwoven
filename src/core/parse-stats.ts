@@ -1,3 +1,4 @@
+import { validTrace } from './session.js'
 import type { RawAggregates } from './types.js'
 
 export interface StatsFile {
@@ -22,7 +23,7 @@ function hasAggregates(raw: unknown): boolean {
     && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage)
     && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && typeof day.midnightPrompt === 'boolean'
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
-    && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && typeof s.minutes === 'number')
+    && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && typeof s.minutes === 'number' && validTrace(s))
 }
 
 export function parseStatsFile(file: unknown): StatsFile {

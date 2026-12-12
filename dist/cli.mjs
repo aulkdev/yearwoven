@@ -134,7 +134,8 @@ var copy = {
   mcp: "MCP tool",
   era: (i2) => `Chapter ${number(i2 + 1)}`,
   localTopics: "Topics counted on this machine's data",
-  since: (from) => `Transcript data since ${date.format(new Date(from))}`,
+  coverage: (from, to, claude) => `Detailed data: ${date.format(new Date(from))} \u2013 ${date.format(new Date(to))}` + (claude ? " (Claude Code keeps 30 days)" : ""),
+  projectCoverage: "Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)",
   year: (year) => new Intl.NumberFormat("en-US", { useGrouping: false }).format(year),
   sessions: (n) => `${number(n)} ${n === 1 ? "session" : "sessions"}`,
   days: (n) => `${number(n)} active ${n === 1 ? "day" : "days"}`,
@@ -150,10 +151,10 @@ var copy = {
     return when === "Jan 1" ? `You opened the year with ${prompts} on Jan 1` : `${prompts} on ${when}`;
   },
   session: (minutes) => {
-    const useHours = Math.round(minutes) >= 60;
-    const amount = useHours ? Math.round(minutes / 60) : Math.round(minutes);
-    const unit = useHours ? "hour" : "minute";
-    return `Your longest session: ${number(amount)} ${unit}${amount === 1 ? "" : "s"}.`;
+    const total = Math.round(minutes);
+    const h = Math.floor(total / 60), m = total % 60;
+    const parts = [h && number(h) + (h === 1 ? " hour" : " hours"), m && number(m) + (m === 1 ? " minute" : " minutes")];
+    return `Your longest session: ${parts.filter(Boolean).join(" ") || "under a minute"}.`;
   },
   tokens: (n) => `${number(n)} tokens`,
   cost: ({ usd }) => `\u2248 ${copy.price(usd)} of compute at API list prices`,
@@ -4190,7 +4191,20 @@ function costUsd(tokens2, p) {
   return (tokens2.input * p.input + tokens2.output * p.output + tokens2.cacheWrite * p.cacheWrite + tokens2.cacheRead * p.cacheRead) / 1e6;
 }
 
+// src/core/session.ts
+var slotMs = 15 * 6e4;
+var maxSlots = 4 * 96;
+function validTrace({ start, activity: activity2, elapsedMinutes }) {
+  if (start !== void 0) {
+    if (typeof start !== "string" || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(start)) return false;
+    const time = Date.parse(start + "Z");
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 16) !== start) return false;
+  }
+  return (activity2 === void 0 || Array.isArray(activity2) && activity2.length <= maxSlots && activity2.every((n) => Number.isSafeInteger(n) && n >= 0)) && (elapsedMinutes === void 0 || typeof elapsedMinutes === "number" && Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0);
+}
+
 // src/core/stats-builder.ts
+var pad = (n) => String(n).padStart(2, "0");
 var hours = () => Array(24).fill(0);
 var emptyTokens = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
 function addTokens(target, delta) {
@@ -4230,6 +4244,7 @@ var StatsBuilder = class {
   clock;
   raw;
   times = /* @__PURE__ */ new Map();
+  promptTimes = /* @__PURE__ */ new Map();
   messages = /* @__PURE__ */ new Set();
   commits = /* @__PURE__ */ new Set();
   members = /* @__PURE__ */ new Map();
@@ -4297,12 +4312,15 @@ var StatsBuilder = class {
     const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
     if (project) this.include(project.sessions, sessionKey);
     switch (e.kind) {
-      case "prompt":
+      case "prompt": {
         day.prompts++;
         day.bySource[source4]++;
         if (hour2 < 5) day.midnightPrompt = true;
         raw.hours[hour2]++;
         session.prompts++;
+        let prompts = this.promptTimes.get(sessionKey);
+        if (!prompts) this.promptTimes.set(sessionKey, prompts = []);
+        prompts.push(ts);
         if (e.historyOnly) session.historyOnly = true;
         if (project) {
           this.include(project.days, date4);
@@ -4313,6 +4331,7 @@ var StatsBuilder = class {
           for (const key2 of phraseKeys) raw.phrases[key2] += e.phraseHits[key2] ?? 0;
         }
         break;
+      }
       case "tool": {
         const name4 = e.tool ?? "other";
         raw.tools[name4] = (raw.tools[name4] ?? 0) + 1;
@@ -4345,20 +4364,33 @@ var StatsBuilder = class {
     const slots = /* @__PURE__ */ new Map();
     for (const day of Object.values(this.raw.days)) day.minutes = 0;
     for (const [key2, times] of this.times) {
-      if (!this.raw.sessions[key2].prompts) continue;
+      const session = this.raw.sessions[key2];
+      const prompts = this.promptTimes.get(key2);
+      if (!prompts) continue;
+      const { date: date4, hour: hour2, minute } = this.clock(session.first);
+      session.start = date4 + "T" + pad(hour2) + ":" + pad(minute);
+      const elapsed = session.last - session.first;
+      const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1);
+      session.activity = Array(bins).fill(0);
+      for (const ts of prompts) {
+        const slot = Math.floor((ts - session.first) / slotMs);
+        if (slot < bins) session.activity[slot]++;
+      }
       times.sort((a, b) => a - b);
       let active = 0;
       for (let i2 = 0; i2 < times.length; i2++) {
-        const { date: date4, hour: hour2, minute } = this.clock(times[i2]);
-        const slot = hour2 * 4 + Math.floor(minute / 15);
-        slots.set(date4, (slots.get(date4) ?? 0n) | 1n << BigInt(slot));
+        const { date: date5, hour: hour3, minute: minute2 } = this.clock(times[i2]);
+        const slot = hour3 * 4 + Math.floor(minute2 / 15);
+        slots.set(date5, (slots.get(date5) ?? 0n) | 1n << BigInt(slot));
         if (!i2) continue;
         const gap = times[i2] - times[i2 - 1];
         if (gap === 0 || gap > 30 * 6e4) continue;
         active += gap;
-        this.raw.days[date4].minutes += gap / 6e4;
+        this.raw.days[date5].minutes += gap / 6e4;
       }
-      this.raw.sessions[key2].minutes = active / 6e4;
+      session.minutes = active / 6e4;
+      if (elapsed > active) session.elapsedMinutes = elapsed / 6e4;
+      else delete session.elapsedMinutes;
     }
     for (const [date4, bits2] of slots) this.raw.days[date4].slots = bits2.toString(16).padStart(24, "0");
     return this.raw;
@@ -4526,14 +4558,14 @@ function activity(raw) {
     if (date4 === covered.at(-1)) currentStreak = run2;
   }
   let longestSession = { minutes: 0, prompts: 0 };
-  for (const { source: source4, minutes = 0, prompts: prompts2, project } of Object.values(raw.sessions)) {
+  for (const { source: source4, minutes = 0, prompts: prompts2, project, start: start2, activity: activity2, elapsedMinutes } of Object.values(raw.sessions)) {
     if (prompts2 === 0) {
       bySource[source4].agentRuns++;
       continue;
     }
     bySource[source4].sessions++;
     if (minutes > longestSession.minutes || minutes === longestSession.minutes && prompts2 > longestSession.prompts)
-      longestSession = { minutes, prompts: prompts2, project };
+      longestSession = { minutes, prompts: prompts2, project, start: start2, activity: activity2, elapsedMinutes };
   }
   for (const item of Object.values(bySource)) item.share = prompts ? item.prompts / prompts : 0;
   const start = peak(raw.hours, 3);
@@ -4603,7 +4635,7 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function hasAggregates(raw) {
-  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
+  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number" && validTrace(s));
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -4897,6 +4929,8 @@ function mergeDay(a, b) {
 }
 function mergeSession(a, b) {
   const project = [a.project, b.project].sort()[0];
+  const recorded = (s) => s.activity?.reduce((sum, n) => sum + n, 0) ?? -1;
+  const [trace] = [a, b].sort((x2, y) => y.minutes - x2.minutes || recorded(y) - recorded(x2) || (x2.start ?? "Z").localeCompare(y.start ?? "Z") || (y.elapsedMinutes ?? 0) - (x2.elapsedMinutes ?? 0) || String(x2.activity).localeCompare(String(y.activity)));
   return {
     source: a.source,
     first: Math.min(a.first, b.first),
@@ -4905,6 +4939,9 @@ function mergeSession(a, b) {
     tools: Math.max(a.tools, b.tools),
     ...a.historyOnly && b.historyOnly && { historyOnly: true },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
+    ...trace.start && { start: trace.start },
+    ...trace.activity && { activity: [...trace.activity] },
+    ...trace.elapsedMinutes !== void 0 && { elapsedMinutes: trace.elapsedMinutes },
     minutes: Math.max(a.minutes, b.minutes),
     ...project !== void 0 && { project }
   };
@@ -5073,7 +5110,7 @@ var stats = shape({
   months: list(number2, 12),
   coverage,
   biggestDay: shape({ date: dateOrEmpty, prompts: number2, activeMinutes: number2 }),
-  longestSession: shape({ minutes: number2, prompts: number2, project: optional(text) }),
+  longestSession: (v) => record2(v) && validTrace(v) && shape({ minutes: number2, prompts: number2, project: optional(text) })(v),
   bySource: keys(sourceIds, keys(["sessions", "agentRuns", "prompts", "share"], number2)),
   models: list(shape({ name: text, family: (v) => typeof v === "string" && (v === "other" || modelNames.has(v)), tokens, messages: number2 })),
   tokens: (v) => tokens(v) && shape({ total: number2 })(v),

@@ -408,7 +408,7 @@ test('transcript note clears the footer by 24 pixels in every layout', async ({ 
       const paint = ctx.fillText.bind(ctx)
       ctx.fillText = (text, x, y, width) => {
         const metrics = ctx.measureText(text)
-        if (text.startsWith('Transcript data since')) note = y + metrics.actualBoundingBoxDescent
+        if (text.startsWith('Detailed data:')) note = y + metrics.actualBoundingBoxDescent
         if (text.startsWith('make yours')) footer = y - metrics.actualBoundingBoxAscent
         paint(text, x, y, width)
       }
@@ -417,4 +417,71 @@ test('transcript note clears the footer by 24 pixels in every layout', async ({ 
     })
   })
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(24)
+})
+
+test('the session thread counts up, shimmers and settles to the reduced-motion square', async ({ page }) => {
+  await openStory(page)
+  await squares(page, 'public')
+  const result = await page.evaluate(() => {
+    const { buildStory, loadYearbook, renderer, renderSquare } = window.squareTest
+    const book = loadYearbook()
+    book.stats.longestSession = { minutes: 1872, prompts: 8, start: '2026-03-10T23:10',
+      activity: [1, 0, 3, ...Array(112).fill(0), 4], project: 'paper-kite' }
+    const card = buildStory(book, { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true })
+      .find(c => c.scene.id === 'bigOne')!
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1080
+    const ctx = canvas.getContext('2d')!
+    const words: string[] = []
+    const paint = ctx.fillText.bind(ctx)
+    ctx.fillText = (...args) => { if (args[0].length > 1) words.push(args[0]); paint(...args) }
+    const draw = renderer(card, 1080, false)
+    const frame = (ms: number) => {
+      words.length = 0
+      draw(ctx, ms, null)
+      return canvas.toDataURL()
+    }
+    frame(1000)
+    const middle = words.slice()
+    const complete = frame(2000)
+    const shine = frame(2300)
+    const final = frame(2600)
+    words.length = 0
+    renderSquare(card.scene, card.vm, canvas)
+    return { middle, words, shimmer: shine !== complete && shine !== final, settled: canvas.toDataURL() === final }
+  })
+  expect(result.middle).toContain('15h 36m')
+  expect(result.words).toEqual(expect.arrayContaining(['31h 12m', '23:10', '06:22', 'Your longest session']))
+  expect(result.words.join(' ')).not.toContain('paper-kite')
+  expect(result.shimmer).toBe(true)
+  expect(result.settled).toBe(true)
+})
+
+test('Reveal fits cost rows, dollar amounts and the attribution note on small screens and exports', async ({ page }) => {
+  await openStory(page)
+  await squares(page, 'reveal')
+  const rows = await page.evaluate(() => {
+    const { buildStory, loadYearbook, renderer } = window.squareTest
+    const book = loadYearbook()
+    book.stats.cost.usd = 26000
+    book.stats.cost.byModel = { 'a-long-model-name-that-may-require-truncation': 21000, middle: 4968, last: 32 }
+    const card = buildStory(book, { mode: 'reveal', showCost: true, hiddenTopics: [], hiddenProjects: [] })
+      .find(c => c.scene.id === 'fuel')!
+    return [[360, 640], [844, 390], [768, 768], [1080, 1080]].map(([w, h]) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')!
+      const labels: string[] = []
+      ctx.fillText = text => { if (text.length > 1) labels.push(text) }
+      renderer(card, w, true, h, w === 1080 ? undefined : Math.min(w, h))(ctx, 0, null)
+      return labels.join(' ')
+    })
+  })
+  for (const row of rows) {
+    expect(row).toContain('Not linked to a project · $25,896')
+    expect(row).toContain('· $21,000')
+    expect(row).toContain('last · $32.00')
+    expect(row).toContain('Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)')
+  }
 })

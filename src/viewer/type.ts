@@ -1,3 +1,4 @@
+import { dialPlan, drawThread, duration } from './woven/dial.js'
 import type { SceneVM } from '../core/viewmodel.js'
 import type { Scene } from './story.js'
 import type { Bounds } from './canvas.js'
@@ -15,6 +16,7 @@ export interface Copy {
   inks?: number[]
   labels?: { text: string; x: number; y: number; ink?: number; size?: number; width?: number }[]
   details?: string[]
+  detailInks?: Record<number, number>
   kicker?: string
   accent?: number
   count?: boolean
@@ -71,14 +73,23 @@ function truncate(ctx: Context, line: string, width: number) {
 // number roll and the width change, especially in the short burst cards.
 function layout(ctx: Context, vm: SceneVM, copy: Copy, area: Rect, small: number) {
   const { w: width, h: height } = area
-  const step = small + 8
-  ctx.font = labelFont(small)
+  const rows = copy.details ?? []
+  const breakdown = vm.id === 'fuel' && rows.length > 1
+  const step = breakdown ? Math.min(small + 8, Math.max(1, (height - 110) / rows.length)) : small + 8
+  const detailSize = Math.min(small, step * .82)
+  ctx.font = labelFont(detailSize)
   // Each project and its value stays on one row, leaving room for the remainder count.
   const singleRow = vm.id === 'built' || vm.id === 'fuel' || vm.id === 'crew'
-  const details = (copy.details ?? []).filter(Boolean)
+  const details = rows.filter(Boolean)
     .flatMap(line => singleRow ? [line] : wrap(ctx, line.replace(/([A-Z][a-z]{2}) (\d+)$/, '$1\u00a0$2'), width))
-    .slice(0, Math.floor((height - 110) / step))
-    .map(line => truncate(ctx, line.replaceAll('\u00a0', ' '), width))
+    .slice(0, breakdown ? undefined : Math.floor((height - 110) / step))
+    .map(line => {
+      // Preserve the dollar amount even when the name needs an ellipsis.
+      const split = breakdown ? line.lastIndexOf(' · $') : -1
+      if (split < 0) return breakdown ? line : truncate(ctx, line.replaceAll('\u00a0', ' '), width)
+      const tail = line.slice(split)
+      return truncate(ctx, line.slice(0, split), width - ctx.measureText(tail).width) + tail
+    })
   const room = height - 52 - (details.length ? 18 + details.length * step : 0)
   const variable = headlineWidth(75)
   let size = 24
@@ -106,18 +117,22 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy, area: Rect, small: number
       lines[1] = next
     }
   }
-  return { width, height, size, lines, details, x: area.x, y: area.y, step }
+  return { width, height, size, lines, details, detailSize, x: area.x, y: area.y, step }
 }
 
 export const HOLD_READ_MS = 6000
 export const RAPID_READ_MS = 5500
 
 export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: View) {
-  if (vm.coverageNote) view = { ...view, bottom: view.noteY - 38 }
+  const notes = vm.coverageNote && view.tall && vm.id === 'fuel'
+    ? vm.coverageNote.split(/ (?=\()/) : vm.coverageNote ? [vm.coverageNote] : []
+  if (notes.length) view = { ...view, bottom: view.noteY - 38 - (notes.length - 1) * 40 }
   const copy = scene.copy(vm)
   if (vm.id === 'rapidFire' && view.exporting) copy.kicker = vm.texts.heading
-  const plan = scene.art === 'board' ? boardPlan(vm, view) : compose(vm, arts[scene.art](vm, 1080), view, copy)
-  return { ...plan, copy, view, board: scene.art === 'board' }
+  const plan = scene.art === 'board' ? boardPlan(vm, view)
+    : scene.art === 'dial' && vm.data.longestSession ? dialPlan(vm, view)
+    : compose(vm, arts[scene.art](vm, 1080), view, copy)
+  return { ...plan, copy, view, notes, board: scene.art === 'board' }
 }
 
 export function defineScene(spec: Omit<Scene, 'draw' | 'holdMs' | 'introMs'>): Scene {
@@ -169,7 +184,12 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
     runs.push({ text, x, y, color, alpha, width, font: ctx.font, align: ctx.textAlign, stretch: ctx.fontStretch })
   }
   const variable = headlineWidth(100 - progress * 25)
-  if (vm.id !== 'summary') {
+  if (plan.dial) {
+    const { minutes, x, y, r } = plan.dial
+    ctx.textAlign = 'center'
+    ctx.font = headline(r * .31)
+    add(duration(minutes, ms), x, y, TEXT, 1, r * 1.03)
+  } else if (vm.id !== 'summary') {
     ctx.textAlign = align
     ctx.font = mono
     add((copy.kicker ?? vm.texts.heading).toUpperCase(), x, y + 14, TEXT, .6, box.width)
@@ -208,10 +228,12 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
       y += box.size
     }
 
-    ctx.font = mono
+    ctx.font = labelFont(box.detailSize)
     y += 18
-    for (const line of box.details) {
-      add(copy.countDetails ? countUp(line, progress) : line, x, y + step / 2, TEXT, .6, box.width)
+    for (const [i, line] of box.details.entries()) {
+      const ink = copy.detailInks?.[i]
+      add(copy.countDetails ? countUp(line, progress) : line, x, y + step / 2,
+        ink === undefined ? TEXT : MONTHS[ink], ink === undefined ? .6 : 1, box.width)
       y += step
     }
   }
@@ -224,7 +246,7 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
   }
   ctx.textAlign = 'center'
   ctx.font = labelFont(tall ? 30 : 24)
-  if (vm.coverageNote) add(vm.coverageNote, w / 2, plan.view.noteY, TEXT, .65, w - 128)
+  plan.notes.forEach((note, i) => add(note, w / 2, plan.view.noteY - (plan.notes.length - 1 - i) * 40, TEXT, .65, w - 128))
   ctx.textAlign = 'left'
   add('make yours · ', 64, footer)
   add('yearwoven', 64 + ctx.measureText('make yours · ').width, footer, TEXT, 1)
@@ -232,6 +254,7 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
   add('github.com/aulkdev/yearwoven', w - 64, footer, TEXT, .52)
 
   art?.(zones)
+  if (plan.dial) drawThread(ctx, plan.dial, ms)
   for (const panel of plan.frames ?? []) {
     ctx.globalAlpha = Math.min(1, Math.max(0, (ms - panel.delay) / 250))
     ctx.beginPath()

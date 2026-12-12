@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
+import { parseYearbook } from '../../src/core/yearbook.js'
+import { parseStatsFile } from '../../src/core/parse-stats.js'
 import { derive } from '../../src/core/derive.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 
@@ -67,7 +70,8 @@ test('uses active minutes for longest session and prompt share for sources', () 
   for (const min of [0, 30, 1440])
     b.add({ ...prompt, source: 'chatgpt', sessionKey: 'web', project: 'multi', ts: prompt.ts + min * 60000 })
   const s = stats(b)
-  expect(s.longestSession).toEqual({ minutes: 30, prompts: 3, project: 'multi' })
+  expect(s.longestSession).toMatchObject({ minutes: 30, prompts: 3, project: 'multi', elapsedMinutes: 1440 })
+  expect(s.longestSession.activity?.[96]).toBe(1)
   expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, activeMinutes: 45 })
   expect(s.bySource.chatgpt).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
   expect(s.projects.map(p => p.label)).toEqual(['multi', 'single'])
@@ -139,5 +143,44 @@ test('short and sparsely observed histories never compare overlapping growth win
     b.add(prompt)
     b.add({ ...prompt, kind: 'tool', ts: prompt.ts + 240000 })
     expect(stats(b).growth.sessionMinutes).toEqual({ early: 0, late: 0 })
+  }
+})
+
+test('the dial uses local session start and deduplicated prompts in elapsed quarter-hours', () => {
+  const b = new StatsBuilder(2026, 'Asia/Kathmandu')
+  const first = Date.UTC(2026, 0, 1, 18, 12, 42)
+  for (const min of [45, 16, 16, 15, 2, 0])
+    b.add({ ...prompt, ts: first + min * 60000, kind: min ? 'prompt' : 'tool', messageKey: String(min) })
+  const trace = { start: '2026-01-01T23:57', activity: [1, 2, 0, 1] }
+  expect(b.result().sessions.s).toMatchObject(trace)
+  expect(stats(b).longestSession).toMatchObject({ minutes: 45, prompts: 4, ...trace })
+  b.add({ ...prompt, ts: first + 384 * 900000 })
+  const longest = stats(b).longestSession
+  expect(longest.activity).toHaveLength(384)
+  expect(longest.activity!.reduce((sum, n) => sum + n)).toBe(4)
+  expect(longest.prompts).toBe(5)
+})
+
+test('stats and yearbooks accept legacy sessions and reject unsafe clocks or slot counts', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  b.add(prompt)
+  const raw = b.result()
+  const file = { kind: 'yearwoven.stats', schemaVersion: 1, machine: 'test', tool: 'test', generatedAt: '', raw }
+  const book = JSON.parse(readFileSync('fixtures/yearbook.synthetic.json', 'utf8'))
+  for (const extra of [{}, { start: '2026-01-02T03:04', activity: [0, 2] }]) {
+    const s = { ...raw.sessions.s }
+    delete s.start
+    delete s.activity
+    raw.sessions.s = { ...s, ...extra }
+    book.stats.longestSession = { minutes: 10, prompts: 1, ...extra }
+    expect(parseStatsFile(file).raw.sessions.s).toEqual(raw.sessions.s)
+    expect(parseYearbook(book).stats.longestSession).toEqual(book.stats.longestSession)
+  }
+  for (const extra of [{ start: '2026-02-29T04:30' }, { start: '2026-01-01T24:00' }, { start: 'project' },
+    { elapsedMinutes: -1 }, { elapsedMinutes: 'private' }, { activity: 'private' }, { activity: [1, -1] }, { activity: [0.5] }, { activity: Array(385).fill(0) }]) {
+    const session = { ...raw.sessions.s, ...extra }
+    book.stats.longestSession = session
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, sessions: { s: session } } })).toThrow(/Incomplete/)
+    expect.soft(() => parseYearbook(book)).toThrow(/yearbook/)
   }
 })

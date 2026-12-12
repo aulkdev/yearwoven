@@ -82,7 +82,10 @@ export const copy = {
   emoji: '✨', model: (family: string) => modelNames.get(family) ?? 'Other', category: 'Other interests', mcp: 'MCP tool',
   era: (i: number) => `Chapter ${number(i + 1)}`,
   localTopics: "Topics counted on this machine's data",
-  since: (from: string) => `Transcript data since ${date.format(new Date(from))}`,
+  coverage: (from: string, to: string, claude: boolean) =>
+    `Detailed data: ${date.format(new Date(from))} – ${date.format(new Date(to))}` +
+    (claude ? ' (Claude Code keeps 30 days)' : ''),
+  projectCoverage: 'Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)',
   year: (year: number) => new Intl.NumberFormat('en-US', { useGrouping: false }).format(year),
   sessions: (n: number) => `${number(n)} ${n === 1 ? 'session' : 'sessions'}`,
   days: (n: number) => `${number(n)} active ${n === 1 ? 'day' : 'days'}`,
@@ -99,10 +102,10 @@ export const copy = {
     return when === 'Jan 1' ? `You opened the year with ${prompts} on Jan 1` : `${prompts} on ${when}`
   },
   session: (minutes: number) => {
-    const useHours = Math.round(minutes) >= 60
-    const amount = useHours ? Math.round(minutes / 60) : Math.round(minutes)
-    const unit = useHours ? 'hour' : 'minute'
-    return `Your longest session: ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
+    const total = Math.round(minutes)
+    const h = Math.floor(total / 60), m = total % 60
+    const parts = [h && number(h) + (h === 1 ? ' hour' : ' hours'), m && number(m) + (m === 1 ? ' minute' : ' minutes')]
+    return `Your longest session: ${parts.filter(Boolean).join(' ') || 'under a minute'}.`
   },
   tokens: (n: number) => `${number(n)} tokens`,
   cost: ({ usd }: Stats['cost']): string => `≈ ${copy.price(usd)} of compute at API list prices`,

@@ -80,7 +80,9 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
   const coverage = { ...s.coverage, ...meta.coverage }
   const transcript = transcriptCoverage(coverage)
-  const note = transcript.since > meta.year + '-01-31' ? copy.since(transcript.since) : undefined
+  const note = transcript.since > meta.year + '-01-31' && transcript.until >= transcript.since
+    ? copy.coverage(transcript.since, transcript.until, coverage['claude-code']?.transcriptFrom === transcript.since)
+    : undefined
   const full = transcript.available
   const values = statValues(s, coverage)
   const scenes: SceneVM[] = []
@@ -102,6 +104,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
     const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
     if (usesTranscript && note) vm.coverageNote = note
+    if (id === 'fuel' && data.unlinkedUsd) vm.coverageNote = copy.projectCoverage
     if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count))
       vm.coverageNote = copy.localTopics
     if (guarded?.length) vm.data.guarded = guarded
@@ -200,12 +203,15 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const guarded: string[] = []
     const biggest = copy.biggest(big)
     add('bigOne', {
-      biggest, ...(full && longest.minutes >= 30 && { session: copy.session(longest.minutes) }),
+      biggest, ...(full && longest.minutes > 0 && { session: copy.session(longest.minutes) }),
       ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
     }, {
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
       ...(full && longest.minutes > 0 && { longestSession: {
         minutes: longest.minutes, prompts: longest.prompts,
+        ...(longest.start && { start: longest.start }),
+        ...(longest.activity && { activity: longest.activity }),
+        ...(longest.elapsedMinutes !== undefined && { elapsedMinutes: longest.elapsedMinutes }),
         ...(reveal && longest.project && visible(longest.project) && { project: longest.project }),
       } }),
     }, full, guarded)
@@ -246,12 +252,17 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     shares: sources.filter(s => s.prompts).map(s => ({ label: copy.share(s.source, s.share), value: s.share })),
   })
   if (s.tokens.total) {
+    // A hidden name or a project below the display cut still has attribution.
+    const linked = Object.values(s.cost.byProject).reduce((sum, usd) => sum + usd, 0)
+    const descending = (a: { costUsd: number }, b: { costUsd: number }) => b.costUsd - a.costUsd
     add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
       tokens: s.tokens.total,
       ...(cost && { costUsd: s.cost.usd, asOf: s.cost.asOf }),
       ...(cost && reveal && {
-        byProject: projects.map(p => ({ label: p.label, costUsd: p.costUsd })),
-        byModel: Object.entries(s.cost.byModel).filter(([name]) => visible(name)).map(([name, costUsd]) => ({ name, costUsd })),
+        byProject: Object.entries(s.cost.byProject).filter(([label]) => visible(label))
+          .map(([label, costUsd]) => ({ label, costUsd })).sort(descending),
+        ...(linked < .9 * s.cost.usd && { unlinkedUsd: s.cost.usd - linked }),
+        byModel: Object.entries(s.cost.byModel).filter(([name]) => visible(name)).map(([name, costUsd]) => ({ name, costUsd })).sort(descending),
         unpriced: s.cost.unpriced.filter(visible),
       }),
     })
@@ -289,6 +300,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     groups[0].rows.length ? ['Top month', groups[0].rows[0].label] : ['Commits', number(s.commits.count)],
     ...(moves.length ? [['Top move', moves[0].label]] : []),
     ['Badges', number(badges.length)],
+    ...(s.tokens.total ? [['Tokens', number(s.tokens.total)]] : []),
     ...(cost ? [['API list prices', '≈ ' + copy.price(s.cost.usd)]] : []),
   ]
   const textures: Record<string, number[]> = {
@@ -302,6 +314,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     Commits: [s.commits.count],
     'Top move': moves.map(row => row.value),
     Badges: [badges.length],
+    Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
     ...(cost && { 'API list prices': Object.values(s.cost.bySource) }),
   }
   const summaryGuarded: string[] = []

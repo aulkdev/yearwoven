@@ -3,7 +3,7 @@ import { copy, number, personaParts } from '../core/copy.js'
 import type { Group, Rank, SceneVM } from '../core/viewmodel.js'
 import { viewport, type Label, type Plan, type View } from './layout.js'
 import type { Era } from './scenes/eras.js'
-import { field, mark, type Cell, type Rect } from './woven/grid.js'
+import { field, mark, squareGrid, type Cell, type Rect } from './woven/grid.js'
 
 type Paint = (cell: Cell) => void
 interface Board {
@@ -181,17 +181,21 @@ function rankings(vm: SceneVM, view: View, board: Board) {
 function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) {
   const { labels, frames, paint } = board
   const panels = [...vm.data.panels as string[][]]
+  // With nine metrics the wide hero spans the left two columns and
+  // the remaining three columns form a complete 3 × 3 grid.
+  const cols = wide ? (panels.length === 9 ? 5 : 4) : tall ? 2 : 3
+  const heroRows = wide ? cols - 2 : 1
+  const heroCols = wide ? 2 : cols
   // The final panel fills the row. Give the extra room to the longer move name.
-  if (!vm.texts.cost) {
+  if (panels.length % cols && !vm.texts.cost) {
     const move = panels.findIndex(([label]) => label === 'Top move')
     panels.push(...panels.splice(move >= 0 ? move : 3, 1))
   }
-  const cols = wide ? 4 : tall ? 2 : 3
   const gap = 16
   const cw = (w - 128 + gap) / cols
   const rows = wide ? 3 : 1 + Math.ceil(panels.length / cols)
   const rh = (bottom - top + gap) / rows
-  const hero = { x: 64, y: top, w: (wide ? 2 : cols) * cw - gap, h: (wide ? 2 : 1) * rh - gap, delay: 0 }
+  const hero = { x: 64, y: top, w: heroCols * cw - gap, h: heroRows * rh - gap, delay: 0 }
   frames.push(hero)
   const { persona } = personaParts(vm.texts.title)
   const horizontal = !wide
@@ -214,7 +218,8 @@ function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) 
 
   const textures = vm.data.textures as Record<string, number[]>
   panels.forEach(([label, text], i) => {
-    const slot = wide ? i + (i < 2 ? 2 : 4) : i + cols
+    const skippedRows = wide ? Math.min(heroRows, 1 + Math.floor(i / (cols - heroCols))) : 1
+    const slot = i + skippedRows * heroCols
     const x = 64 + slot % cols * cw, y = top + Math.floor(slot / cols) * rh
     const last = i === panels.length - 1
     const width = last ? w - 64 - x : cw - gap
@@ -274,11 +279,5 @@ export function boardPlan(vm: SceneVM, view: View): Plan {
 
 export function board(vm: SceneVM, size: number) {
   const grid = boardPlan(vm, viewport(size, size)).grid
-  const scale = size / 1080
-  for (const cell of grid.cells) { cell.x *= scale; cell.y *= scale }
-  grid.cellW *= scale
-  grid.cellH *= scale
-  grid.width = grid.height = size
-  for (const key of ['x', 'y', 'w', 'h'] as const) grid.calm[key] *= scale
-  return grid
+  return squareGrid(grid, size)
 }

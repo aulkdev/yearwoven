@@ -1,3 +1,4 @@
+import { validTrace } from './session.js'
 import { modelNames } from './copy.js'
 import { badgeNames } from './badges.js'
 import { phraseKeys } from './phrases.js'
@@ -59,7 +60,7 @@ const stats = shape({
   daily: v => list(number, 365)(v) || list(number, 366)(v), hours: list(number, 24), peakHours: list(hour, 2),
   months: list(number, 12), coverage,
   biggestDay: shape({ date: dateOrEmpty, prompts: number, activeMinutes: number }),
-  longestSession: shape({ minutes: number, prompts: number, project: optional(text) }),
+  longestSession: v => record(v) && validTrace(v) && shape({ minutes: number, prompts: number, project: optional(text) })(v),
   bySource: keys(sourceIds, keys(['sessions', 'agentRuns', 'prompts', 'share'], number)),
   models: list(shape({ name: text, family: v => typeof v === 'string' && (v === 'other' || modelNames.has(v)), tokens, messages: number })),
   tokens: v => tokens(v) && shape({ total: number })(v),

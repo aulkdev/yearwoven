@@ -77,6 +77,7 @@ test('merge sums days, unions session ids (same session on both → once), union
   })
   expect(merged.sessions.shared).toEqual({
     first: start + 3600000, last: start + 482 * 60000, minutes: 15,
+    start: '2026-01-01T01:00', activity: [1, 1],
     source: 'codex', project: '__proto__', prompts: 2, tools: 2, interrupts: 1,
   })
   expect(merged.projects.__proto__).toMatchObject({
@@ -221,4 +222,33 @@ test('commit keys are global across renamed checkouts in either order', () => {
     expect(derive(merged, { asOf: '', models: [] }).commits).toEqual({ count: 1, added: 5, deleted: 2 })
     expect(merged.projects.__proto__.commitKeys).toEqual(['a'])
   }
+})
+
+test('merging a legacy duplicate preserves one coherent clock and activity without summing it', () => {
+  const a = builder(), b = builder()
+  record(a, 's', 5)
+  record(b, 's', 5)
+  const old = a.result(), current = b.result()
+  delete old.sessions.s.start
+  delete old.sessions.s.activity
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)])
+    expect(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({
+      start: '2026-01-01T05:00', activity: [1], prompts: 1,
+    })
+})
+
+test('overlapping traces keep the best matching recording regardless of grouping', () => {
+  function recording(hour: number, minutes: number, prompts: number) {
+    const b = builder()
+    const ts = start + hour * 3600000
+    const event = { source: 'codex', sessionKey: 's', ts } as const
+    for (let i = 0; i < prompts; i++) b.add({ ...event, kind: 'prompt' })
+    b.add({ ...event, kind: 'assistant', ts: ts + minutes * 60000 })
+    return b.result()
+  }
+  const short = recording(1, 5, 5), sparse = recording(2, 20, 1), rich = recording(3, 20, 3)
+  const left = mergeRaw(mergeRaw(short, sparse), rich)
+  const right = mergeRaw(short, mergeRaw(sparse, rich))
+  for (const raw of [left, right])
+    expect(raw.sessions.s).toMatchObject({ minutes: 20, start: '2026-01-01T03:00', activity: [3, 0] })
 })

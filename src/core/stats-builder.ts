@@ -1,7 +1,9 @@
+import { maxSlots, slotMs } from './session.js'
 import { phraseKeys } from './phrases.js'
 import { localClock } from './time.js'
 import type { ActivityEvent, Coverage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, Tokens } from './types.js'
 
+const pad = (n: number) => String(n).padStart(2, '0')
 const hours = (): number[] => Array(24).fill(0)
 export const emptyTokens = (): Tokens => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 })
 
@@ -30,6 +32,7 @@ export class StatsBuilder {
   private readonly clock: ReturnType<typeof localClock>
   private readonly raw: RawAggregates
   private readonly times = new Map<string, number[]>()
+  private readonly promptTimes = new Map<string, number[]>()
   private readonly messages = new Set<string>()
   private readonly commits = new Set<string>()
   private readonly members = new Map<string[], Set<string>>()
@@ -100,12 +103,15 @@ export class StatsBuilder {
     if (project) this.include(project.sessions, sessionKey)
 
     switch (e.kind) {
-      case 'prompt':
+      case 'prompt': {
         day.prompts++
         day.bySource[source]++
         if (hour < 5) day.midnightPrompt = true
         raw.hours[hour]++
         session.prompts++
+        let prompts = this.promptTimes.get(sessionKey)
+        if (!prompts) this.promptTimes.set(sessionKey, prompts = [])
+        prompts.push(ts)
         if (e.historyOnly) session.historyOnly = true
         if (project) {
           this.include(project.days, date)
@@ -116,6 +122,7 @@ export class StatsBuilder {
           for (const key of phraseKeys) raw.phrases[key] += e.phraseHits[key] ?? 0
         }
         break
+      }
       case 'tool': {
         const name = e.tool ?? 'other'
         raw.tools[name] = (raw.tools[name] ?? 0) + 1
@@ -149,7 +156,18 @@ export class StatsBuilder {
     const slots = new Map<string, bigint>()
     for (const day of Object.values(this.raw.days)) day.minutes = 0
     for (const [key, times] of this.times) {
-      if (!this.raw.sessions[key].prompts) continue
+      const session = this.raw.sessions[key]
+      const prompts = this.promptTimes.get(key)
+      if (!prompts) continue
+      const { date, hour, minute } = this.clock(session.first)
+      session.start = date + 'T' + pad(hour) + ':' + pad(minute)
+      const elapsed = session.last - session.first
+      const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1)
+      session.activity = Array<number>(bins).fill(0)
+      for (const ts of prompts) {
+        const slot = Math.floor((ts - session.first) / slotMs)
+        if (slot < bins) session.activity[slot]++
+      }
       times.sort((a, b) => a - b)
       let active = 0
       for (let i = 0; i < times.length; i++) {
@@ -163,7 +181,9 @@ export class StatsBuilder {
         // Attribute a gap crossing midnight to the date of the later event.
         this.raw.days[date].minutes += gap / 60000
       }
-      this.raw.sessions[key].minutes = active / 60000
+      session.minutes = active / 60000
+      if (elapsed > active) session.elapsedMinutes = elapsed / 60000
+      else delete session.elapsedMinutes
     }
     for (const [date, bits] of slots) this.raw.days[date].slots = bits.toString(16).padStart(24, '0')
     return this.raw

@@ -1,7 +1,9 @@
+import { viewport } from '../layout.js'
+import { dialPlan } from './dial.js'
 import { skyPainter } from './sky.js'
 import { board } from '../board.js'
 import type { SceneId } from '../../core/viewmodel.js'
-import { angle, grid, mark, month, type ArtFn } from './grid.js'
+import { angle, grid, mark, month, squareGrid, type ArtFn } from './grid.js'
 
 const centre = { x: .32, y: .37, w: .36, h: .26 }
 const above = { x: .08, y: .1, w: .84, h: .3 }
@@ -246,4 +248,7 @@ const constellation: ArtFn = ({ data, mode }, size) => {
   return result
 }
 
-export const arts = { fingerprint, clock, wave, bars, medals, constellation, board }
+const dial: ArtFn = (vm, size) => vm.data.longestSession
+  ? squareGrid(dialPlan(vm, viewport(size, size)).grid, size) : fingerprint(vm, size)
+
+export const arts = { dial, fingerprint, clock, wave, bars, medals, constellation, board }

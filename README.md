@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/yearwoven-mark.svg" alt="" width="72"></p>
+
 # yearwoven — your AI year in review
 
 When did you hit your stride? How often did you say thanks? Turn your Claude Code and Codex sessions, claude.ai chats and ChatGPT exports into a story you can watch and share.

@@ -97,3 +97,14 @@ export function insideArt(c: Cell, width: number, height = width) {
   const size = Math.min(width, height)
   return Math.min(c.x, width - c.x) >= 72 * size / 1080 && Math.min(c.y, height - c.y) >= 78 * size / 1080
 }
+
+// Responsive plans work in 1080 logical units. ArtFn returns backing pixels.
+export function squareGrid(grid: Grid, size: number) {
+  const scale = size / 1080
+  for (const cell of grid.cells) { cell.x *= scale; cell.y *= scale }
+  grid.cellW *= scale
+  grid.cellH *= scale
+  grid.width = grid.height = size
+  for (const key of ['x', 'y', 'w', 'h'] as const) grid.calm[key] *= scale
+  return grid
+}

@@ -1,3 +1,4 @@
+import { copy } from '../../core/copy.js'
 import { defineScene } from '../type.js'
 
 export const fuel = defineScene({
@@ -5,10 +6,18 @@ export const fuel = defineScene({
   copy(vm) {
     const projects = vm.data.byProject as { label: string; costUsd: number }[] | undefined
     const models = vm.data.byModel as { name: string; costUsd: number }[] | undefined
-    const price = (usd: number) => '$' + usd.toFixed(2)
+    const price = copy.price
     const details = [vm.texts.cost]
-    if (projects?.length) details.push(...projects.slice(0, 3).map(p => p.label + ' · ' + price(p.costUsd)))
-    if (models?.length) details.push(...models.slice(0, 3).map(m => m.name + ' · ' + price(m.costUsd)))
-    return { headline: [vm.texts.tokens], count: true, details }
+    const detailInks: Record<number, number> = {}
+    if (projects?.length) {
+      detailInks[details.length] = 5
+      details.push('Top projects', ...projects.slice(0, 3).map(p => p.label + ' · ' + price(p.costUsd)))
+    }
+    if (typeof vm.data.unlinkedUsd === 'number') details.push('Not linked to a project · ' + price(vm.data.unlinkedUsd))
+    if (models?.length) {
+      detailInks[details.length] = 2
+      details.push('Top models', ...models.slice(0, 3).map(m => m.name + ' · ' + price(m.costUsd)))
+    }
+    return { headline: [vm.texts.tokens], count: true, details, detailInks }
   },
 })

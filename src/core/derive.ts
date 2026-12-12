@@ -161,14 +161,14 @@ function activity(raw: RawAggregates) {
   }
 
   let longestSession: Stats['longestSession'] = { minutes: 0, prompts: 0 }
-  for (const { source, minutes = 0, prompts, project } of Object.values(raw.sessions)) {
+  for (const { source, minutes = 0, prompts, project, start, activity, elapsedMinutes } of Object.values(raw.sessions)) {
     if (prompts === 0) {
       bySource[source].agentRuns++
       continue
     }
     bySource[source].sessions++
     if (minutes > longestSession.minutes || (minutes === longestSession.minutes && prompts > longestSession.prompts))
-      longestSession = { minutes, prompts, project }
+      longestSession = { minutes, prompts, project, start, activity, elapsedMinutes }
   }
   for (const item of Object.values(bySource)) item.share = prompts ? item.prompts / prompts : 0
   const start = peak(raw.hours, 3)
