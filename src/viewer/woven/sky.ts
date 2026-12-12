@@ -3,10 +3,10 @@ import { angle, mark, type Cell } from './grid.js'
 // The title may come from enrichment. Prefer an explicit time in the
 // visible persona and use the peak hour for titles without a time cue.
 export function skyPainter(title: string, hour: number) {
-  const phase = /midnight|night|nocturnal|moon/i.test(title) ? 'night'
-    : /dawn|sunrise|early|morning/i.test(title) ? 'dawn'
-    : /evening|twilight|sunset|dusk|after.hours/i.test(title) ? 'evening'
-    : /daylight|\bday\b|noon|nine-to-ship|full-time/i.test(title) ? 'day'
+  const phase = /\b(?:midnight|night|nocturnal|moon)\b/i.test(title) ? 'night'
+    : /\b(?:dawn|sunrise|early|morning)\b/i.test(title) ? 'dawn'
+    : /\b(?:evening|twilight|sunset|dusk|after[- ]hours)\b/i.test(title) ? 'evening'
+    : /\b(?:daylight|day|noon|nine-to-ship|full-time)\b/i.test(title) ? 'day'
     : hour < 5 ? 'night' : hour < 9 ? 'dawn' : hour < 18 ? 'day' : 'evening'
   const palette = { night: [8, 7, 6, 5], dawn: [11, 0, 1, 2], day: [5, 4, 3, 2], evening: [8, 10, 11, 0] }[phase]
   return (c: Cell, x: number, y: number) => {

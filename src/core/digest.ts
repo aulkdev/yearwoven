@@ -1,4 +1,4 @@
-import { createScrubber, type ScrubOptions } from './scrub.js'
+import { createIdentityMatcher, createScrubber, type ScrubOptions } from './scrub.js'
 import { statKeys } from './stat-values.js'
 import type { ActivityEvent, SourceId } from './types.js'
 
@@ -17,14 +17,26 @@ type Sample = Digest['samples'][number]
 const encoder = new TextEncoder()
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length
 
+function compare(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function compareSamples(a: Sample, b: Sample) {
+  return compare(a.text, b.text) || a.month - b.month || compare(a.source, b.source)
+    || compare(a.project ?? '', b.project ?? '')
+}
+
 function sampler(seed: number, options?: ScrubOptions) {
   const clean = createScrubber(options)
+  // Apply joins on the exact stats label from projectLabel. Omit identity
+  // matches from both collections rather than inventing a label it cannot join.
+  const privateLabel = createIdentityMatcher(options)
   const months = Array.from({ length: 12 }, () => ({ unique: new Map<string, Sample>(), count: 0 }))
   const projects = new Map<string, Set<string>>()
   function excerpt(raw: string) {
     const line = raw.split(/[\r\n\u2028\u2029]/, 1)[0].trim()
-    if (line.length < 12) return ''
-    const text = clean(line).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').replace(/«[^»]*$/, '').trim()
+    if ([...line].length < 12) return ''
+    const text = [...clean(line)].slice(0, 120).join('').replace(/«[^»]*$/, '').trim()
     return [...text].length >= 12 ? text : ''
   }
   function addProject(label: string, text: string) {
@@ -34,12 +46,13 @@ function sampler(seed: number, options?: ScrubOptions) {
   function add(month: number, source: SourceId, raw: string, label?: string) {
     const text = excerpt(raw)
     if (!text) return
-    const project = label && clean(label)
+    const project = label && !privateLabel(label) ? label : undefined
     const group = months[month - 1]
     group.count++
     if (project) addProject(project, text)
-    if (!group.unique.has(text))
-      group.unique.set(text, { month, source, ...(project && { project }), text })
+    const sample = { month, source, ...(project && { project }), text }
+    const previous = group.unique.get(text)
+    if (!previous || compareSamples(sample, previous) < 0) group.unique.set(text, sample)
   }
 
   function shuffle<T>(items: T[]) {
@@ -60,8 +73,8 @@ function sampler(seed: number, options?: ScrubOptions) {
     // Reserve most of the file for month-weighted excerpts. Count UTF-8
     // including escaping and array separators, without serializing the whole file per pick.
     let budget = remaining * .2
-    for (const [label, texts] of shuffle([...projects])) {
-      const project = { label, samples: shuffle([...texts]).slice(0, 8) }
+    for (const [label, texts] of shuffle([...projects].sort(([a], [b]) => compare(a, b)))) {
+      const project = { label, samples: shuffle([...texts].sort()).slice(0, 8) }
       while (project.samples.length && bytes(project) + 1 > budget) project.samples.pop()
       if (!project.samples.length) continue
       const size = bytes(project) + 1
@@ -69,14 +82,26 @@ function sampler(seed: number, options?: ScrubOptions) {
       budget -= size
       remaining -= size
     }
-    const groups = months.map(({ unique, count }) => ({ pool: shuffle([...unique.values()]), count, taken: 0 }))
+    // Give repeated text to the earliest month unless another month needs
+    // it for coverage. Only the reservation pass may use those alternatives.
+    const attributed = new Set<string>()
+    const groups = months.map(({ unique, count }) => {
+      const pool: Sample[] = [], alternatives: Sample[] = []
+      for (const sample of shuffle([...unique.values()].sort(compareSamples))) {
+        if (attributed.has(sample.text)) alternatives.push(sample)
+        else pool.push(sample)
+        attributed.add(sample.text)
+      }
+      return { pool, alternatives, count, taken: 0 }
+    })
     // Reserve one distinct line per month whenever possible. A repeated
     // line may be another month's only candidate, so allow reassignment.
     const reserved = new Map<string, Sample>()
     function reserve(index: number, visited: Set<number>): boolean {
       if (visited.has(index)) return false
       visited.add(index)
-      for (const sample of groups[index].pool) {
+      const { pool, alternatives } = groups[index]
+      for (const sample of pool.concat(alternatives)) {
         const owner = reserved.get(sample.text)
         if (!owner || reserve(owner.month - 1, visited)) {
           reserved.set(sample.text, sample)
@@ -109,7 +134,7 @@ function sampler(seed: number, options?: ScrubOptions) {
   }
   function project(label: string, raw: string) {
     const text = excerpt(raw)
-    if (text) addProject(clean(label), text)
+    if (text && !privateLabel(label)) addProject(label, text)
   }
   return { add, finish, project }
 }

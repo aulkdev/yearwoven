@@ -9,30 +9,61 @@ import { promisify as promisify2 } from "node:util";
 
 // src/core/scrub.ts
 var marker = "\xABredacted\xBB";
+var normalize = (text) => text.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
+var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
+var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
+var phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
+var longToken = /[\w+/-]{32,}={0,2}/g;
+var assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi;
+function looksLikeAddress(value) {
+  const address = value.split("%", 1)[0];
+  const groups = address.split(":").filter(Boolean);
+  if (groups.length >= 4) return true;
+  if (address.includes("::") && (groups.length === 1 || groups.some((g) => g.length >= 4))) return true;
+  return groups.some((g) => g.length > 1) && groups.filter((g) => /[a-f]/i.test(g)).length >= 2;
+}
+function looksLikeToken(value) {
+  if (/^[\da-f]{32,}$/i.test(value)) return true;
+  if (value.includes("/")) return /[+=]/.test(value);
+  return /[a-z]/i.test(value) && /[\d+=]/.test(value);
+}
 var patterns = [
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
   /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_.%+-]+@[\p{L}\p{N}_.-]+/gu,
-  /(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/])\/)[^\s<>"']+/gi,
-  /(["'])(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|\/)[^"'\r\n]*\1/gi,
+  new RegExp(pathStart.source + /[^\s<>"']+/.source, "gi"),
+  new RegExp(/(["'])/.source + pathStart.source + String.raw`[^"'\r\n]*\1`, "gi"),
   /eyJ[\w-]*\.[\w-]+\.[\w-]+/g,
-  /(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza|bearer\s+)[\w.+/=-]+|AKIA[0-9A-Z]{16}/gi,
-  /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi,
+  /(?<![\p{L}\p{N}_])(?:(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza|bearer\s+)[\w.+/=-]+|AKIA[0-9A-Z]{16})/giu,
+  ipv6,
   /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
-  /\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g,
-  /[\w+/-]{32,}={0,2}/g
+  phone,
+  longToken,
+  assignment
 ];
-var assignment = /((?:password|token|secret|api[_ -]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,;]+)/gi;
-function createScrubber({ redact = [] } = {}) {
-  const terms = redact.filter(Boolean).sort((a, b) => b.length - a.length);
-  const checks = [...patterns, assignment];
-  if (terms.length) checks.push(new RegExp(terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi"));
-  return (text) => {
+function identityPattern({ redact = [] } = {}, flags = "giu") {
+  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!terms.length) return;
+  const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", flags);
+}
+function createIdentityMatcher(options2) {
+  const pattern = identityPattern(options2, "iu");
+  return (label) => pattern?.test(normalize(label)) ?? false;
+}
+function createScrubber(options2) {
+  const identity = identityPattern(options2);
+  const checks = identity ? [...patterns, identity] : patterns;
+  return (raw) => {
+    const text = normalize(raw);
     const ranges = [];
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text)) {
+        if (pattern === phone && match[1]) continue;
+        if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
+        if (pattern === longToken && !looksLikeToken(match[0])) continue;
         const start = match.index + (pattern === assignment ? match[1].length : 0);
         ranges.push({ start, end: match.index + match[0].length });
       }
@@ -96,14 +127,21 @@ var statKeys = Object.keys(all);
 var DIGEST_LIMIT = { cli: 2e5, web: 3e4 };
 var encoder = new TextEncoder();
 var bytes = (value) => encoder.encode(JSON.stringify(value)).length;
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function compareSamples(a, b) {
+  return compare(a.text, b.text) || a.month - b.month || compare(a.source, b.source) || compare(a.project ?? "", b.project ?? "");
+}
 function sampler(seed, options2) {
   const clean = createScrubber(options2);
+  const privateLabel = createIdentityMatcher(options2);
   const months = Array.from({ length: 12 }, () => ({ unique: /* @__PURE__ */ new Map(), count: 0 }));
   const projects = /* @__PURE__ */ new Map();
   function excerpt(raw) {
     const line = raw.split(/[\r\n\u2028\u2029]/, 1)[0].trim();
-    if (line.length < 12) return "";
-    const text = clean(line).slice(0, 120).replace(/[\uD800-\uDBFF]$/, "").replace(/«[^»]*$/, "").trim();
+    if ([...line].length < 12) return "";
+    const text = [...clean(line)].slice(0, 120).join("").replace(/«[^»]*$/, "").trim();
     return [...text].length >= 12 ? text : "";
   }
   function addProject(label, text) {
@@ -113,12 +151,13 @@ function sampler(seed, options2) {
   function add(month, source3, raw, label) {
     const text = excerpt(raw);
     if (!text) return;
-    const project2 = label && clean(label);
+    const project2 = label && !privateLabel(label) ? label : void 0;
     const group = months[month - 1];
     group.count++;
     if (project2) addProject(project2, text);
-    if (!group.unique.has(text))
-      group.unique.set(text, { month, source: source3, ...project2 && { project: project2 }, text });
+    const sample = { month, source: source3, ...project2 && { project: project2 }, text };
+    const previous = group.unique.get(text);
+    if (!previous || compareSamples(sample, previous) < 0) group.unique.set(text, sample);
   }
   function shuffle(items) {
     for (let i = items.length - 1; i > 0; i--) {
@@ -142,8 +181,8 @@ function sampler(seed, options2) {
     };
     let remaining = DIGEST_LIMIT[profile] - bytes(digest2) - 1;
     let budget = remaining * 0.2;
-    for (const [label, texts] of shuffle([...projects])) {
-      const project2 = { label, samples: shuffle([...texts]).slice(0, 8) };
+    for (const [label, texts] of shuffle([...projects].sort(([a], [b]) => compare(a, b)))) {
+      const project2 = { label, samples: shuffle([...texts].sort()).slice(0, 8) };
       while (project2.samples.length && bytes(project2) + 1 > budget) project2.samples.pop();
       if (!project2.samples.length) continue;
       const size = bytes(project2) + 1;
@@ -151,12 +190,22 @@ function sampler(seed, options2) {
       budget -= size;
       remaining -= size;
     }
-    const groups = months.map(({ unique, count: count3 }) => ({ pool: shuffle([...unique.values()]), count: count3, taken: 0 }));
+    const attributed = /* @__PURE__ */ new Set();
+    const groups = months.map(({ unique, count: count3 }) => {
+      const pool = [], alternatives = [];
+      for (const sample of shuffle([...unique.values()].sort(compareSamples))) {
+        if (attributed.has(sample.text)) alternatives.push(sample);
+        else pool.push(sample);
+        attributed.add(sample.text);
+      }
+      return { pool, alternatives, count: count3, taken: 0 };
+    });
     const reserved = /* @__PURE__ */ new Map();
     function reserve(index, visited) {
       if (visited.has(index)) return false;
       visited.add(index);
-      for (const sample of groups[index].pool) {
+      const { pool, alternatives } = groups[index];
+      for (const sample of pool.concat(alternatives)) {
         const owner = reserved.get(sample.text);
         if (!owner || reserve(owner.month - 1, visited)) {
           reserved.set(sample.text, sample);
@@ -187,7 +236,7 @@ function sampler(seed, options2) {
   }
   function project(label, raw) {
     const text = excerpt(raw);
-    if (text) addProject(clean(label), text);
+    if (text && !privateLabel(label)) addProject(label, text);
   }
   return { add, finish, project };
 }
@@ -1739,6 +1788,11 @@ function merge(files) {
 
 // src/cli/merge.ts
 import { readFile as readFile3 } from "node:fs/promises";
+
+// src/core/types.ts
+var sourceIds = ["claude-code", "codex", "claude-web", "chatgpt"];
+
+// src/cli/merge.ts
 async function readInput(path) {
   try {
     return JSON.parse(await readFile3(path, "utf8"));
@@ -1754,7 +1808,7 @@ function record(value) {
   return !!value && typeof value === "object";
 }
 function isDigest(f) {
-  return record(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && Array.isArray(f.samples) && f.samples.every((s) => record(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && ["claude-code", "codex", "claude-web", "chatgpt"].includes(s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
+  return record(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && Array.isArray(f.samples) && f.samples.every((s) => record(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && sourceIds.some((id) => id === s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
 }
 async function readMergeInput(path) {
   const file = await readInput(path);

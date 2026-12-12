@@ -257,4 +257,10 @@ test('each bento texture follows its own metric and both skies follow the person
     skies.add(JSON.stringify(textures(book).get('hero')))
   }
   expect(skies.size).toBe(4)
+  const hero = (title: string) => {
+    book.enrichment!.title!.text = title
+    return textures(book).get('hero')
+  }
+  expect(hero('The Knight of Dawn')).toEqual(hero('The Dawn Weaver'))
+  expect(hero('The Yearly Day Weaver')).toEqual(hero('The Day Weaver'))
 })

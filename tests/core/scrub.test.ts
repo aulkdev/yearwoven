@@ -5,7 +5,7 @@ test.each([
   'person+tag@example.com', 'https://user:pass@example.com/private', 'www.example.com/foo',
   '/home/' + 'someone/docs', '/tmp/report', 'C:\\work\\doc', '~/docs', '$HOME/hidden', '\\\\server\\share\\x',
   'sk-proj-ABC123', 'ghp_abc123', 'xoxb-123-456-abc', 'a'.repeat(32), 'Zy5+'.repeat(12) + '==',
-  '192.0.2.1', '2001:db8::1', '::1', 'fe80::abcd:1234', '::ffff:192.0.2.2',
+  '192.0.2.1', '2001:db8::1', '1:2::3:4', '::1', 'fe80::abcd:1234', '::ffff:192.0.2.2',
   '+1 (415) 555-0101', '123456789', 'eyJabc.def.ghi', 'AKIA' + '1'.repeat(16),
   '-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----',
 ])('scrubs %s', value => {
@@ -16,6 +16,7 @@ test('redacts assignment values and literal identities', () => {
   const clean = scrub('password=alpha token=beta SECRET = "two words" api_key=delta A+B', { redact: ['a+b'] })
   expect(clean).not.toMatch(/alpha|beta|two|words|delta|A\+B/)
   expect(clean.match(/«redacted»/g)).toHaveLength(5)
+  expect(scrub("password=don'tshare")).toBe('password=«redacted»')
   expect(scrub('Keep the 2026 activity report')).toBe('Keep the 2026 activity report')
 })
 
@@ -29,3 +30,28 @@ test('overlapping patterns never leave a credential fragment or alter the marker
   expect(scrub('Use "C:\\work files\\private"')).not.toContain('private')
   expect(scrub('password=\'a,b c\'')).toBe('password=«redacted»')
 })
+
+test.each([
+  'fix task-14 review findings', 'risk-free desk_top mask-image ask_user', 'éghp_example 2sk-value',
+  '10:15:30', 'a::b', '2026-12-12 10:00', '2026-12-12T10:15:30Z',
+  '/finish-feature', '"/finish-feature"', 'data:/plain/text',
+  'src/core/very-long-relative-path/to/file.ts', 'very_long_snake_case_identifier_for_testing',
+  'another-very-long-kebab-case-identifier', 'pass: the test',
+])('preserves %s', value => {
+  expect(scrub(value)).toBe(value)
+})
+
+test.each(['sk-a\u200bbc123', 'person＠example.com', '/etc', '/work/private', 'ghp_real123', 'sk-real123'])(
+  'redacts the entire normalized value %s', value => expect(scrub(value)).toBe('«redacted»'))
+
+test.each([
+  ['pi', 'Pipeline api'], ['dev', 'development'], ['user', 'users'], ['admin', 'administrator'],
+  ['ubuntu', 'ubuntu_build'], ['root', 'uproot'], ['pi', 'πpi pié pi2'],
+])('only redacts standalone %s', (term, prose) => {
+  expect(scrub(prose + ' (' + term.toUpperCase() + ')', { redact: [term] })).toBe(prose + ' («redacted»)')
+})
+
+test.each(['SECRET_KEY', 'PRIVATE_KEY', 'ACCESS_KEY', 'passwd', 'pwd', 'DB_PASS', 'APP_ACCESS_TOKEN_V2'])(
+  'redacts %s assignments', key => {
+    expect(scrub(key + '=hunter2xyz')).toBe(key + '=«redacted»')
+  })

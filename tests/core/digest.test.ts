@@ -41,7 +41,7 @@ test('repeatable sampling, digest merge and smaller profile limit', async () => 
   const a = await build(1), b = await build(2)
   expect(a).toEqual(await build(1))
   const result = merge([a, b])
-  expect(result).toEqual(merge([a, b]))
+  expect(result).toEqual(merge([b, a]))
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(30000)
   expect(new Set(result.samples.map(s => s.month))).toEqual(new Set([1, 2]))
   expect(result.projects[0].samples).toHaveLength(8)
@@ -60,4 +60,31 @@ test('deduplication keeps a rare month when an earlier month has another choice'
   const result = await buildDigest(events(prompt(shared), prompt('Check the layout'), prompt(shared, 12)), 'web', 5)
   expect(result.samples.map(s => s.month).sort()).toEqual([1, 12])
   expect(new Set(result.samples.map(s => s.text)).size).toBe(2)
+})
+
+test('arrival order does not change pools or duplicate attribution', async () => {
+  const shared = prompt('Review the settings')
+  const rows: ActivityEvent[] = [
+    shared, { ...shared, source: 'claude-code', project: 'z' }, { ...shared, source: 'claude-code', project: 'a' },
+    ...Array.from({ length: 20 }, (_, i) => prompt('Review the design ' + i)),
+  ]
+  const result = await buildDigest(events(...rows), 'web', 7)
+  expect(result.samples.find(s => s.text === shared.text)).toMatchObject({ source: 'claude-code', project: 'a' })
+  expect(result).toEqual(await buildDigest(events(...rows.reverse()), 'web', 7))
+})
+
+test('apply can join original project labels and identity matches are omitted', async () => {
+  const rows = ['example.com', 'developer', 'DEV-tools', 'ｄｅｖ'].map((project, i) =>
+    ({ ...prompt('Review the design ' + i), project }))
+  const result = await buildDigest(events(...rows), 'web', 7, { redact: ['dev'] })
+  for (const digest of [result, merge([result])]) {
+    expect(digest.projects.map(p => p.label).sort()).toEqual(['developer', 'example.com'])
+    expect(digest.samples.filter(s => s.project).map(s => s.project).sort()).toEqual(['developer', 'example.com'])
+    expect(digest.samples).toHaveLength(4)
+  }
+})
+
+test('both excerpt limits count Unicode code points', async () => {
+  const result = await buildDigest(events(...[11, 12, 121].map(n => prompt('🪡'.repeat(n)))), 'web', 7)
+  expect(result.samples.map(s => [...s.text].length).sort((a, b) => a - b)).toEqual([12, 120])
 })

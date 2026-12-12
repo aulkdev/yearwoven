@@ -4,6 +4,7 @@ import { saveDigest } from './digest.js'
 import { countSessions } from '../core/derive.js'
 import { merge as combine } from '../core/merge.js'
 import { parseStatsFile } from '../core/stats-file.js'
+import { sourceIds } from '../core/types.js'
 import type { Args } from './args.js'
 import { saveStats } from './paths.js'
 
@@ -31,7 +32,7 @@ function isDigest(f: unknown): f is Digest {
     && Array.isArray(f.statKeys) && f.statKeys.every(k => typeof k === 'string')
     && Array.isArray(f.samples) && f.samples.every((s: unknown) => record(s)
       && typeof s.month === 'number' && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12
-      && typeof s.source === 'string' && ['claude-code', 'codex', 'claude-web', 'chatgpt'].includes(s.source)
+      && typeof s.source === 'string' && sourceIds.some(id => id === s.source)
       && typeof s.text === 'string' && (s.project === undefined || typeof s.project === 'string'))
     && Array.isArray(f.projects) && f.projects.every((p: unknown) => record(p)
       && typeof p.label === 'string' && Array.isArray(p.samples) && p.samples.every(t => typeof t === 'string'))

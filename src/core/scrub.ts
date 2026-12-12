@@ -1,34 +1,73 @@
 export interface ScrubOptions { redact?: readonly string[] }
 
 const marker = '«redacted»'
+const normalize = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '')
+
+// Single-segment slash commands are common in prompts. A bare slash
+// needs a known root or a second segment to distinguish an absolute path.
+const pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/
+const ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi
+const phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g
+const longToken = /[\w+/-]{32,}={0,2}/g
+const assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi
+
+function looksLikeAddress(value: string) {
+  const address = value.split('%', 1)[0]
+  const groups = address.split(':').filter(Boolean)
+  // Preserve compressed addresses such as ::1 and 2001:db8::1, but
+  // exclude clock times and short namespace qualifiers like a::b.
+  if (groups.length >= 4) return true
+  if (address.includes('::') && (groups.length === 1 || groups.some(g => g.length >= 4))) return true
+  return groups.some(g => g.length > 1) && groups.filter(g => /[a-f]/i.test(g)).length >= 2
+}
+
+function looksLikeToken(value: string) {
+  if (/^[\da-f]{32,}$/i.test(value)) return true
+  // Standard base64 can contain both / and +. Plain relative paths
+  // and ordinary snake_case or kebab-case identifiers should survive.
+  if (value.includes('/')) return /[+=]/.test(value)
+  return /[a-z]/i.test(value) && /[\d+=]/.test(value)
+}
+
 const patterns = [
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
   /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_.%+-]+@[\p{L}\p{N}_.-]+/gu,
-  /(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/])\/)[^\s<>"']+/gi,
-  /(["'])(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|\/)[^"'\r\n]*\1/gi,
+  new RegExp(pathStart.source + /[^\s<>"']+/.source, 'gi'),
+  new RegExp(/(["'])/.source + pathStart.source + String.raw`[^"'\r\n]*\1`, 'gi'),
   /eyJ[\w-]*\.[\w-]+\.[\w-]+/g,
-  /(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza|bearer\s+)[\w.+/=-]+|AKIA[0-9A-Z]{16}/gi,
-  /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi,
-  /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
-  /\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g,
-  /[\w+/-]{32,}={0,2}/g,
+  /(?<![\p{L}\p{N}_])(?:(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza|bearer\s+)[\w.+/=-]+|AKIA[0-9A-Z]{16})/giu,
+  ipv6, /\b(?:\d{1,3}\.){3}\d{1,3}\b/g, phone, longToken, assignment,
 ]
-const assignment = /((?:password|token|secret|api[_ -]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,;]+)/gi
 
-export function createScrubber({ redact = [] }: ScrubOptions = {}) {
-  const terms = redact.filter(Boolean).sort((a, b) => b.length - a.length)
-  const checks = [...patterns, assignment]
-  if (terms.length) checks.push(new RegExp(terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi'))
+function identityPattern({ redact = [] }: ScrubOptions = {}, flags = 'giu') {
+  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length)
+  if (!terms.length) return
+  const literals = terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', flags)
+}
 
-  return (text: string) => {
-    // Match against the original. Replacing a phone number inside a key
-    // first could leave the key's suffix exposed (or corrupt the marker).
+export function createIdentityMatcher(options?: ScrubOptions) {
+  const pattern = identityPattern(options, 'iu')
+  return (label: string) => pattern?.test(normalize(label)) ?? false
+}
+
+export function createScrubber(options?: ScrubOptions) {
+  const identity = identityPattern(options)
+  const checks = identity ? [...patterns, identity] : patterns
+
+  return (raw: string) => {
+    const text = normalize(raw)
+    // Match against the same normalized line. Replacing a phone number inside
+    // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
+        if (pattern === phone && match[1]) continue // ISO date before a time
+        if (pattern === ipv6 && !looksLikeAddress(match[0])) continue
+        if (pattern === longToken && !looksLikeToken(match[0])) continue
         const start = match.index + (pattern === assignment ? match[1].length : 0)
         ranges.push({ start, end: match.index + match[0].length })
       }

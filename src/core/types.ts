@@ -1,4 +1,5 @@
-export type SourceId = 'claude-code' | 'codex' | 'claude-web' | 'chatgpt'
+export const sourceIds = ['claude-code', 'codex', 'claude-web', 'chatgpt'] as const
+export type SourceId = typeof sourceIds[number]
 export type PhraseKey = 'thanks' | 'please' | 'sorry' | 'wait' | 'perfect' | 'wtf' | 'lgtm' | 'again'
 export type ToolCategory = 'edit' | 'read' | 'search' | 'shell' | 'web' | 'agent' | 'other'
 
