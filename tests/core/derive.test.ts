@@ -67,7 +67,7 @@ test('uses active minutes for longest session and prompt share for sources', () 
     b.add({ ...prompt, source: 'chatgpt', sessionKey: 'web', project: 'multi', ts: prompt.ts + min * 60000 })
   const s = stats(b)
   expect(s.longestSession).toEqual({ minutes: 30, prompts: 3, project: 'multi' })
-  expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, minutes: 40 })
+  expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, activeMinutes: 45 })
   expect(s.bySource.chatgpt).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
   expect(s.projects.map(p => p.label)).toEqual(['multi', 'single'])
   expect(s.currentStreak).toBe(2)
@@ -87,8 +87,46 @@ test('agent runs contribute usage but no human sessions or minutes', () => {
   const s = derive(raw, { asOf: '', models: [{ ...tokens, match: 'demo', source: 'test' }] })
   expect(s).toMatchObject({
     sessions: 1, agentRuns: 1, bySource: { codex: { sessions: 1, agentRuns: 1 } },
-    longestSession: { minutes: 10 }, biggestDay: { minutes: 10 },
+    longestSession: { minutes: 10 }, biggestDay: { activeMinutes: 15 }, activeHours: 0.3,
     growth: { sessionMinutes: { early: 10, late: 10 } }, projects: [{ sessions: 1 }],
     tokens: { total: 100 }, toolCalls: 2, models: [{ name: 'demo' }], cost: { usd: 0.01 },
   })
+})
+
+test('two parallel hour-long sessions occupy four distinct quarters once', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const sessionKey of ['a', 'b'])
+    for (const min of [0, 20, 40, 60])
+      b.add({ ...prompt, sessionKey, ts: prompt.ts + min * 60000 })
+  expect(b.result().days['2026-01-01'].minutes).toBe(120)
+  expect(stats(b)).toMatchObject({
+    activeHours: 1, biggestDay: { date: '2026-01-01', prompts: 8, activeMinutes: 60 },
+  })
+})
+
+test('human session includes earlier tools and late assistants on their own local days', () => {
+  const b = new StatsBuilder(2026, 'Asia/Kathmandu')
+  for (const [kind, min] of [['tool', 0], ['prompt', 15], ['assistant', 30]] as const)
+    b.add({ ...prompt, kind, ts: Date.UTC(2026, 0, 1, 18, min) })
+  expect(b.result().days['2026-01-01'].slots).toBe('8' + '0'.repeat(23))
+  expect(stats(b)).toMatchObject({ activeHours: 0.8, biggestDay: { date: '2026-01-02', activeMinutes: 30 } })
+})
+
+test('commit-only projects have no peak and unknown is not a collected family', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  b.add({ ...prompt, kind: 'commit', project: 'demo', commit: { key: 'c', added: 1, deleted: 0 } })
+  for (const model of ['claude-opus', 'claude-haiku', 'gpt-5', 'unknown'])
+    b.add({ ...prompt, kind: 'assistant', model })
+  expect(stats(b).badges.map(x => x.id)).not.toContain('modelCollector')
+  expect(stats(b).projects[0].peakHour).toBeNull()
+})
+
+test('two full days of parallel activity on the same local date cap at 24 hours', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const sessionKey of ['a', 'b']) {
+    for (let quarter = 0; quarter < 96; quarter++)
+      b.add({ ...prompt, sessionKey, ts: prompt.ts + quarter * 900000 })
+  }
+  expect(b.result().days['2026-01-01'].slots).toBe('f'.repeat(24))
+  expect(stats(b)).toMatchObject({ activeHours: 24, biggestDay: { prompts: 192, activeMinutes: 1440 } })
 })

@@ -49,6 +49,7 @@ test('every raw aggregate matches collecting the same disjoint events together',
     { ...createStatsFile(right, 'test'), machine: 'bbbbbbbb' },
   ])
   const expected = both.result()
+  expect(derive(merged, { asOf: '', models: [] }).biggestDay.activeMinutes).toBe(30)
   expect(Object.keys(merged).sort()).toEqual(Object.keys(expected).sort())
   for (const key of Object.keys(expected) as (keyof RawAggregates)[])
     expect(merged[key], key).toEqual(expected[key])
@@ -189,6 +190,7 @@ test('rejects incomplete stats instead of silently dropping required aggregates'
   record(b, 's', 7)
   const file = createStatsFile(b.result(), 'test')
   for (const invalid of [
+    ...[undefined, 0, '0'.repeat(23), 'x'.repeat(24)].map(slots => ({ ...file, raw: { ...file.raw, days: { [date]: { ...file.raw.days[date], slots } } } })),
     { ...file, machine: undefined },
     { ...file, raw: { ...file.raw, tokensBySource: undefined } },
     { ...file, raw: { ...file.raw, sessions: { s: { ...file.raw.sessions.s, minutes: undefined } } } },

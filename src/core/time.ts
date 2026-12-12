@@ -1,13 +1,13 @@
 // Use the same calendar and hour cycle regardless of the host locale.
 export function localClock(timeZone: string) {
   const format = new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   })
   return (ts: number) => {
-    const { year, month, day, hour } = Object.fromEntries(
+    const { year, month, day, hour, minute } = Object.fromEntries(
       format.formatToParts(ts).map(part => [part.type, part.value]),
     )
-    return { date: `${year}-${month}-${day}`, hour: Number(hour) }
+    return { date: `${year}-${month}-${day}`, hour: Number(hour), minute: Number(minute) }
   }
 }
 

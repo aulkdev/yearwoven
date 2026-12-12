@@ -14,7 +14,7 @@ export function addTokens(target: Tokens, delta: Tokens) {
 
 function newDay(): DayAgg {
   return {
-    prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0, midnightPrompt: false,
+    prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0, slots: '0'.repeat(24), midnightPrompt: false,
     tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
   }
 }
@@ -141,20 +141,26 @@ export class StatsBuilder {
   }
 
   result(): RawAggregates {
+    const slots = new Map<string, bigint>()
     for (const day of Object.values(this.raw.days)) day.minutes = 0
     for (const [key, times] of this.times) {
       if (!this.raw.sessions[key].prompts) continue
       times.sort((a, b) => a - b)
       let active = 0
-      for (let i = 1; i < times.length; i++) {
+      for (let i = 0; i < times.length; i++) {
+        const { date, hour, minute } = this.clock(times[i])
+        const slot = hour * 4 + Math.floor(minute / 15)
+        slots.set(date, (slots.get(date) ?? 0n) | (1n << BigInt(slot)))
+        if (!i) continue
         const gap = times[i] - times[i - 1]
         if (gap === 0 || gap > 30 * 60000) continue
         active += gap
         // Attribute a gap crossing midnight to the date of the later event.
-        this.raw.days[this.clock(times[i]).date].minutes += gap / 60000
+        this.raw.days[date].minutes += gap / 60000
       }
       this.raw.sessions[key].minutes = active / 60000
     }
+    for (const [date, bits] of slots) this.raw.days[date].slots = bits.toString(16).padStart(24, '0')
     return this.raw
   }
 }

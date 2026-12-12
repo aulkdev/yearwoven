@@ -39,6 +39,7 @@ export interface DayAgg {
   minutes: number
   tokens: Tokens
   bySource: Record<SourceId, number>
+  slots: string // 96 local quarter-hours, midnight is the least significant bit
   midnightPrompt: boolean
 }
 
@@ -89,6 +90,7 @@ export interface Badge {
 type Comparison = { early: number; late: number }
 
 export interface Stats {
+  activeHours: number
   activeDays: number
   longestStreak: { days: number; from: string; to: string }
   currentStreak: number
@@ -101,7 +103,7 @@ export interface Stats {
   hours: number[]
   peakHours: [number, number]
   midnightDays?: number
-  biggestDay: { date: string; prompts: number; minutes: number }
+  biggestDay: { date: string; prompts: number; activeMinutes: number }
   longestSession: { minutes: number; prompts: number; project?: string }
   bySource: Record<SourceId, { sessions: number; agentRuns: number; prompts: number; share: number }>
   models: { name: string; family: string; tokens: Tokens; messages: number }[]
@@ -114,17 +116,19 @@ export interface Stats {
     unpriced: string[]
     asOf: string
   }
+  mcpToolCalls?: number // subset of other, without private tool names
   toolCategories: Record<ToolCategory, number>
   phrases: Record<PhraseKey, number>
   projects: {
     label: string
+    cliSessions?: number
     sessions: number
     activeDays: number
     prompts: number
     commits: number
     added: number
     deleted: number
-    peakHour: number
+    peakHour: number | null
     costUsd: number
   }[]
   commits: { count: number; added: number; deleted: number }
@@ -133,3 +137,11 @@ export interface Stats {
   coverage: RawAggregates['coverage']
   badges: Badge[]
 }
+
+export interface Tiered { public: string; reveal: string }
+export interface Enrichment { schemaVersion: 1;
+  topics: { category: string /*public*/; label: string /*reveal*/; match: string[] /*keywords*/ ; count?: number /*filled locally*/ }[];
+  eras: { from: string; to: string; label: Tiered }[];          // 3–4, ISO dates within the year
+  title?: { text: string; emoji?: string; why: Tiered };
+  rapidFire: { stat: string; line: Tiered }[];                   // 4–6; lines use {stat} placeholders
+  bigOne?: Tiered; growth?: Tiered }

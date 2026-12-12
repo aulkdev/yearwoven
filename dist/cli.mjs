@@ -130,13 +130,14 @@ function localClock(timeZone) {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
+    minute: "2-digit",
     hourCycle: "h23"
   });
   return (ts) => {
-    const { year, month, day, hour } = Object.fromEntries(
+    const { year, month, day, hour, minute } = Object.fromEntries(
       format.formatToParts(ts).map((part) => [part.type, part.value])
     );
-    return { date: `${year}-${month}-${day}`, hour: Number(hour) };
+    return { date: `${year}-${month}-${day}`, hour: Number(hour), minute: Number(minute) };
   };
 }
 function calendar(year) {
@@ -163,6 +164,7 @@ function newDay() {
     interrupts: 0,
     sessions: [],
     minutes: 0,
+    slots: "0".repeat(24),
     midnightPrompt: false,
     tokens: emptyTokens(),
     bySource: { "claude-code": 0, codex: 0, "claude-web": 0, chatgpt: 0 }
@@ -292,19 +294,25 @@ var StatsBuilder = class {
     }
   }
   result() {
+    const slots = /* @__PURE__ */ new Map();
     for (const day of Object.values(this.raw.days)) day.minutes = 0;
     for (const [key, times] of this.times) {
       if (!this.raw.sessions[key].prompts) continue;
       times.sort((a, b) => a - b);
       let active = 0;
-      for (let i = 1; i < times.length; i++) {
+      for (let i = 0; i < times.length; i++) {
+        const { date, hour, minute } = this.clock(times[i]);
+        const slot = hour * 4 + Math.floor(minute / 15);
+        slots.set(date, (slots.get(date) ?? 0n) | 1n << BigInt(slot));
+        if (!i) continue;
         const gap = times[i] - times[i - 1];
         if (gap === 0 || gap > 30 * 6e4) continue;
         active += gap;
-        this.raw.days[this.clock(times[i]).date].minutes += gap / 6e4;
+        this.raw.days[date].minutes += gap / 6e4;
       }
       this.raw.sessions[key].minutes = active / 6e4;
     }
+    for (const [date, bits] of slots) this.raw.days[date].slots = bits.toString(16).padStart(24, "0");
     return this.raw;
   }
 };
@@ -830,7 +838,7 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function hasAggregates(raw) {
-  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean") && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
+  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
 }
 async function readStatsFile(path) {
   const file = JSON.parse(await readFile2(path, "utf8"));
@@ -936,6 +944,7 @@ function mergeDay(a, b) {
     assistant: a.assistant + b.assistant,
     tools: a.tools + b.tools,
     interrupts: a.interrupts + b.interrupts,
+    slots: (BigInt("0x" + a.slots) | BigInt("0x" + b.slots)).toString(16).padStart(24, "0"),
     minutes: a.minutes + b.minutes,
     sessions: union(a.sessions, b.sessions),
     tokens: sumTokens(a.tokens, b.tokens),

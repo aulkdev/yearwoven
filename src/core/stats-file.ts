@@ -27,7 +27,8 @@ function hasAggregates(raw: unknown): boolean {
     && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings)
     && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource)
     && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage)
-    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && typeof day.midnightPrompt === 'boolean')
+    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && typeof day.midnightPrompt === 'boolean'
+      && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && typeof s.minutes === 'number')
 }
 

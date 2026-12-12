@@ -70,9 +70,12 @@ function usage(raw: RawAggregates) {
   const toolCategories: Stats['toolCategories'] = {
     edit: 0, read: 0, search: 0, shell: 0, web: 0, agent: 0, other: 0,
   }
-  for (const [name, count] of Object.entries(raw.tools))
+  let mcpToolCalls = 0
+  for (const [name, count] of Object.entries(raw.tools)) {
+    if (name.startsWith('mcp__')) mcpToolCalls += count
     toolCategories[categories.get(name) ?? 'other'] += count
-  return { tokens, models, toolCategories }
+  }
+  return { tokens, models, toolCategories, mcpToolCalls }
 }
 
 function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
@@ -121,7 +124,8 @@ function activity(raw: RawAggregates) {
   let activeDays = 0, midnightDays = 0, prompts = 0, toolCalls = 0, interrupts = 0
   let run = 0, currentStreak = 0
   let longestStreak = { days: 0, from: '', to: '' }
-  let biggestDay = { date: '', prompts: 0, minutes: 0 }
+  let totalMinutes = 0
+  let biggestDay = { date: '', prompts: 0, activeMinutes: 0 }
   const bySource = Object.fromEntries(sources.map(source =>
     [source, { prompts: 0, sessions: 0, agentRuns: 0, share: 0 }])) as Stats['bySource']
 
@@ -133,8 +137,10 @@ function activity(raw: RawAggregates) {
       interrupts += day.interrupts
       if (day.midnightPrompt) midnightDays++
       for (const source of sources) bySource[source].prompts += day.bySource[source]
+      const activeMinutes = BigInt('0x' + day.slots).toString(2).replaceAll('0', '').length * 15
+      totalMinutes += activeMinutes
       if (day.prompts > biggestDay.prompts)
-        biggestDay = { date, prompts: day.prompts, minutes: day.minutes }
+        biggestDay = { date, prompts: day.prompts, activeMinutes }
     }
     if (daily[i]) {
       activeDays++
@@ -160,6 +166,7 @@ function activity(raw: RawAggregates) {
   const start = peak(raw.hours, 3)
   const peakHours: [number, number] = [start, (start + 3) % 24]
   return {
+    activeHours: Math.round((totalMinutes / 60) * 10) / 10,
     daily, months, activeDays, midnightDays, prompts, toolCalls, interrupts, currentStreak,
     longestStreak, biggestDay, bySource, ...countSessions(raw), longestSession,
     hours: raw.hours, peakHours, growth: growth(raw, covered),
@@ -173,11 +180,13 @@ export function derive(raw: RawAggregates, pricing: PricingTable): Stats {
     commits.count += p.commitKeys.length
     commits.added += p.added
     commits.deleted += p.deleted
+    const sessions = p.sessions.map(key => raw.sessions[key]).filter(s => s?.prompts > 0)
     return {
-      label, sessions: p.sessions.filter(key => raw.sessions[key]?.prompts > 0).length,
+      label, sessions: sessions.length,
+      cliSessions: sessions.filter(s => s.source === 'claude-code' || s.source === 'codex').length,
       activeDays: p.days.length, prompts: p.prompts,
       commits: p.commitKeys.length, added: p.added, deleted: p.deleted,
-      peakHour: peak(p.hours, 1), costUsd: cost.byProject[label],
+      peakHour: p.hours.some(Boolean) ? peak(p.hours, 1) : null, costUsd: cost.byProject[label],
     }
   }).sort((a, b) => b.activeDays - a.activeDays)
   const stats: Stats = {

@@ -33,6 +33,7 @@ function mergeDay(a: DayAgg, b: DayAgg): DayAgg {
   return {
     prompts: a.prompts + b.prompts, assistant: a.assistant + b.assistant,
     tools: a.tools + b.tools, interrupts: a.interrupts + b.interrupts,
+    slots: (BigInt('0x' + a.slots) | BigInt('0x' + b.slots)).toString(16).padStart(24, '0'),
     minutes: a.minutes + b.minutes, sessions: union(a.sessions, b.sessions),
     tokens: sumTokens(a.tokens, b.tokens), bySource: sumCounts(a.bySource, b.bySource),
     midnightPrompt: a.midnightPrompt || b.midnightPrompt,
