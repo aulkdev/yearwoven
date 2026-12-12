@@ -63,7 +63,7 @@ test.each(['Authorization: Basic YWJjOg==', 'Authorization: Bearer abc1234', '--
     expect(scrub('Check ' + value)).not.toMatch(/Doe|YWJj|abc1234|short word/)
   })
 
-test.each(['mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'tool -p src/components'])('keeps %s', command => {
+test.each(['mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'mkdir -p a/b/c'])('keeps %s', command => {
   expect(scrub(command)).toBe(command)
 })
 
@@ -92,3 +92,51 @@ test.each(['-p abc1234', '-p S!mple', '-p "two words"', '--password plain'])(
 
 test.each(['Pass: hunter2', 'Pass: plain', 'Pass: test', 'pass=plain', 'password: plain'])(
   'keeps assignment values private in %s', value => expect(scrub(value)).toMatch(/[:=] ?«redacted»$/))
+
+test.each([
+  ['cd /Users/' + 'Jane van der Berg/Work then edit src/x', 'cd «redacted» then edit src/x'],
+  ['/Users/' + 'Jane Doe some notes /x', '«redacted»'],
+  ['/Users/' + 'Jane Doe', '«redacted»'],
+  ['/Users/' + 'Jane Doe\r\nnext line /x', '«redacted»\r\nnext line /x'],
+  ['C:\\Users\\Ana de la Cruz\\Docs later', '«redacted» later'],
+  ['/home/' + 'jan ten Have/x later', '«redacted» later'],
+  ['/Users/' + 'jane/Library/Application Support/x', '«redacted»'],
+  ['/Users/' + 'Jane Doe/home/' + 'jan later', '«redacted» later'],
+])('redacts the full home name in %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test.each(['Pass: test hunter22', 'pass: build Secret123', 'Pass: tests passwordX', 'Pass: check abc',
+  'Pass: tests passed hunter22', 'Pass: tests passed!!'])('redacts the complete ambiguous value in %s', input => {
+  expect(scrub(input)).toBe(input.slice(0, 6) + '«redacted»')
+})
+
+test.each(['Pass: tests', 'PASS: CHECKS GREEN!', 'Pass: lint ok.', 'Pass: typecheck done  ',
+  'Pass: test passed\nnext line'])('keeps complete status %s', input => {
+  expect(scrub(input)).toBe(input)
+})
+
+test.each(['cp', 'mv', 'cd', 'install', 'rsync', 'ln'])('keeps relative paths for %s', command => {
+  expect(scrub(command + ' -p a/b/c')).toBe(command + ' -p a/b/c')
+})
+
+test.each([
+  ['-p my/secret', '«redacted»'],
+  ['tool -p a/b', 'tool «redacted»'],
+  ['tool -p correct/horse', 'tool «redacted»'],
+  ['tool -p src/components', 'tool «redacted»'],
+  ['-pS3cretPass!', '«redacted»'],
+  ['mysql -pabc1', 'mysql «redacted»'],
+  ['ssh -p2222', 'ssh -p2222'],
+  ['tool -pabc', 'tool -pabc'],
+])('handles short flags in %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test('keeps scanning assignments inside ambiguous Pass lines', () => {
+  expect(scrub('Pass: test password=\nhunter2')).toBe('Pass: «redacted»\n«redacted»')
+})
+
+test('redacts attached quoted passwords with spaces', () => {
+  expect(scrub('mysql -p"ab cd"')).toBe('mysql «redacted»')
+})

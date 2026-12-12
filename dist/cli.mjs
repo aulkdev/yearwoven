@@ -2208,8 +2208,8 @@ async function writePrivate(path, text2) {
 var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
-var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+/gi;
-var homeContinuation = new RegExp(`(?:[ \\t]+(?:\\p{Lu}[\\p{L}.-]*[ \\t]+)*[^\\s\\\\/"']+[\\\\/][^\\s"']*)+`, "uy");
+var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi;
+var homeContinuation = new RegExp(`[\\\\/][^\\s"']*(?:[ \\t]+(?:\\p{Lu}[\\p{L}.-]*[ \\t]+)*[^\\s\\\\/"']+[\\\\/][^\\s"']*)*`, "uy");
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
 var phone = /(\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
 var longToken = /[\w+/-]{32,}={0,2}/g;
@@ -2226,10 +2226,14 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
-var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|(-p)(?=\s+\S{4,}))\s+("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi;
+var pathCommand = /(?:^|[;&|\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i;
+var passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i;
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
+  attachedPassword,
   homePath,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
@@ -2263,15 +2267,25 @@ function createScrubber(options2) {
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
-        if (pattern === credentialFlag && match[1]) {
-          if (/^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue;
-          if (/^[\w./-]+$/.test(match[2]) && /\bmkdir\s+$/i.test(text2.slice(0, match.index))) continue;
+        if (pattern === attachedPassword) {
+          const value = match[1] ?? match[2] ?? match[3];
+          if (value.length < 4 || /^\d+$/.test(value)) continue;
         }
-        if (pattern === assignment && new RegExp("^pass:\\s+(?:tests?|checks?|build|lint|typecheck)\\s+\\p{L}", "iu").test(text2.slice(match.index))) continue;
+        if (pattern === credentialFlag && match[1]) {
+          const command = pathCommand.exec(text2.slice(0, match.index));
+          if (command && /^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue;
+          if (command?.[1].toLowerCase() === "mkdir" && /^[\w./-]+$/.test(match[2])) continue;
+        }
+        if (pattern === assignment && /^pass:[ \t]+$/i.test(match[1])) {
+          const line = text2.slice(match.index).split(/[\r\n]/, 1)[0];
+          if (passStatus.test(line)) continue;
+          ranges.push({ start: match.index + match[1].length, end: match.index + line.length });
+          continue;
+        }
         if (pattern === homePath) {
           homeContinuation.lastIndex = homePath.lastIndex;
-          if (!homeContinuation.test(text2)) continue;
-          ranges.push({ start: match.index, end: homeContinuation.lastIndex });
+          if (homeContinuation.test(text2)) homePath.lastIndex = homeContinuation.lastIndex;
+          ranges.push({ start: match.index, end: homePath.lastIndex });
           continue;
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0);
