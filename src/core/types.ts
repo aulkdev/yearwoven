@@ -39,7 +39,7 @@ export interface DayAgg {
   minutes: number
   tokens: Tokens
   bySource: Record<SourceId, number>
-  midnightPrompt?: boolean
+  midnightPrompt: boolean
 }
 
 export interface SessionAgg {
@@ -49,7 +49,7 @@ export interface SessionAgg {
   prompts: number
   tools: number
   project?: string
-  minutes?: number
+  minutes: number
 }
 
 export interface ProjectAgg {
@@ -72,7 +72,7 @@ export interface RawAggregates {
   sessions: Record<string, SessionAgg>
   projects: Record<string, ProjectAgg>
   models: Record<string, Tokens & { messages: number }>
-  tokensBySource?: Partial<Record<SourceId, Record<string, Tokens>>>
+  tokensBySource: Partial<Record<SourceId, Record<string, Tokens>>>
   tools: Record<string, number>
   phrases: Record<PhraseKey, number>
   coverage: Partial<Record<SourceId, Coverage>>

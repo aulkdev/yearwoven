@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { hostname, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test } from 'vitest'
+import { derive } from '../../src/core/derive.js'
+import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
+import { StatsBuilder } from '../../src/core/stats-builder.js'
+import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
+import type { RawAggregates } from '../../src/core/types.js'
+
+const date = '2026-01-01'
+const start = Date.UTC(2026, 0, 1)
+const builder = () => new StatsBuilder(2026, 'UTC')
+const tokens = { input: 1, output: 2, cacheWrite: 3, cacheRead: 4 }
+
+function record(b: StatsBuilder, sessionKey: string, hour: number) {
+  const ts = start + hour * 3600000
+  const event = { source: 'codex', sessionKey, ts, project: '__proto__' } as const
+  b.add({ ...event, kind: 'prompt', phraseHits: { thanks: 1, again: 2 } })
+  b.add({ ...event, kind: 'tool', tool: 'constructor' })
+  b.add({ ...event, kind: 'interrupt' })
+  b.add({ ...event, kind: 'assistant', ts: ts + 120000, model: '__proto__', tokens })
+  b.add({ ...event, kind: 'commit', commit: { key: sessionKey, added: 5, deleted: 2 } })
+}
+
+test('every raw aggregate matches collecting the same disjoint events together', () => {
+  const a = builder(), b = builder(), both = builder()
+  record(a, 'a', 8)
+  record(b, 'b', 1)
+  record(b, 'c', 8)
+  record(both, 'a', 8)
+  record(both, 'b', 1)
+  record(both, 'c', 8)
+  const early = { from: date, to: '2026-01-10', transcriptFrom: '2026-01-04' }
+  const late = { from: '2026-01-03', to: '2026-01-18', transcriptFrom: '2026-01-06' }
+  a.setCoverage('codex', late)
+  b.setCoverage('codex', early)
+  both.setCoverage('codex', { ...early, to: late.to })
+  a.warn('first')
+  b.warn('second')
+  both.warn('[aaaaaaaa] first')
+  both.warn('[bbbbbbbb] second')
+  const left = a.result(), right = b.result()
+  expect(left.days[date].midnightPrompt).toBe(false)
+  const before = structuredClone([left, right])
+  const merged = mergeStatsFiles([
+    { ...createStatsFile(left, 'test'), machine: 'aaaaaaaa' },
+    { ...createStatsFile(right, 'test'), machine: 'bbbbbbbb' },
+  ])
+  const expected = both.result()
+  expect(Object.keys(merged).sort()).toEqual(Object.keys(expected).sort())
+  for (const key of Object.keys(expected) as (keyof RawAggregates)[])
+    expect(merged[key], key).toEqual(expected[key])
+  expect([left, right]).toEqual(before)
+})
+
+test('merge sums days, unions session ids (same session on both → once), unions commitKeys per project', () => {
+  const a = builder(), b = builder()
+  record(a, 'shared', 8)
+  record(b, 'shared', 1)
+  record(a, 'a', 9)
+  record(b, 'b', 9)
+  const event = { source: 'codex', sessionKey: 'shared', ts: start + 75 * 60000 } as const
+  b.add({ ...event, kind: 'prompt' })
+  a.add({ ...event, ts: start + 481 * 60000, kind: 'tool' })
+  const left = a.result(), right = b.result()
+  left.projects.__proto__.added = 20
+  right.projects.__proto__.deleted = 12
+  const merged = mergeRaw(left, right)
+  expect(merged.days[date]).toMatchObject({
+    sessions: ['a', 'b', 'shared'], prompts: 5, tools: 5, minutes: 21, midnightPrompt: true,
+  })
+  expect(merged.sessions.shared).toEqual({
+    first: start + 3600000, last: start + 482 * 60000, minutes: 15,
+    source: 'codex', project: '__proto__', prompts: 2, tools: 2,
+  })
+  expect(merged.projects.__proto__).toMatchObject({
+    sessions: ['a', 'b', 'shared'], days: [date], commitKeys: ['a', 'b', 'shared'],
+    added: 20, deleted: 12, prompts: 4, tools: 4,
+  })
+  expect(merged.warnings).toEqual(['1 sessions appear in more than one stats file; their per-day counts may be doubled'])
+  expect(mergeRaw(right, left)).toEqual(merged)
+})
+
+test('merge is commutative and associative', () => {
+  // Disjoint machines with a common clock, shared projects and overlapping dates.
+  let seed = 12345
+  function random(n: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return Math.floor(seed / 2 ** 32 * n)
+  }
+  function randomRaw(id: string) {
+    const b = builder()
+    for (let i = random(10); i >= 0; i--) {
+      const hour = random(72)
+      record(b, id + i, hour)
+      b.add({ kind: 'assistant', ts: start + hour * 3600000, source: 'claude-code',
+        sessionKey: id + 'other' + i, model: 'm' + random(3), tokens })
+    }
+    return b.result()
+  }
+  for (let i = 0; i < 20; i++) {
+    const a = randomRaw('a'), b = randomRaw('b'), c = randomRaw('c')
+    expect(mergeRaw(a, b)).toEqual(mergeRaw(b, a))
+    expect(mergeRaw(mergeRaw(a, b), c)).toEqual(mergeRaw(a, mergeRaw(b, c)))
+  }
+})
+
+test('derive(merge) streak spans days only active on the other machine', () => {
+  const a = builder(), b = builder()
+  record(a, 'a', 1)
+  record(b, 'b', 25)
+  record(a, 'c', 49)
+  const stats = derive(mergeRaw(a.result(), b.result()), { asOf: '', models: [] })
+  expect(stats.longestStreak).toEqual({ days: 3, from: date, to: '2026-01-03' })
+  expect(stats.midnightDays).toBe(3)
+})
+
+test('rejects different years', () => {
+  expect(() => mergeRaw(builder().result(), new StatsBuilder(2025, 'UTC').result())).toThrow(/year/i)
+})
+
+test('warnings concatenated with machine prefix', () => {
+  const files = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map((machine, i) => {
+    const b = new StatsBuilder(2026, i ? 'Europe/Berlin' : 'UTC')
+    b.warn('notice')
+    record(b, 'one', 5)
+    record(b, 'two', 6)
+    return { ...createStatsFile(b.result(), 'test'), machine }
+  })
+  const merged = mergeStatsFiles(files)
+  expect(merged.timeZone).toBe('UTC')
+  expect(merged.warnings).toEqual([
+    '[aaaaaaaa] notice', '[bbbbbbbb] notice', '[cccccccc] notice',
+    '2 sessions appear in more than one stats file; their per-day counts may be doubled',
+    expect.stringMatching(/time zone.*UTC/i),
+  ])
+})
+
+test('keeps per-source coverage and usage separate, including missing transcript dates', () => {
+  const a = builder(), b = builder()
+  const coverage = { from: date, to: date }
+  a.setCoverage('codex', coverage)
+  b.setCoverage('codex', { ...coverage, transcriptFrom: date })
+  b.setCoverage('chatgpt', coverage)
+  for (const source of ['chatgpt', 'codex'] as const)
+    b.add({ source, kind: 'assistant', sessionKey: source, ts: start, model: 'm', tokens })
+  a.add({ source: 'codex', kind: 'assistant', sessionKey: 's', ts: start, model: 'm', tokens })
+  const merged = mergeRaw(a.result(), b.result())
+  expect(merged.coverage).toEqual({ codex: { ...coverage, transcriptFrom: date }, chatgpt: coverage })
+  expect(merged.tokensBySource).toEqual({
+    codex: { m: { input: 2, output: 4, cacheWrite: 6, cacheRead: 8 } }, chatgpt: { m: tokens },
+  })
+})
+
+test('stats file round trips with a hashed machine ID and rejects incompatible envelopes', async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), 'yearwoven-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'stats.json')
+  const b = builder()
+  record(b, 's', 7)
+  const file = createStatsFile(b.result(), 'test')
+  expect(file).toEqual({
+    kind: 'yearwoven.stats', schemaVersion: 1, tool: 'test', raw: b.result(),
+    generatedAt: expect.any(String), machine: createHash('sha256').update(hostname()).digest('hex').slice(0, 8),
+  })
+  await writeStatsFile(path, file)
+  expect(await readStatsFile(path)).toEqual(file)
+  await writeFile(path, JSON.stringify({ ...file, kind: 'yearwoven.digest' }))
+  await expect(readStatsFile(path)).rejects.toThrow(/yearwoven\.stats/)
+  await writeFile(path, JSON.stringify({ ...file, schemaVersion: 2 }))
+  await expect(readStatsFile(path)).rejects.toThrow(/schemaVersion.*1/)
+})
+
+test('raw warnings use positional machine labels when file IDs are unavailable', () => {
+  const a = builder(), b = builder()
+  a.warn('first')
+  b.warn('second')
+  expect(mergeRaw(a.result(), b.result()).warnings).toEqual(['[machine A] first', '[machine B] second'])
+  expect(() => mergeStatsFiles([])).toThrow(/at least one stats file/)
+})
+
+test('rejects incomplete stats instead of silently dropping required aggregates', async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), 'yearwoven-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'stats.json')
+  const b = builder()
+  record(b, 's', 7)
+  const file = createStatsFile(b.result(), 'test')
+  for (const invalid of [
+    { ...file, machine: undefined },
+    { ...file, raw: { ...file.raw, tokensBySource: undefined } },
+    { ...file, raw: { ...file.raw, sessions: { s: { ...file.raw.sessions.s, minutes: undefined } } } },
+    { ...file, raw: { ...file.raw, days: { [date]: { ...file.raw.days[date], midnightPrompt: undefined } } } },
+  ]) {
+    await writeFile(path, JSON.stringify(invalid))
+    await expect(readStatsFile(path)).rejects.toThrow(/Incomplete yearwoven.stats/)
+  }
+})

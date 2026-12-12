@@ -14,7 +14,7 @@ export function addTokens(target: Tokens, delta: Tokens) {
 
 function newDay(): DayAgg {
   return {
-    prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0,
+    prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0, midnightPrompt: false,
     tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
   }
 }
@@ -33,7 +33,6 @@ export class StatsBuilder {
   private readonly messages = new Set<string>()
   private readonly commits = new Set<string>()
   private readonly members = new Map<string[], Set<string>>()
-  private readonly tokensBySource: Partial<Record<SourceId, Record<string, Tokens>>> = {}
 
   constructor(year: number, timeZone: string) {
     this.clock = localClock(timeZone)
@@ -41,7 +40,7 @@ export class StatsBuilder {
     this.raw = {
       year, timeZone, days: {}, hours: hours(), sessions: Object.create(null),
       projects: Object.create(null), models: Object.create(null), tools: Object.create(null),
-      tokensBySource: this.tokensBySource, coverage: {}, warnings: [],
+      tokensBySource: {}, coverage: {}, warnings: [],
       phrases: { thanks: 0, please: 0, sorry: 0, wait: 0, perfect: 0, wtf: 0, lgtm: 0, again: 0 },
     }
   }
@@ -85,7 +84,7 @@ export class StatsBuilder {
 
     const { sessionKey, ts, source } = e
     const day = raw.days[date] ??= newDay()
-    const session: SessionAgg = raw.sessions[sessionKey] ??= { source, first: ts, last: ts, prompts: 0, tools: 0 }
+    const session: SessionAgg = raw.sessions[sessionKey] ??= { source, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 }
     session.first = Math.min(session.first, ts)
     session.last = Math.max(session.last, ts)
     if (e.project !== undefined) session.project ??= e.project
@@ -133,7 +132,7 @@ export class StatsBuilder {
         if (!e.tokens) break
         addTokens(usage, e.tokens)
         addTokens(day.tokens, e.tokens)
-        const sourceModels = this.tokensBySource[source] ??= Object.create(null)
+        const sourceModels = raw.tokensBySource[source] ??= Object.create(null)
         addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
         if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens)
         break
