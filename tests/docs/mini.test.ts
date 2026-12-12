@@ -8,7 +8,7 @@ test('mini is small, self-contained and has a replaceable YEAR block', () => {
   expect(Buffer.byteLength(html)).toBeLessThanOrEqual(16_384)
   expect(html).toContain('// BEGIN YEAR\nconst YEAR = { /* AI fills this */ }\n// END YEAR')
   expect(html).not.toMatch(/(?:src|href)\s*=\s*["']?https?:|@import|\burl\(|innerHTML|fetch\(/i)
-  expect(html).toContain('yearwoven mini · written by your AI from memory · github.com/aulkdev/yearwoven')
+  expect(html).toContain('yearwoven mini · woven with your AI · github.com/aulkdev/yearwoven')
 })
 
 test('mini instructions include the template, complete sensitive list and standalone fallback', () => {

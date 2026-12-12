@@ -39,6 +39,6 @@ Show the draft in chat. Ask what to change and wait for approval before renderin
 
 1. Fetch https://raw.githubusercontent.com/aulkdev/yearwoven/main/mini/mini.html
 2. Copy the file EXACTLY. Replace only the object in the fenced `const YEAR = { /* AI fills this */ }` block with the approved JSON. In that JSON encode every literal less-than sign as `\u003c` so text cannot close the script. Keep the rest byte for byte.
-3. Display the complete HTML as an HTML artifact in Claude or an HTML canvas in ChatGPT. Tell the user they can tap, use arrow keys or choose Play, then use **Save as PNG** on the summary.
+3. Display the complete HTML as an HTML artifact in Claude or a previewable HTML code block in ChatGPT, and tell the user to open the preview. If no preview is available, offer the complete HTML as a downloadable `.html` file without modifying the template. Tell the user they can tap, use arrow keys or choose Play, then use **Save as PNG** on the summary.
 
 If you cannot fetch, reproduce or display the file faithfully, or saving is unavailable, give the approved JSON in a code block. Tell the user to download [mini.html](https://github.com/aulkdev/yearwoven/blob/main/mini/mini.html) from the repo with **Download raw file**, open it in a browser, paste just the JSON into the box and choose **Start**.
