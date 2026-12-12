@@ -14,7 +14,8 @@ export const growth = defineScene({
       headline: vm.texts.line, count: true,
       labels: metrics.flatMap(([key, text], i) => {
         const { early, late } = vm.data[key] as { early: number; late: number }
-        const decimals = Math.max(early, late) < 1 ? 2 : 1
+        let decimals = Math.max(early, late) < 1 ? 2 : 1
+        if (early !== late && early.toFixed(decimals) === late.toFixed(decimals)) decimals++
         const x = barCenter(3 * i + .5, 8)
         return [
           { text, x, y: .828 },

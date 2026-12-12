@@ -2,6 +2,8 @@ import { WovenAnimator } from '../../src/viewer/woven/animator.js'
 import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
 import type { Yearbook } from '../../src/core/yearbook.js'
+import { derive } from '../../src/core/derive.js'
+import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { viewport } from '../../src/viewer/layout.js'
 import { buildStory, planCard, renderSquare } from '../../src/viewer/story.js'
 import { arts } from '../../src/viewer/woven/arts.js'
@@ -222,7 +224,7 @@ test('public Built gives the scope of activity and growth pairs share precision'
   expect(built.scene.copy(built.vm).details).toContain('250 active days across 4 projects')
   const growth = cards.find(c => c.scene.id === 'growth')!
   expect(growth.scene.copy(growth.vm).labels?.filter(l => l.size).map(l => l.text))
-    .toEqual(['2.0', '4.1', '0.95', '0.95', '0.61', '0.62'])
+    .toEqual(['2.0', '4.1', '0.952', '0.950', '0.61', '0.62'])
 })
 
 test('each bento texture follows its own metric and both skies follow the persona', () => {
@@ -369,6 +371,34 @@ test('even a small day without project prompts stays visible alongside estimates
   expect(vm.coverageNote).toBe('≈ includes estimates from daily usage')
 })
 
+test('a sparse stretch winds only as far as its capped headline', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const hour of [0, 5])
+    b.add({ kind: 'prompt', source: 'codex', sessionKey: 's', ts: Date.UTC(2026, 0, 1, hour) })
+  const book = { ...yearbook, stats: derive(b.result(), { asOf: '', models: [] }) }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const { copy, dial } = planCard(card, viewport(1080, 1080))
+  expect(copy.headline).toBe('Your longest session: 30 minutes.')
+  expect(dial!.span).toBe(30)
+  expect(dial!.ends[1].text).toBe('00:30')
+})
+
+test('a partial seventh lap keeps late stitches at their clock positions', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[575] = 2
+  activity[671] = 3
+  book.stats.longestSession = { minutes: 7 * 1440 + 60, prompts: 5, start: '2026-01-01T00:00', activity }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('01:00')
+  expect(dial.knots.map(k => k.count)).toEqual([5])
+  expect(dial.knots[0].minute % 1440).toBe(1432.5)
+  expect(dial.knots[0].minute).toBeLessThanOrEqual(dial.span)
+})
+
 test('multi-day dial separates seven coloured laps with stitches at the right radius', () => {
   const book = structuredClone(yearbook)
   book.stats.longestSession = { minutes: 9 * 1440, prompts: 9, start: '2026-11-10T18:00',
@@ -414,6 +444,11 @@ test('biggest-day details suppress repeated prompt counts but keep distinct enri
   const same = plan('With {biggestDay.prompts}, you hit a new high')
   expect.soft(same.copy.details!.filter(Boolean)).toHaveLength(1)
   expect.soft(same.labels.filter(l => l.text.includes('1,234'))).toHaveLength(1)
+  expect(plan('With {biggestDay}, you hit a new high').copy.details!.filter(Boolean)).toHaveLength(1)
+  book.stats.sessions = 1234
+  const tied = plan('Across {sessions} sessions')
+  expect(tied.copy.details).toContain('Across 1,234 sessions')
+  expect(tied.labels.map(l => l.text)).toContain('Across 1,234 sessions')
   const distinct = plan('A burst of inspiration')
   expect(distinct.copy.details).toContain('A burst of inspiration')
   expect(distinct.labels.map(l => l.text)).toContain('A burst of inspiration')

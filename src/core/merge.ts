@@ -1,4 +1,5 @@
 import { mergeDigests, type Digest } from './digest.js'
+import { stretchMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -65,9 +66,11 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // come from another machine and would make the choice order-dependent.
   const recorded = (s: SessionAgg) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
   const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) ||
-    (y.elapsedMinutes ?? y.minutes) - (x.elapsedMinutes ?? x.minutes) || y.minutes - x.minutes ||
+    (stretchMinutes(y) ?? -1) - (stretchMinutes(x) ?? -1) || y.minutes - x.minutes ||
     recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
     String(x.activity).localeCompare(String(y.activity)))
+  // Preserve a pre-dial winner's span before first and last become the union.
+  const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? undefined : stretchMinutes(trace))
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
@@ -76,7 +79,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
     ...(trace.stretchPrompts !== undefined && { stretchPrompts: trace.stretchPrompts }),
     ...(trace.start && { start: trace.start }),
     ...(trace.activity && { activity: [...trace.activity] }),
-    ...(trace.elapsedMinutes !== undefined && { elapsedMinutes: trace.elapsedMinutes }),
+    ...(elapsedMinutes !== undefined && { elapsedMinutes }),
     minutes: trace.minutes, ...(project !== undefined && { project }),
   }
 }

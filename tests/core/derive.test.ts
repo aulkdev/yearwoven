@@ -257,6 +257,35 @@ test('all transcript events bridge a ten-hour stretch, including six-hour gaps e
   expect(longestSession.activity).toHaveLength(41)
 })
 
+test.each([true, false])('legacy gaps cannot outrank a measured stretch (dial=%s)', dial => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const minute of [0, 421]) b.add({ ...prompt, ts: prompt.ts + minute * 60000 })
+  for (const minute of [0, 15]) b.add({ ...prompt, sessionKey: 'short', ts: prompt.ts + minute * 60000 })
+  const raw = b.result()
+  const old = raw.sessions.s
+  delete old.stretchPrompts
+  if (dial) {
+    old.elapsedMinutes = 421
+    old.activity = [1, ...Array(27).fill(0), 1]
+  } else {
+    delete old.start
+    delete old.activity
+    delete old.elapsedMinutes
+  }
+  expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(15)
+})
+
+test('legacy spans retain six-hour ties and fully active longer sessions', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let i = 0; i <= 28; i++) b.add({ ...prompt, ts: prompt.ts + i * 900000 })
+  const raw = b.result()
+  delete raw.sessions.s.stretchPrompts
+  expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(420)
+  raw.sessions.s.elapsedMinutes = 360
+  raw.sessions.s.minutes = 0
+  expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(360)
+})
+
 test('a sparse stretch cannot exceed the year’s occupied quarters', () => {
   const b = new StatsBuilder(2026, 'UTC')
   b.add(prompt)

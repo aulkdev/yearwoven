@@ -41,7 +41,14 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
     const theta = turn * ((first + minute) % day) / day
     return { x: x + radius * Math.sin(theta), y: y - radius * Math.cos(theta), radius }
   }
-  const knots = (activity ?? []).flatMap((count, i) => {
+  // Fold the omitted tail of day seven onto the preceding turn at the
+  // same clock positions, combining stitches that share a quarter.
+  const bins = activity?.slice() ?? []
+  if (extra) {
+    for (let i = Math.floor(span / 15) + 1; i < bins.length; i++)
+      bins[i - day / 15] += bins[i]
+  }
+  const knots = bins.flatMap((count, i) => {
     if (!count || i * 15 > span) return []
     const minute = (i * 15 + Math.min(span, (i + 1) * 15)) / 2
     return [{ count, minute, ink: lapAt(minute).ink, ...point(minute) }]
@@ -60,9 +67,7 @@ export type Dial = ReturnType<typeof spool>
 
 export function bigOneDetail(vm: SceneVM) {
   const { line, biggest } = vm.texts
-  const { prompts } = vm.data.biggestDay as Stats['biggestDay']
-  const counts = line?.match(/\d+(?:,\d{3})*(?:\.\d+)?[KMB]?/g)
-  return line && line !== biggest && !counts?.includes(number(prompts)) ? line : ''
+  return line && line !== biggest && !vm.data.repeatsBiggest ? line : ''
 }
 
 export function dialPlan(vm: SceneVM, view: View): Plan {

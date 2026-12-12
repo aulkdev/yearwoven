@@ -225,6 +225,31 @@ test('commit keys are global across renamed checkouts in either order', () => {
   }
 })
 
+test('a legacy gap cannot displace a measured stretch of the same session', () => {
+  const a = builder(), b = builder()
+  record(a, 's', 1)
+  record(b, 's', 1)
+  const old = a.result(), current = b.result()
+  delete old.sessions.s.stretchPrompts
+  old.sessions.s.last += 86400000
+  old.sessions.s.elapsedMinutes = 1442
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)])
+    expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(2)
+})
+
+test('merging distant recordings keeps the winning pre-dial span', () => {
+  const a = builder(), b = builder()
+  record(a, 's', 1)
+  a.add({ source: 'codex', sessionKey: 's', kind: 'assistant', ts: start + 65 * 60000 })
+  record(b, 's', 10)
+  const old = a.result(), current = b.result()
+  delete old.sessions.s.stretchPrompts
+  delete old.sessions.s.start
+  delete old.sessions.s.activity
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)])
+    expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(5)
+})
+
 test('merging a legacy duplicate preserves one coherent clock and activity without summing it', () => {
   const a = builder(), b = builder()
   record(a, 's', 5)

@@ -1,5 +1,6 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
+import { stretchMinutes } from './session.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
@@ -184,7 +185,8 @@ function activity(raw: RawAggregates) {
     bySource[source].sessions++
     // A merged session can span several machines. Use the same recording
     // as its dial, falling back to event timestamps for pre-dial stats.
-    const minutes = session.elapsedMinutes ?? (start ? session.minutes : (session.last - session.first) / 60000)
+    const minutes = stretchMinutes(session)
+    if (minutes === undefined) continue
     const prompts = session.stretchPrompts ?? session.prompts
     const winsTie = longestSession && minutes === longestSession.minutes &&
       (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts)
