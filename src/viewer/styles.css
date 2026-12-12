@@ -1,0 +1,179 @@
+:root {
+  color-scheme: dark;
+  background: #0d0c0b;
+  color: #f3eee4;
+  font: 14px "Geist Mono", monospace;
+  accent-color: #f3eee4;
+}
+[hidden] { display: none }
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100svh; display: grid; place-items: center }
+header, nav, form, .switch, label, #progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header { justify-content: space-between; top: 20px; pointer-events: none }
+strong, h2 { font: 800 24px "Bricolage Grotesque", sans-serif; letter-spacing: -.04em }
+button {
+  background: transparent;
+  border: 1px solid #777;
+  border-radius: 30px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:enabled:hover { border-color: #f3eee4 }
+:focus-visible { outline: 2px solid #f3eee4; outline-offset: 3px }
+#pause { width: 80px; min-width: 80px; padding: 0 }
+canvas:focus:not(:focus-visible) { outline: none }
+canvas:focus-visible { outline: 2px solid #f3eee4; outline-offset: -4px }
+#chip { background: #303030; color: #f3eee4; border-radius: 12px; padding: 4px 10px; font-size: 12px }
+#estimate { color: #bbb; font-size: 12px }
+button:disabled { opacity: .4; cursor: default }
+.switch { border-radius: 30px; background: #262626; gap: 0; padding: 3px }
+.switch button { border-color: transparent }
+.switch button[aria-pressed=true] { background: #f3eee4; color: #0d0c0b }
+#progress { gap: 4px; margin-bottom: 10px }
+#progress span { flex: 1; background: #303030; border-radius: 2px; overflow: hidden }
+#progress i { display: block; height: 3px; background: var(--month); transform-origin: left }
+canvas {
+  display: block;
+  background: #0d0c0b;
+  touch-action: manipulation;
+  user-select: none;
+  cursor: pointer;
+}
+#previous, #next { font-size: 20px; padding: 0 }
+#position { margin: 0 auto 0 6px; color: #bbb }
+label { min-height: 44px; cursor: pointer; overflow-wrap: anywhere }
+input { width: 17px; height: 17px; flex: none }
+dialog {
+  background: #191919;
+  color: inherit;
+  border: 1px solid #777;
+  border-radius: 20px;
+  width: min(92vw, 430px);
+  padding: 24px;
+  line-height: 1.6;
+}
+dialog::backdrop { background: #000b }
+form { margin-top: 24px; justify-content: flex-end }
+fieldset { border: none; padding: 12px 0 }
+legend { color: #f3eee4 }
+main, canvas { width: 100dvw; height: 100dvh }
+main { position: relative; overflow: hidden }
+header, nav, #progress, #estimate, #chip {
+  position: absolute;
+  inset-inline: 3%;
+  z-index: 1;
+}
+.switch { pointer-events: auto }
+#progress { top: 8px }
+#chip { top: 34px; margin: auto; width: fit-content }
+nav { bottom: 10px; flex-wrap: nowrap; pointer-events: none }
+nav button, nav label { pointer-events: auto }
+#estimate { bottom: 62px; text-align: center }
+#caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+@media (prefers-reduced-motion: no-preference) {
+  header, nav > *, #estimate { transition: opacity .25s }
+  .idle :is(header, #estimate):not(:has(:focus-visible)),
+  .idle nav:not(:has(:focus-visible)) > :not(#share) { opacity: 0 }
+  .idle nav:not(:has(:focus-visible)) #share { opacity: .65 }
+}
+@media (max-width: 540px) {
+  :root { font-size: 12px }
+  button { padding: 0 10px }
+  strong { font-size: 20px }
+  nav { gap: 4px }
+  #position { white-space: nowrap; margin-left: 0 }
+  nav label { gap: 2px; white-space: nowrap }
+  #hide { position: absolute; bottom: calc(100dvh - 130px); right: 0 }
+  #chip { top: 84px; right: auto; font-size: 11px }
+  #estimate { font-size: 10px }
+}
+
+.primary {
+  background: #f3eee4;
+  border-color: transparent;
+  color: #0d0c0b;
+  font-weight: 600;
+  position: relative;
+}
+.primary::after {
+  content: "";
+  position: absolute;
+  inset: auto 15% 4px;
+  height: 3px;
+  background: repeating-linear-gradient(90deg,
+    #ff7a59 0 4px, #ff9e4a 4px 8px, #ffc94a 8px 12px, #d8f25a 12px 16px,
+    #3fd6c0 16px 20px, #41b5ff 20px 24px, #9a7bff 24px 28px, #ff6bd0 28px 32px);
+}
+.primary:enabled:hover { background: white }
+@media (max-width: 700px) {
+  header strong { font-size: 0 }
+  header strong .mark { width: 26px; height: 26px }
+  #share { margin-left: auto; font-size: 12px; padding: 0 10px }
+  nav label { position: absolute; bottom: calc(100dvh - 77px); left: 32px }
+}
+@media (max-width: 380px) {
+  #pause { width: clamp(56px, 100vw - 280px, 80px); min-width: 56px }
+  #share { padding: 0 6px }
+  #position { font-size: 11px }
+}
+
+#images[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(94vw, 880px);
+  height: min(92dvh, 1050px);
+  gap: 16px;
+}
+main:has(#overlap:not([hidden])) > canvas { height: calc(100% - 24px) }
+main:has(#overlap:not([hidden])) > canvas:focus-visible { outline: none }
+main:has(#overlap:not([hidden])):has(> canvas:focus-visible) { outline: 2px solid #f3eee4; outline-offset: -4px }
+#overlap:not([hidden]) + #estimate { bottom: 82px }
+#overlap { position: absolute; inset-inline: 3%; bottom: 60px; text-align: center; color: #f3eee4; pointer-events: none }
+#images:has(#include:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr) auto }
+#include { min-height: 44px }
+#images form, #images h2 { margin: 0 }
+#images form { justify-content: flex-start; gap: 12px }
+#images form button { margin-left: auto; font-size: 22px; background: transparent; color: inherit; padding: 0 }
+#mode { padding: 2px 10px; border-radius: 16px; background: #303030; color: #f3eee4 }
+#previews {
+  grid-auto-rows: max-content;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 45%), 1fr));
+  gap: 12px;
+  overflow-y: auto;
+}
+#previews label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  border: 2px solid transparent;
+  background: #262626;
+  border-radius: 10px;
+  overflow: hidden;
+  padding-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+#previews canvas { grid-column: span 2; width: 100%; height: auto }
+#previews input { margin-left: 8px }
+#previews label:hover, #previews label:has(:checked) { border-color: #f3eee4 }
+#previews label:focus-within { border-color: #f3eee4 }
+.actions { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+#selection { color: #ccc; text-align: center }
+@media (max-width: 540px) {
+  #images[open] { padding: 12px; gap: 12px }
+  #images h2 { font-size: 20px }
+  #previews { gap: 8px }
+  .actions button { white-space: nowrap }
+}
+
+header strong { display: inline-flex; align-items: center; gap: 8px }
+.mark { display: block; flex: none }

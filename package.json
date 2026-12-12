@@ -1,0 +1,36 @@
+{
+  "name": "yearwoven",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "bin": {
+    "yearwoven": "dist/cli.mjs"
+  },
+  "files": ["dist"],
+  "packageManager": "pnpm@11.10.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "pretest:e2e": "pnpm build",
+    "test:e2e": "playwright test",
+    "build": "node scripts/build-cli.mjs && vite build --config vite.viewer.config.ts",
+    "screenshots": "node scripts/screenshots.mjs",
+    "check:private": "node scripts/check-private.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.2",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  }
+}

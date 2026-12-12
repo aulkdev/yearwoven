@@ -1,0 +1,189 @@
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { gitEvents } from '../../../src/core/sources/git.js'
+import { StatsBuilder } from '../../../src/core/stats-builder.js'
+import type { ActivityEvent } from '../../../src/core/types.js'
+
+const run = promisify(execFile)
+const email = 'dev+git@example.com'
+const date = '2026-06-01T12:00:00Z'
+let home: string
+let repo: string
+
+async function git(args: string[], author = email, authored = date, committed = authored) {
+  const { stdout } = await run('git', [
+    '-C', repo, '-c', 'user.name=Developer', '-c', 'user.email=' + author, ...args,
+  ], { env: { ...process.env, GIT_AUTHOR_DATE: authored, GIT_COMMITTER_DATE: committed } })
+  return stdout.trim()
+}
+
+beforeEach(async () => {
+  for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) vi.stubEnv(key, undefined)
+  home = await realpath(await mkdtemp(join(tmpdir(), 'yearwoven-')))
+  vi.stubEnv('GIT_CONFIG_GLOBAL', join(home, 'gitconfig'))
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  repo = join(home, 'sample repo')
+  await mkdir(repo)
+  await git(['init', '-b', 'main'])
+})
+
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  await rm(home, { recursive: true, force: true })
+})
+
+async function commit(content: string, author = email, authored = date, committed = authored) {
+  await writeFile(join(repo, 'file'), content)
+  await git(['add', '.'])
+  await git(['commit', '-m', 'change'], author, authored, committed)
+  return (await git(['rev-parse', 'HEAD'])).slice(0, 12)
+}
+
+async function collect(cwds = [repo], emails = [email], timeZone = 'UTC', logMaxBuffer?: number) {
+  const builder = new StatsBuilder(2026, timeZone)
+  const events: ActivityEvent[] = []
+  for await (const event of gitEvents(cwds, emails, {
+    year: 2026, logMaxBuffer, labels: new Map([[repo, 'shared']]),
+    onWarn: m => builder.warn(m), onCoverage: () => {},
+  })) {
+    events.push(event)
+    builder.add(event)
+  }
+  return { events, raw: builder.result() }
+}
+
+it('counts only commits by the given emails within the year', async () => {
+  await git(['config', '--global', 'user.email', 'default@example.com'])
+  await commit('old', email, '2025-03-01T00:00:00Z')
+  await commit('other', 'otherdev+git@example.com')
+  const first = await commit('one\ntwo\n', 'default@example.com')
+  const second = await commit('one\n', email, date, '2026-07-01T12:00:00Z')
+  await commit('future', email, '2027-03-01T00:00:00Z')
+  const { events, raw } = await collect()
+  expect(events.map(e => e.commit)).toEqual([
+    { key: second, added: 0, deleted: 1 }, { key: first, added: 2, deleted: 1 },
+  ])
+  expect(events[0]).toMatchObject({
+    kind: 'commit', sessionKey: 'git:' + second, project: 'shared', ts: Date.parse(date),
+  })
+  expect(raw.sessions).toEqual({})
+  expect(raw.days).toEqual({})
+  expect(raw.projects.shared.commitKeys).toEqual([second, first])
+})
+
+it('counts a June 2026 commit even when recommitted in June 2027', async () => {
+  const key = await commit('one', email, date, '2027-06-01T12:00:00Z')
+  const { events, raw } = await collect()
+  expect(events.map(e => e.ts)).toEqual([Date.parse(date)])
+  expect(raw.projects.shared.commitKeys).toEqual([key])
+})
+
+it('reports oversized logs separately from missing locations', async () => {
+  await commit('one')
+  const { events, raw } = await collect([repo, join(home, 'missing')], [email], 'UTC', 8)
+  expect(raw.warnings.sort()).toEqual(['1 repos skipped: git output too large', 'Skipped Git locations: 1'])
+  expect(events).toEqual([])
+})
+
+it('same repo reached from two cwds counted once', async () => {
+  const nested = join(repo, 'nested')
+  await mkdir(nested)
+  await commit('one')
+  expect((await collect([nested, repo])).events).toHaveLength(1)
+})
+
+it('missing cwd or non-repo skipped with no warning spam (one summary warning)', async () => {
+  await commit('one')
+  const { events, raw } = await collect([join(home, 'missing'), home, repo])
+  expect(events).toHaveLength(1)
+  expect(raw.warnings).toHaveLength(1)
+  expect(raw.warnings[0]).toContain('2')
+  expect(raw.warnings[0]).not.toContain(home)
+})
+
+it('merge commits excluded from line counts', async () => {
+  await commit('base')
+  await git(['switch', '-c', 'topic'])
+  await commit('base\nnext')
+  await git(['switch', 'main'])
+  await git(['merge', '--no-ff', 'topic', '-m', 'merge'])
+  const { events, raw } = await collect()
+  expect(events).toHaveLength(2)
+  expect(raw.projects.shared).toMatchObject({ added: 3, deleted: 1 })
+})
+
+it('counts binary files as zero lines', async () => {
+  await writeFile(join(repo, 'binary'), Buffer.from([0, 1]))
+  const key = await commit('text')
+  expect((await collect()).events[0].commit).toEqual({ key, added: 1, deleted: 0 })
+})
+
+it('leaves the local year boundary to StatsBuilder', async () => {
+  const key = await commit('one', email, '2025-12-31T23:30:00Z')
+  await commit('two', email, '2027-01-01T00:30:00Z')
+  const { events, raw } = await collect([repo], [email], 'Asia/Tokyo')
+  expect(events).toHaveLength(2)
+  expect(raw.projects.shared.commitKeys).toEqual([key])
+})
+
+it('never collects every author when no email is configured', async () => {
+  await commit('one')
+  expect((await collect([repo], [])).events).toEqual([])
+})
+
+it('warns once when git is missing', async () => {
+  vi.stubEnv('PATH', home)
+  const { events, raw } = await collect([repo, home])
+  expect(events).toEqual([])
+  expect(raw.warnings).toHaveLength(1)
+  expect(raw.warnings[0]).toMatch(/git.*unavailable/i)
+})
+
+it('emits each commit once across linked worktrees and includes unvisited local branches', async () => {
+  const base = await commit('base')
+  const left = join(home, 'left'), right = join(home, 'right')
+  await git(['worktree', 'add', '-b', 'left', left])
+  await git(['worktree', 'add', '-b', 'right', right])
+  await git(['switch', '-c', 'unvisited'])
+  const branchOnly = await commit('topic')
+  await git(['switch', 'main'])
+  const { events } = await collect([left, right])
+  expect(events.map(e => e.commit?.key).sort()).toEqual([base, branchOnly].sort())
+  expect(events.map(e => e.project)).toEqual(['shared', 'shared'])
+})
+
+it('uses the first worktree to label a repository with a separate Git directory', async () => {
+  await commit('base')
+  const bare = join(home, 'archive.git')
+  await git(['clone', '--bare', repo, bare])
+  const first = join(home, 'first'), second = join(home, 'second')
+  await git(['--git-dir', bare, 'worktree', 'add', '-b', 'one', first])
+  await git(['--git-dir', bare, 'worktree', 'add', '-b', 'two', second])
+  expect((await collect([first, second])).events.map(e => e.project)).toEqual(['first'])
+  expect((await collect([bare])).events.map(e => e.project)).toEqual(['archive.git'])
+})
+
+it('counts local commits without fetching blobs from a promisor remote', async () => {
+  await git(['config', 'uploadpack.allowFilter', 'true'])
+  await commit('one')
+  await commit('two')
+  const clone = join(home, 'partial')
+  await git(['clone', '--filter=blob:none', 'file://' + repo, clone])
+  const trace = join(home, 'trace')
+  vi.stubEnv('GIT_TRACE', trace)
+  const { events, raw } = await collect([clone])
+  expect.soft(await readFile(trace, 'utf8')).not.toMatch(/\bgit fetch\b|--numstat/)
+  expect(events).toHaveLength(2)
+  expect(events.map(e => e.commit?.added)).toEqual([0, 0])
+  expect(raw.warnings).toEqual([expect.stringMatching(/partial clone/i)])
+})
+
+it('counts the per-repository email even when global email is unset', async () => {
+  await git(['config', 'user.email', email])
+  await commit('one')
+  expect((await collect([repo], [])).events).toHaveLength(1)
+})

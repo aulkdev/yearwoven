@@ -1,0 +1,40 @@
+// Bins are relative to the first event, even when it precedes the first prompt.
+export const slotMs = 15 * 60000
+export const maxLaps = 7
+export const maxSlots = maxLaps * 96
+
+export interface SessionTrace {
+  start?: string
+  activity?: number[]
+  // Stretch span when it differs from session-wide active minutes.
+  elapsedMinutes?: number
+}
+
+export function validTrace({ start, activity, elapsedMinutes }: Record<string, unknown>) {
+  if (start !== undefined) {
+    if (typeof start !== 'string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(start)) return false
+    const time = Date.parse(start + 'Z')
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 16) !== start) return false
+  }
+  return (activity === undefined || Array.isArray(activity) && activity.length <= maxSlots &&
+    activity.every(n => Number.isSafeInteger(n) && n >= 0)) &&
+    (elapsedMinutes === undefined || typeof elapsedMinutes === 'number' && Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0)
+}
+
+// Both timelines are sorted. Keep the whole winning recording together,
+// breaking ties by prompt count and then earliest start.
+export function longestStretch(times: number[], prompts: number[]) {
+  let best = { start: times[0], elapsed: 0, count: 0 }
+  let first = 0, nextPrompt = 0
+  for (let i = 0; i < times.length; i++) {
+    if (i + 1 < times.length && times[i + 1] - times[i] <= 6 * 3600000) continue
+    const start = times[first], elapsed = times[i] - start
+    const before = nextPrompt
+    while (nextPrompt < prompts.length && prompts[nextPrompt] <= times[i]) nextPrompt++
+    const count = nextPrompt - before
+    if (elapsed > best.elapsed || (elapsed === best.elapsed && count > best.count))
+      best = { start, elapsed, count }
+    first = i + 1
+  }
+  return best
+}

@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yearwoven mini</title>
+<script type="text/plain" id="story">
+// BEGIN YEAR
+const YEAR = { /* AI fills this */ }
+// END YEAR
+</script>
+<style>
+* { box-sizing: border-box }
+html { background: #0d0c0b }
+body {
+  margin: 0; min-height: 100dvh; padding: 8px 3%;
+  display: flex; flex-direction: column; text-align: center;
+  font: 18px/1.45 system-ui, sans-serif; color: #f3eee4;
+  background: linear-gradient(#0d0c0b 48px, transparent 22%, transparent 72%, #0d0c0b calc(100% - 86px));
+}
+[hidden] { display: none }
+header, nav { display: flex; align-items: center; gap: 8px; transition: opacity .25s }
+.idle :is(header, nav):not(:has(:focus-visible)) { opacity: 0 }
+header, footer, small, nav, b { font: 14px/1.4 monospace; color: #ccc }
+main, section { flex: 1; display: grid; place-items: center; align-content: center; overflow-wrap: anywhere }
+section { width: min(100%, 680px); margin: auto }
+main { cursor: pointer; padding: 12px 0 }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1 }
+#track { display: flex; gap: 4px; margin-bottom: 10px }
+#play { min-width: 80px }
+i { flex: 1; height: 4px; background: linear-gradient(currentColor 0 0) left/var(--fill, 0%) 100% no-repeat #333 }
+h1::after { content: attr(data-rest); visibility: hidden }
+article { background: #0d0c0bf7; border-radius: 24px; padding: 3vmin }
+h1 { font-size: clamp(32px, 9vmin, 90px); line-height: 1; letter-spacing: -.05em; margin: 12px 0 }
+.cover h1 { font-size: 16vmin }
+article p, aside { opacity: var(--fade) }
+p { max-width: 42ch; margin: 8px auto }
+.board { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0; background: none; width: min(100%, max(580px, 94vmin)) }
+.board > * {
+  background: #161514fc; border: 1px solid #444; border-radius: 18px; padding: 2.5vmin;
+  margin: 0; max-width: none; font: bold clamp(14px, 3vmin, 30px)/1.2 system-ui;
+}
+.board div, .board p { grid-column: span 2 }
+.board h1 { font-size: 7vmin }
+aside { min-width: 0 }
+aside span { white-space: nowrap; display: inline-block }
+b { display: block; margin-bottom: 8px }
+textarea { width: 100%; background: #222; color: inherit; padding: 12px; margin: 16px 0 }
+nav { justify-content: center; white-space: nowrap }
+@media (max-width: 420px) {
+  nav { font-size: 12px; gap: 5px }
+  #play { min-width: 60px }
+}
+button {
+  background: #0d0c0b; color: inherit; border: 1px solid #777; border-radius: 30px;
+  min-width: 44px; min-height: 44px; cursor: pointer; font: inherit;
+}
+#start, #save { padding: 0 8px; background: #f3eee4; color: #0d0c0b }
+button:hover { border-color: white }
+button:active { transform: scale(.96) }
+button:disabled { opacity: .4 }
+:focus-visible { outline: 2px solid #f3eee4; outline-offset: 3px }
+dialog { background: #222; color: inherit; max-width: 94vw; border: 0 }
+dialog::backdrop { background: #000c }
+dialog img { display: block; width: min(72svh, 80vw); margin: 12px auto }
+footer { margin-top: 10px; font-size: 11px }
+@media (max-height: 480px) {
+  body { padding-block: 4px }
+  svg { height: 24px }
+  main { padding: 4px 0 }
+  h1 { font-size: 6vmin; margin: 4px 0 }
+  .board { gap: 4px }
+  .board > * { padding: 4px; font-size: 12px }
+  .board h1 { font-size: 5vmin }
+  b, #track { margin-bottom: 2px }
+  footer { margin-top: 2px }
+}
+</style>
+<div id="track"></div>
+<header>
+<svg width="32" height="32" viewBox="0 0 120 120" stroke-width="18" aria-hidden="true">
+<path stroke="#3fd6c0" d="M8 17H110"/>
+<path stroke="#41b5ff" d="M8 45H110"/>
+<path stroke="#9a7bff" d="M8 73H110"/>
+<path stroke="#ff6bd0" d="M8 101H110"/>
+<path stroke="#0d0c0b" stroke-width="26" d="M17 8v18m0 38v18M45 36v18m0 38v18M73 8v18m0 38v18M101 36v18m0 38v18"/>
+<path stroke="#ff7a59" d="M17 8V110"/>
+<path stroke="#ff9e4a" d="M45 8V110"/>
+<path stroke="#ffc94a" d="M73 8V110"/>
+<path stroke="#d8f25a" d="M101 8V110"/>
+<path stroke="#0d0c0b" stroke-width="26" d="M36 17h18m38 0h18M8 45h18m38 0h18M36 73h18m38 0h18M8 101h18m38 0h18"/>
+<path stroke="#3fd6c0" d="M36 17h18m38 0h18"/>
+<path stroke="#41b5ff" d="M8 45h18m38 0h18"/>
+<path stroke="#9a7bff" d="M36 73h18m38 0h18"/>
+<path stroke="#ff6bd0" d="M8 101h18m38 0h18"/>
+</svg>
+yearwoven mini
+</header>
+<section>
+<p role="alert"></p>
+<label for="json">Paste your AI’s JSON</label>
+<textarea id="json" rows="9"></textarea>
+<button id="start">Start</button>
+</section>
+<dialog>Right-click or long-press to save<p><button>Close</button></p></dialog>
+<main hidden>
+<canvas width="1080" height="1080"></canvas>
+<article aria-live="polite">
+<div><small></small><h1></h1></div>
+<aside><b>Eras</b></aside>
+<aside><b>Themes</b></aside>
+<p></p>
+</article>
+</main>
+<nav hidden>
+<button id="back" aria-label="Previous">←</button>
+<button id="play">Play</button>
+<button id="next" aria-label="Next">→</button>
+<span></span>
+<button id="save">Save as PNG</button>
+</nav>
+<footer>yearwoven mini · woven with your AI · github.com/aulkdev/yearwoven</footer>
+<script>
+const find = selector => document.querySelector(selector)
+const canvas = find('canvas')
+const palettes = {
+  dawn: [...document.querySelectorAll('svg path:not([stroke-width])')].slice(0, 8).map(p => p.getAttribute('stroke')).join(' '),
+  ocean: '#487ce5 #49a8ff #57cefa #99ebff #72fada #36d8cb #419dc2 #967fff',
+  forest: '#51b88a #85db6c #b4e462 #dbf596 #f3c854 #bda06b #7cd7ac #2fb9ac',
+  neon: '#ff49e7 #c065ff #815aff #389aff #12faff #18ff94 #c2ff24 #fff949',
+  ember: '#fa484c #ff7352 #ffac40 #ffda66 #ffe8ad #fc876a #ee5178 #c0549d',
+  mono: '#878787 #9a9a9a #ababab #bbbbbb #cccccc #dddddd #eeeeee #ffffff'
+}
+const hash = (value, seed = 1) => {
+  for (const c of value) seed = Math.imul(seed ^ c.codePointAt(0), 16777619) >>> 0
+  return seed
+}
+const clamp = n => Math.min(1, Math.max(0, n))
+const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4
+
+function lift(hex, minimum = .12, shift = 0) {
+  let base = hex.slice(1).match(/../g).map(v => parseInt(v, 16))
+  const peak = Math.max(...base), range = peak - Math.min(...base)
+  if (range && shift) {
+    // Rotate hue in sixths of a turn, preserving the channel extrema.
+    const k = base.indexOf(peak)
+    const h = 2 * k + (base[(k + 1) % 3] - base[(k + 2) % 3]) / range + shift / 60
+    base = [0, 2, 4].map(i => peak - range * clamp(abs((h - i + 9) % 6 - 3) - 1))
+  }
+  for (let level = peak; level < 510; level++) {
+    const rgb = base.map(v => Math.round(!peak ? level : level <= 255
+      ? v * level / peak : v + (255 - v) * (level - 255) / 255))
+    const [r, g, b] = rgb.map(linear)
+    if (.2126 * r + .7152 * g + .0722 * b >= minimum) return 'rgb(' + rgb + ')'
+  }
+  return '#fff'
+}
+
+const final = canvas.cloneNode()
+const ramp = ' ·:;+=*#%@'
+const noise = ramp.slice(1) + '<>/\\|{}[]~^'
+const arrival = 2600
+const { sin, cos, abs, floor, hypot } = Math
+
+// Coordinates in glyphs relative to the card's centre. Each field returns density from 0 to 1.
+const fields = {
+  weave: (x, y, t) => {
+    const row = y + 4 * sin(x / 8 + t / 3)
+    const col = x + 3 * cos(y / 7 - t / 3)
+    const over = (floor(row / 7) + floor(col / 7)) % 2
+    return sin((over ? row : col) * .45) ** 2
+  },
+  tide: (x, y, t) => .5 + .5 * sin(y * .5 + 2 * sin(x / 9 - t) - t),
+  rings: (x, y, t) => .5 + .5 * cos(hypot(x * .75, y) * .68 - 2 * t),
+  rain: (x, y, t) => {
+    const drop = sin(x * 91)
+    const tail = (t * (8 + 4 * drop) - y + 37 * drop) / 22
+    return (1 - (tail - floor(tail))) ** 3
+  },
+  bloom: (x, y, t) => {
+    const petal = cos(7 * Math.atan2(y, x * .75) + t / 3)
+    return .5 + .5 * sin(hypot(x * .75, y) / (2 + petal * .7) - t)
+  },
+  grid: (x, y, t) => Math.max(cos(x * .8), cos(y)) ** 8 * (.7 + .3 * sin(x / 5 + y / 4 - 2 * t))
+}
+
+const heat = (glow, now) => glow.power * (1 - (now - glow.at) / 750)
+
+function field(target, scale, seed, sample, energy, focus, threshold, inks) {
+  const ctx = target.getContext('2d')
+  const width = target.width / scale, height = target.height / scale
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  ctx.font = 'bold 20px monospace'
+  const cx = width * clamp(focus.x), cy = height * clamp(focus.y)
+  const cells = []
+  for (let x = 0; x < width; x += 15) {
+    for (let y = 16; y < height; y += 20) {
+      const u = (x - cx) / 15, v = (y - cy) / 20
+      const band = sample === fields.weave ? v + 4 * sin(u / 8) : hypot(u, v) / 3
+      const color = inks[abs(seed + floor(band)) % inks.length]
+      const light = .8 - .65 * clamp(hypot((x - cx) / width, (y - cy) / height))
+      cells.push({ x, y, u, v, color, light, delay: abs(sin(seed + x * 7 + y) * 1e5) % 13 })
+    }
+  }
+  return (ms, now, trail = new Map(), old) => {
+    ctx.fillStyle = '#0d0c0b'
+    ctx.fillRect(0, 0, width, height)
+    if (old && ms < arrival) {
+      ctx.globalAlpha = 1 - ms / arrival
+      ctx.drawImage(old, 0, 0, width, height)
+    }
+    const t = ms * energy / 1000
+    for (const c of cells) {
+      const local = ms / arrival * 14 - c.delay
+      if (local < 0) continue
+      const density = sample(c.u, c.v, t)
+      if (local >= 1 && density < threshold) continue
+      ctx.globalAlpha = c.light + energy * .08 * sin(seed + t + c.v / 4)
+      ctx.fillStyle = c.color
+      const glyph = local < 1 ? noise[floor((local + c.delay * 7) * 13) % noise.length]
+        : ramp[Math.max(1, Math.round(9 * density))]
+      ctx.fillText(glyph, c.x, c.y)
+    }
+    // Add light independently of the glyphs already on screen.
+    ctx.globalAlpha = 1
+    if (!trail.size) return
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.fillStyle = '#fff3d4'
+    for (const [key, glow] of trail) {
+      const power = heat(glow, now)
+      if (power <= 0) {
+        trail.delete(key)
+        continue
+      }
+      const wave = sin((now - glow.at) * .012 - glow.d * .11)
+      ctx.globalAlpha = power * (.55 + .16 * wave)
+      ctx.fillText(ramp[Math.round(7 + 2 * wave)], glow.x, glow.y)
+    }
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = 1
+  }
+}
+
+const separator = ' · '
+const text = value => String(value ?? '').trim()
+
+function start({year, title, eras, themes, rapidFire, signoff, style}) {
+  const seed = hash(text(title.name))
+  const order = Object.keys(fields)
+  const motif = m => order.includes(m)
+  order.sort((a, b) => hash(a, seed) - hash(b, seed))
+  const energy = e => ['calm', 'lively'].includes(e)
+  const focus = f => Number.isFinite(f?.x) && Number.isFinite(f?.y)
+  const extras = ['colors', 'focus', 'cards', 'density', 'slides']
+  const keys = Object.keys(style ?? {})
+  // A motif can start the rotation on its own or in the legacy trio.
+  const legacy = motif(style?.motif) &&
+    (keys.length === 1 || Object.keys(palettes).includes(style.palette) && energy(style.energy))
+  const allowed = [...extras, 'motif', 'palette', 'energy']
+  if (!keys.every(k => allowed.includes(k)) || !(legacy || keys.some(k => extras.includes(k)))) style = {}
+  if (motif(style.motif)) order.unshift(...order.splice(order.indexOf(style.motif), 1))
+  function valid(list) {
+    const a = Array.isArray(list) ? list.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) : []
+    if (a.length >= 3 && a.length <= 8) return a
+  }
+  const palette = Object.keys(palettes).includes(style.palette) ? style.palette : 'dawn'
+  const colors = valid(style.colors) || palettes[palette].split(' ')
+  const slides = Array.isArray(style.slides) ? style.slides : []
+  const article = find('article')
+  const tiles = article.querySelectorAll('aside')
+  tiles.forEach((tile, i) => {
+    for (const item of [eras, themes][i]) {
+      const span = document.createElement('span')
+      span.textContent = text(item.label)
+      tile.append(span)
+    }
+  })
+  const cards = [
+    ['My year with AI', String(year), 'Tap to turn the page', title.name],
+    ['My title', title.name, title.why],
+    ...eras.map(e => ['Era · ' + (Array.isArray(e.months) ? e.months.join(' – ') : text(e.months)), e.label, e.line]),
+    ...themes.map(t => ['Theme', t.label, t.line]),
+    ...rapidFire.map(line => ['Rapid fire', line, '']),
+    [year + ' · My year with AI', title.name, signoff, ...eras.map(e => e.label), ...themes.map(t => t.label)]
+  ].map(card => card.map(text))
+  const end = cards.length - 1
+  const kinds = ['cover', 'title', ...eras.map(() => 'era'), ...themes.map(() => 'theme'),
+    ...rapidFire.map(() => 'rapid'), 'summary']
+  function render(target, scale, i) {
+    const card = style.cards?.[kinds[i]]
+    const slide = slides[i]
+    const pick = (key, ok, fallback) => [slide?.[key], card?.[key]].find(ok) ?? fallback
+    const rapid = kinds[i] === 'rapid'
+    const pace = pick('energy', energy, style.energy)
+    const speed = pace === 'calm' ? .4 : pace === 'lively' || rapid || !(i % 2) ? 1 : .78
+    const density = ['sparse', 'normal', 'dense'].includes(slide?.density) ? slide.density : style.density
+    const limit = density === 'sparse' ? .25 : density === 'dense' ? .005 :
+      density === 'normal' ? 1 / 18 : rapid ? .25 : i % 2 ? .11 : 1 / 18
+    const pos = (seed + i * 5) % 8
+    const [x, y] = [[.15,.16], [.5,.16], [.85,.16], [.92,.33],
+      [.85,.84], [.5,.84], [.15,.84], [.08,.67]][pos]
+    const point = pick('focus', focus, !i && focus(style.focus) ? style.focus : { x, y })
+    const list = valid(slide?.colors) || colors
+    const start = seed + i * (list.length === 3 ? 1 : 3)
+    const shift = 20 * sin(seed + i)
+    const ink = (j, min) => lift(list[(start + j) % list.length], min, shift)
+    const primary = ink(0)
+    const inks = [primary, ink(1), primary, ink(2), primary]
+    if (target === final) tiles.forEach((tile, j) => tile.querySelector('b').style.color = ink(j, .22))
+    // Keep the penultimate slide distinct when the summary reprises the cover.
+    let name = order[i % 6]
+    if (motif(style.motif)) {
+      if (i === end) name = order[0]
+      else if (i === end - 1 && !(i % 6)) name = order[1]
+    }
+    return field(target, scale, hash(cards[i].join('|'), i + 1), fields[pick('motif', motif, name)], speed, point, limit, inks)
+  }
+  render(final, 1, end)(arrival)
+  find('section').hidden = true
+  find('main').hidden = find('nav').hidden = false
+  const bars = cards.map((_, i) => {
+    const bar = document.createElement('i')
+    bar.style.color = lift(colors[i % colors.length])
+    return find('#track').appendChild(bar)
+  })
+  const motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const play = find('#play')
+  const head = find('h1')
+  const trail = new Map()
+  let index = 0, playing = false
+  let frame, previous, elapsed, held, letters, hold
+  let draw, unit, fade, old
+
+  function tick() {
+    const now = performance.now()
+    const delta = now - previous
+    previous = now
+    if (playing) held += delta
+    if (held >= hold) return show(1)
+    const last = index === end
+    const intro = Math.max(arrival, letters.length * 30 + 300)
+    const before = elapsed
+    elapsed = motion.matches ? intro : elapsed + delta
+    draw(motion.matches ? arrival : elapsed, now, trail, old)
+    if (elapsed >= arrival) old = null
+    if (before < intro) {
+      const n = Math.floor(elapsed / 30)
+      const typed = letters.slice(0, n).join('')
+      if (!before || head.textContent !== typed) {
+        head.textContent = typed
+        head.dataset.rest = letters.slice(n).join('')
+      }
+      article.style.setProperty('--fade', (elapsed - letters.length * 30) / 300)
+    }
+    bars[index].style.setProperty('--fill', last || motion.matches ? '100%' : held / hold * 100 + '%')
+    if (!document.hidden && !motion.matches)
+      frame = requestAnimationFrame(tick)
+  }
+
+  function sync() {
+    cancelAnimationFrame(frame)
+    find('main p').textContent = !index && !playing && !motion.matches ? 'Tap to play' : cards[index][2]
+    play.textContent = index === end ? 'Replay' : playing ? 'Pause' : 'Play'
+    previous = performance.now()
+    tick()
+  }
+
+  function show(step) {
+    if (index + step < 0 || index + step > end) return
+    if (step && !motion.matches) {
+      old = canvas.cloneNode()
+      old.getContext('2d').drawImage(canvas, 0, 0)
+    }
+    index += step
+    const last = index === end
+    if (last || !index || motion.matches) playing = false
+    const [label, headline] = cards[index]
+    letters = [...headline]
+    head.ariaLabel = headline
+    find('nav span').textContent = (index + 1) + ' / ' + cards.length
+    find('small').textContent = label
+    article.className = last ? 'board' : index ? '' : 'cover'
+    tiles.forEach(tile => tile.hidden = !last)
+    find('#save').hidden = !last
+    if (!playing) wake()
+    find('#next').disabled = last
+    find('#back').disabled = !index
+    play.hidden = motion.matches && !last
+    bars.forEach((bar, i) => bar.style.setProperty('--fill', i < index ? '100%' : '0%'))
+    hold = label === 'Rapid fire' ? 4500 : 6000
+    elapsed = held = 0
+    layout()
+    sync()
+  }
+  document.onvisibilitychange = sync
+  motion.onchange = () => show(0)
+  play.onclick = () => {
+    if (index === end) show(-index)
+    wake()
+    playing = !playing && !motion.matches
+    sync()
+  }
+  find('#back').onclick = () => show(-1)
+  find('#next').onclick = () => show(1)
+  find('main').onclick = () => {
+    if (!index) playing = true
+    show(1)
+  }
+  function wake() {
+    clearTimeout(fade)
+    document.body.className = ''
+    if (index !== end && !motion.matches)
+      fade = setTimeout(() => document.body.className = 'idle', 4000)
+  }
+  document.addEventListener('focusin', wake)
+  document.onkeydown = e => {
+    if (find('dialog').open || e.altKey || e.ctrlKey || e.metaKey) return
+    wake()
+    if (e.key === 'ArrowRight' || e.key === ' ' && !e.target.matches('button')) {
+      e.preventDefault()
+      show(1)
+    }
+    if (e.key === 'ArrowLeft') show(-1)
+  }
+  let wakeOnly
+  document.onpointerdown = e => {
+    wakeOnly = document.body.className && e.target.closest('nav:not(:has(:focus-visible))')
+    wake()
+    if (e.pointerType === 'touch') ripple(e)
+  }
+  document.addEventListener('click', e => {
+    if (wakeOnly && e.detail) e.stopPropagation()
+    wakeOnly = false
+  }, true)
+  document.onpointermove = e => {
+    wake()
+    ripple(e)
+  }
+  function ripple(e) {
+    if (motion.matches || !e.target.closest('main')) return
+    const radius = playing ? 80 : 160
+    const at = performance.now()
+    const { clientX, clientY } = e
+    const left = floor((clientX - radius) / (unit * 15)) * 15
+    const top = floor((clientY - radius) / (unit * 20)) * 20 - 4
+    for (let x = left; x * unit < clientX + radius; x += 15) {
+      for (let y = top; y * unit < clientY + radius; y += 20) {
+        const d = hypot(x * unit - clientX, y * unit - clientY)
+        if (d >= radius) continue
+        const key = x + ',' + y
+        const power = 1 - d / radius
+        const old = trail.get(key)
+        if (!old || heat(old, at) <= power) trail.set(key, { x, y, d, at, power })
+      }
+    }
+  }
+  function layout() {
+    const ratio = Math.min(2, devicePixelRatio)
+    canvas.width = canvas.clientWidth * ratio
+    canvas.height = canvas.clientHeight * ratio
+    unit = Math.max(.5, Math.min(canvas.clientWidth, canvas.clientHeight) / 1080)
+    draw = render(canvas, unit * ratio, index)
+    if (motion.matches) trail.clear()
+    if (index === end) tiles.forEach(tile => {
+      const spans = [...tile.querySelectorAll('span')]
+      const heading = tile.querySelector('b')
+      tile.replaceChildren(heading, ...spans)
+      const width = heading.clientWidth
+      const gap = document.createElement('span')
+      gap.textContent = separator
+      tile.append(gap)
+      const space = Math.ceil(gap.getBoundingClientRect().width)
+      gap.remove()
+      let used = 0
+      for (const span of spans) {
+        span.style.fontSize = ''
+        const size = Math.ceil(span.getBoundingClientRect().width)
+        if (size > width) span.style.fontSize = width / size + 'em'
+        if (used && used + space + size > width) {
+          span.before(document.createElement('br'))
+          used = 0
+        } else if (used) {
+          span.before(separator)
+          used += space
+        }
+        used += size
+      }
+    })
+  }
+  window.onresize = () => {
+    trail.clear()
+    layout()
+    draw(motion.matches ? arrival : elapsed, performance.now(), trail, old)
+  }
+  show(0)
+}
+
+find('dialog button').onclick = () => find('dialog').close()
+find('#save').onclick = () => {
+  const card = final.cloneNode()
+  const ctx = card.getContext('2d')
+  ctx.drawImage(final, 0, 0)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  function print(text, x, y, width, size, limit = 2) {
+    for (; size > 1; size *= .92) {
+      ctx.font = 'bold ' + size + 'px system-ui'
+      const lines = ['']
+      const fits = s => ctx.measureText(s).width <= width
+      const labels = Array.isArray(text)
+      for (const word of labels ? text : text.split(/ +/)) {
+        const last = lines.at(-1)
+        const next = last ? last + (labels ? separator : ' ') + word : word
+        if (last && !fits(next)) lines.push(word)
+        else lines[lines.length - 1] = next
+        if (lines.length > limit) break
+      }
+      if (lines.length <= limit && lines.every(fits)) {
+        lines.forEach((line, i) => ctx.fillText(line, x, y + (i - (lines.length - 1) / 2) * size * 1.2))
+        return
+      }
+    }
+    ctx.fillText('…', x, y)
+  }
+  function tile(x, y, w, h) {
+    ctx.fillStyle = '#161514'
+    ctx.beginPath()
+    ctx.roundRect(x, y, w, h, 32)
+    ctx.fill()
+    ctx.fillStyle = '#f3eee4'
+  }
+  tile(50, 70, 980, 290)
+  print(find('small').textContent, 540, 125, 920, 30, 1)
+  print(find('h1').ariaLabel, 540, 245, 920, 82)
+  tile(50, 770, 980, 180)
+  print(find('main p').textContent, 540, 860, 920, 46)
+  document.querySelectorAll('aside').forEach((panel, i) => {
+    const x = 290 + i * 500
+    tile(x - 240, 380, 480, 370)
+    print([...panel.querySelectorAll('span')].map(s => s.textContent), x, 600, 430, 38, 6)
+    ctx.fillStyle = panel.querySelector('b').style.color
+    print(panel.querySelector('b').textContent, x, 435, 430, 36)
+  })
+  tile(50, 970, 980, 60)
+  print(find('footer').textContent, 540, 1000, 940, 21, 1)
+  const link = document.createElement('a')
+  link.href = card.toDataURL()
+  link.download = 'yearwoven-mini.png'
+  // Sandboxes can silently ignore clicks. Cross-origin frames cannot check their sandbox flags.
+  const allowed = self === top || frameElement &&
+    (!frameElement.hasAttribute('sandbox') || frameElement.sandbox.contains('allow-downloads'))
+  if ('download' in link && allowed) {
+    try {
+      link.click()
+      return
+    } catch { /* Offer the image below if the browser blocks the click. */ }
+  }
+  const dialog = find('dialog')
+  const image = new Image()
+  image.alt = 'Year in review'
+  image.src = link.href
+  dialog.querySelector('img')?.remove()
+  dialog.insertBefore(image, dialog.firstChild)
+  dialog.showModal()
+}
+
+function load(json) {
+  const alert = find('[role=alert]')
+  let data
+  try {
+    data = JSON.parse(json) ?? {}
+  } catch {
+    alert.textContent = 'Invalid JSON. Paste the full story.'
+    return
+  }
+  const missing = []
+  function requireKeys(item, keys, prefix = '') {
+    for (const key of keys) if (!text(item?.[key])) missing.push(prefix + key)
+  }
+  requireKeys(data, ['year', 'title', 'signoff'])
+  if (data.title) requireKeys(data.title, ['name', 'why'], 'title.')
+  for (const key of ['eras', 'themes', 'rapidFire']) {
+    const list = data[key]
+    if (!Array.isArray(list) || !list.length) missing.push(key)
+    else list.forEach((item, i) => {
+      const path = key + '[' + i + ']'
+      if (key === 'eras') requireKeys(item, ['label', 'months', 'line'], path + '.')
+      else if (key === 'themes') requireKeys(item, ['label', 'line'], path + '.')
+      else if (!text(item)) missing.push(path)
+    })
+  }
+  if (missing.length) alert.textContent = 'Missing: ' + missing.join(', ')
+  else start(data)
+}
+find('#start').onclick = () => load(find('textarea').value)
+const json = find('#story').textContent.match(/const YEAR\s*=\s*([\s\S]*)\/\/ END YEAR/)?.[1].trim().replace(/;$/, '')
+if (!/^\{\s*\/\* AI fills this \*\/\s*\}$/.test(json)) load(json)
+</script>
+</html>

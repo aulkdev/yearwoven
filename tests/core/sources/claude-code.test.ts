@@ -1,0 +1,222 @@
+import { appendFile, chmod, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { makeClaudeCodeFixture } from '../../../fixtures/gen/claude-code.js'
+import { projectLabel } from '../../../src/core/project-label.js'
+import { claudeCodeCwds, claudeCodeEvents } from '../../../src/core/sources/claude-code.js'
+import { readJsonl } from '../../../src/core/sources/jsonl.js'
+import { StatsBuilder } from '../../../src/core/stats-builder.js'
+import type { ActivityEvent } from '../../../src/core/types.js'
+
+let home: string
+let dir: string
+beforeEach(async () => {
+  const fixture = await makeClaudeCodeFixture(new Date(2026, 11, 12))
+  home = fixture.home
+  dir = fixture.dir
+})
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true })
+})
+
+async function collect(includeText = false, sourceDir = dir) {
+  const builder = new StatsBuilder(2026, Intl.DateTimeFormat().resolvedOptions().timeZone)
+  const events: ActivityEvent[] = []
+  for await (const event of claudeCodeEvents(sourceDir, {
+    year: 2026, includeText, labels: new Map(),
+    onWarn: m => builder.warn(m),
+    onCoverage: c => builder.setCoverage('claude-code', c),
+  })) {
+    events.push(event)
+    builder.add(event)
+  }
+  return { events, raw: builder.result() }
+}
+
+it('preserves raw Unicode line and paragraph separators without warnings', async () => {
+  const text = 'first\u2028second\u2029third'
+  const fixture = await makeClaudeCodeFixture(new Date(2026, 11, 12), false)
+  try {
+    const { events, raw } = await collect(true, fixture.dir)
+    expect(events.filter(e => e.text === text)).toHaveLength(1)
+    expect(raw.warnings).toEqual([])
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true })
+  }
+})
+
+it('transcripts: prompts exclude tool_result lines; interrupts detected; tokens deduped by message.id', async () => {
+  const { events, raw } = await collect(true)
+  const session = events.filter(e => e.sessionKey === '5a2a78eb52fc21ba')
+  expect(session.filter(e => e.kind === 'prompt').map(e => e.text)).toEqual(['Please check this'])
+  expect(session.filter(e => e.kind === 'interrupt')).toHaveLength(2)
+  expect(session.filter(e => e.kind === 'assistant')).toHaveLength(2)
+  expect(session.find(e => e.messageKey === 'msg-1')).toMatchObject({
+    messageKey: 'msg-1', model: 'model-a', tokens: { input: 10, output: 2, cacheWrite: 3, cacheRead: 5 },
+  })
+  expect(session.find(e => e.messageKey === 'msg-agent')).toMatchObject({
+    kind: 'assistant', tokens: { input: 10, output: 2, cacheWrite: 3, cacheRead: 5 },
+  })
+  expect(session.filter(e => e.kind === 'tool').map(e => e.tool).sort()).toEqual(['Edit', 'Grep', 'Read'])
+  for (const event of events.filter(e => e.kind !== 'prompt')) {
+    expect(event).not.toHaveProperty('text')
+    expect(event).not.toHaveProperty('phraseHits')
+  }
+  expect(raw.phrases).toMatchObject({ thanks: 1, please: 1, perfect: 1 })
+  expect(raw.days['2026-12-10'].prompts).toBe(1)
+})
+
+it('history fills prompts only for sessions with no transcript', async () => {
+  const { events } = await collect(true)
+  const prompts = events.filter(e => e.kind === 'prompt')
+  expect(prompts.map(e => e.text).sort()).toEqual(['Perfect work', 'Please check this', 'Thanks'])
+  expect(prompts.find(e => e.text === 'Perfect work')?.project).toBe('archive')
+  expect(prompts.map(e => e.project).sort()).toEqual(['archive', 'web', 'web·2'])
+})
+
+it('stats-cache adds estimated cache usage on top of daily input and output and skips transcript dates', async () => {
+  const { raw, events } = await collect()
+  expect(events.some(e => e.sessionKey === 'cache:2026-11-30')).toBe(false)
+  expect(raw.days['2026-03-04']).toMatchObject({
+    prompts: 0, tools: 2, tokens: { input: 80, output: 20, cacheWrite: 150, cacheRead: 400 },
+  })
+  expect(raw.tools).toEqual({ Read: 1, Edit: 1, Grep: 1, other: 4 })
+  expect(raw.hours.reduce((a, b) => a + b)).toBe(3)
+})
+
+it('keeps the history prompt and fills tokens and tools on a history-only date', async () => {
+  const { raw, events } = await collect(true)
+  expect(events.filter(e => e.sessionKey === 'cache:2026-02-03').map(e => e.kind))
+    .toEqual(['assistant', 'tool', 'tool'])
+  expect(raw.days['2026-02-03']).toMatchObject({
+    prompts: 1, tools: 2, tokens: { input: 80, output: 20, cacheWrite: 150, cacheRead: 400 },
+  })
+  expect(events.find(e => e.text === 'Perfect work')?.kind).toBe('prompt')
+})
+
+it('never emits account/org/credential values', async () => {
+  const { events, raw } = await collect()
+  expect(events.length).toBeGreaterThan(0)
+  expect(JSON.stringify({ events, raw })).not.toMatch(/private-|session-one|session-old|\/u\/|Please check|Perfect work|Thanks/)
+  expect(JSON.stringify((await collect(true)).events)).not.toMatch(/private-|\/u\//)
+})
+
+it('corrupt line → one warning, rest parsed', async () => {
+  const { raw } = await collect()
+  expect(raw.warnings).toHaveLength(1)
+  expect(raw.warnings[0]).toContain('11')
+  expect(raw.warnings[0]).not.toContain(home)
+  expect(raw.days['2026-11-30'].interrupts).toBe(2)
+})
+
+it('coverage.transcriptFrom = earliest transcript date', async () => {
+  expect((await collect()).raw.coverage['claude-code']).toEqual({
+    from: '2026-02-03', to: '2026-12-10', transcriptFrom: '2026-11-30',
+  })
+})
+
+it('projectLabel', () => {
+  const seen = new Map<string, string>()
+  expect(projectLabel('/u/a/web', '/u', seen)).toBe('web')
+  expect(projectLabel('/u/b/web', '/u', seen)).toBe('web·2')
+  expect(projectLabel('/u/a/web', '/u', seen)).toBe('web')
+  expect(projectLabel('/u', '/u', seen)).toBe('home')
+  expect(projectLabel('C:\\work\\demo', '/u', seen)).toBe('demo')
+})
+
+it('returns unique transcript and history directories for git', async () => {
+  expect((await claudeCodeCwds(dir)).sort()).toEqual(['/u/a/web', '/u/b/web', '/u/c/archive'])
+})
+
+it.each(['projects', 'history.jsonl', 'projects/sample/nested/two.jsonl'])('follows symlinked %s', async path => {
+  const original = join(dir, path)
+  const target = join(home, 'linked-source')
+  await rename(original, target)
+  await symlink(target, original, path === 'projects' ? 'dir' : 'file')
+  expect((await claudeCodeCwds(dir)).sort()).toEqual(['/u/a/web', '/u/b/web', '/u/c/archive'])
+})
+
+it('streams JSONL with physical line numbers and recovers after errors', async () => {
+  const path = join(home, 'sample.jsonl')
+  const large = 'x'.repeat(65534) + '\u2028tail'
+  await writeFile(path, JSON.stringify(large) + '\r\n\n{bad\r\nfalse')
+  const bad: number[] = []
+  const rows: unknown[] = []
+  for await (const row of readJsonl(path, n => bad.push(n))) rows.push(row)
+  expect(rows).toEqual([large, false])
+  expect(bad).toEqual([3])
+})
+
+it('handles absent optional files and corrupt cache without leaking the path', async () => {
+  await rm(join(dir, 'projects'), { recursive: true })
+  await rm(join(dir, 'history.jsonl'))
+  await writeFile(join(dir, 'stats-cache.json'), '{private-data')
+  const { events, raw } = await collect()
+  expect(events).toEqual([])
+  expect(raw.coverage).toEqual({})
+  expect(raw.warnings).toHaveLength(1)
+  expect(raw.warnings[0]).not.toContain(home)
+  expect(await claudeCodeCwds(dir)).toEqual([])
+})
+
+it('keeps history for a different session on a transcript date', async () => {
+  await appendFile(join(dir, 'history.jsonl'), JSON.stringify({
+    display: 'Please continue', timestamp: new Date(2026, 10, 30, 12).getTime(),
+    project: home, sessionId: 'independent',
+  }))
+  const { raw } = await collect()
+  expect(raw.days['2026-11-30'].prompts).toBe(2)
+  expect(raw.projects.home.prompts).toBe(1)
+})
+
+it('preserves per-model daily totals and ignores invalid and out-of-year cache dates', async () => {
+  await rm(join(dir, 'projects'), { recursive: true })
+  await rm(join(dir, 'history.jsonl'))
+  await writeFile(join(dir, 'stats-cache.json'), JSON.stringify({
+    dailyModelTokens: [
+      { date: '2026-02-30', tokensByModel: { a: 10 } },
+      { date: '2025-12-31', tokensByModel: { a: 10 } },
+      { date: '2026-01-01', tokensByModel: { a: 7, b: 3 } },
+    ],
+    modelUsage: { a: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 1 } },
+  }))
+  const { raw, events } = await collect()
+  expect(events).toHaveLength(2)
+  expect(raw.models.a).toMatchObject({ input: 4, output: 3, cacheWrite: 0, cacheRead: 4 })
+  expect(raw.models.b).toMatchObject({ input: 3, output: 0, cacheWrite: 0, cacheRead: 0 })
+  expect(raw.coverage['claude-code']).toEqual({ from: '2026-01-01', to: '2026-01-01' })
+})
+
+it('uses session-only dates for coverage without fabricating prompts or hours', async () => {
+  await writeFile(join(dir, 'stats-cache.json'), JSON.stringify({
+    dailyActivity: [{ date: '2026-01-02', sessionCount: 3, messageCount: 42, toolCallCount: 0 }],
+  }))
+  const { raw, events } = await collect()
+  expect(raw.coverage['claude-code']?.from).toBe('2026-01-02')
+  expect(events.some(e => e.sessionKey.startsWith('cache:'))).toBe(false)
+  expect(raw.hours.reduce((a, b) => a + b)).toBe(3)
+})
+
+it('skips looping links with a warning and keeps other sources', async () => {
+  await symlink('loop.jsonl', join(dir, 'projects', 'loop.jsonl'))
+  const { events, raw } = await collect()
+  expect(raw.warnings.join(' ')).toMatch(/unreadable/i)
+  expect(events.length).toBeGreaterThan(0)
+})
+
+it('drops synthetic assistant messages', async () => {
+  await writeFile(join(dir, 'projects', 'extra.jsonl'), JSON.stringify({ type: 'assistant', sessionId: 'demo',
+    timestamp: '2026-03-20T12:00:00Z', message: { id: 'fake', model: '<synthetic>' } }))
+  expect((await collect()).events.some(e => e.model === '<synthetic>')).toBe(false)
+})
+
+it('an unreadable symlink target does not prevent other transcripts loading', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const path = join(home, 'unreadable')
+  await writeFile(path, '')
+  await chmod(path, 0)
+  await symlink(path, join(dir, 'projects', 'bad.jsonl'))
+  const { events, raw } = await collect()
+  expect(raw.warnings.join(' ')).toMatch(/unreadable/i)
+  expect(events.length).toBeGreaterThan(0)
+})
