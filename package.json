@@ -6,16 +6,21 @@
     "node": ">=20"
   },
   "license": "MIT",
+  "bin": {
+    "yearwoven": "dist/cli.mjs"
+  },
+  "files": ["dist"],
   "packageManager": "pnpm@11.10.0",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "echo not configured yet",
-    "build": "echo not configured yet",
+    "build": "node scripts/build-cli.mjs",
     "check:private": "node scripts/check-private.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
     "typescript": "5.9.3",
     "vitest": "^4.1.12"
   }
