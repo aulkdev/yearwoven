@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { findLeaks } from '../scripts/check-private.mjs'
 
 it('flags forbidden literals and generic leaks in tracked files', () => {
@@ -20,35 +20,67 @@ it('flags forbidden literals and generic leaks in tracked files', () => {
   )
 })
 
+it('matches absolute home directories with a username and trailing slash', () => {
+  const path = 'sample.txt'
+  const home = ['', 'home', 'alice'].join('/')
+  const text = ['home', home, 'docs' + home + '/page', 'https://example.com' + home + '/page'].join(' ')
+  expect(findLeaks([{ path, text }], [])).toEqual([])
+  expect(findLeaks([{ path, text: 'cwd="' + home + '/"' }], [])).toEqual([
+    { path, line: 1, match: home + '/' },
+  ])
+})
+
 it('allows public addresses and treats forbidden entries literally', () => {
   const text = '123+me@users.noreply.github.com jane@example.com privateXrepo'
   expect(findLeaks([{ path: 'safe.txt', text }], ['private.repo'])).toEqual([])
 })
 
-it('checks staged content even when the working copy is clean', () => {
+it('checks forbidden terms in directory names once across staged and working copies', () => {
+  const path = 'Hidden.Literal/sample.txt'
+  expect(findLeaks([{ path, text: 'a' }, { path, text: 'b' }], ['hidden.literal'])).toEqual([
+    { path, line: 0, match: 'Hidden.Literal' },
+  ])
+})
+
+function createRepo() {
   const cwd = mkdtempSync(join(tmpdir(), 'guard-'))
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }))
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
-  try {
-    const git = (...args: string[]) => execFileSync('git', args, { cwd, env })
-    git('init', '-q')
-    const file = join(cwd, 'sample.txt')
-    writeFileSync(file, 'public\nHidden.Literal')
-    git('add', 'sample.txt')
-    writeFileSync(file, 'public')
-    const check = () => spawnSync(process.execPath, [resolve('scripts/check-private.mjs')], {
-      cwd, env, encoding: 'utf8',
-    })
-    expect(check().status).toBe(0)
-    mkdirSync(join(cwd, '.plans'))
-    writeFileSync(join(cwd, '.plans/forbidden.txt'), '# public\n\nhidden.literal\n')
-    const result = check()
-    expect(result.status).toBe(1)
-    expect(result.stdout.trim()).toBe('1 leak')
-    expect(result.stderr).toContain('sample.txt:2')
-    expect(result.stderr).not.toContain('Hidden.Literal')
-  } finally {
-    rmSync(cwd, { recursive: true, force: true })
-  }
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, env })
+  git('init', '-q')
+  const check = () => spawnSync(process.execPath, [resolve('scripts/check-private.mjs')], {
+    cwd, env, encoding: 'utf8',
+  })
+  return { cwd, git, check }
+}
+
+it('checks tracked names once, even without a private list, without printing the name', () => {
+  const { cwd, git, check } = createRepo()
+  const name = ['jane', 'corp.com'].join('@')
+  writeFileSync(join(cwd, name), 'public')
+  expect(check().status).toBe(0)
+  git('add', name)
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stdout.trim()).toBe('1 leak')
+  expect(result.stderr).toContain('file name')
+  expect(result.stderr).not.toContain(name)
+})
+
+it('checks staged content even when the working copy is clean', () => {
+  const { cwd, git, check } = createRepo()
+  const file = join(cwd, 'sample.txt')
+  writeFileSync(file, 'public\nHidden.Literal')
+  git('add', 'sample.txt')
+  writeFileSync(file, 'public')
+  expect(check().status).toBe(0)
+  mkdirSync(join(cwd, '.plans'))
+  writeFileSync(join(cwd, '.plans/forbidden.txt'), '# public\n\nhidden.literal\n')
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stdout.trim()).toBe('1 leak')
+  expect(result.stderr).toContain('sample.txt:2')
+  expect(result.stderr).not.toContain('Hidden.Literal')
 })
 
 it('ignores documented private outputs and keeps fixtures visible', () => {
