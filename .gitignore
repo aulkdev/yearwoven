@@ -3,3 +3,10 @@ node_modules/
 .superpowers/
 out/
 yearwoven-out/
+*.stats.json
+*.digest.json
+*.yearbook.json
+*.enrichment.json
+!fixtures/**
+test-results/
+playwright-report/
