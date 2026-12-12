@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { derive } from '../../src/core/derive.js'
 import { parseStatsFile } from '../../src/core/parse-stats.js'
+import { defaultPricing } from '../../src/core/pricing.js'
 import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
@@ -348,4 +349,20 @@ test('a merged dial keeps the prompt count of its winning stretch', () => {
   expect(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({
     minutes: 15, prompts: 2, start: '2026-01-01T10:00', activity: [1, 1],
   })
+})
+
+test('merges long requests and hourly writes without changing input histories', () => {
+  function history(sessionKey: string) {
+    const b = builder()
+    const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000000, cacheWrite1h: 400000 }
+    b.add({ source: 'claude-code', kind: 'assistant', ts: start, sessionKey, project: 'demo',
+      model: 'claude-haiku-5-5', tokens: { ...counts, longContext: counts } })
+    return b.result()
+  }
+  const a = history('a'), b = history('b')
+  const before = structuredClone([a, b])
+  const s = derive(mergeRaw(a, b), defaultPricing)
+  expect([a, b]).toEqual(before)
+  expect(s.cost.byProject.demo).toBeCloseTo(2 * (0.4 + 0.6 * 0.625), 9)
+  expect(s.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 2000000, total: 2000000 })
 })

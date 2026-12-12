@@ -40,7 +40,7 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   for await (const event of claudeCodeEvents(claudeDir, options('claude-code'))) builder.add(event)
   for await (const event of codexEvents(codexDir, options('codex'))) builder.add(event)
   if (roots) {
-    for await (const event of gitEvents(roots, args.gitEmails, options('claude-code'))) builder.add(event)
+    for await (const event of gitEvents(roots, args.gitEmails, { year, labels, onWarn: message => builder.warn(message) })) builder.add(event)
   }
   const raw = builder.result()
   const tip = raw.coverage['claude-code'] && await needsCleanupTip(claudeDir, builder)

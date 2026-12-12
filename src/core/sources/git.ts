@@ -70,7 +70,7 @@ export async function resolveProjectRoots(cwds: string[], labels: Map<string, st
 type ProjectRoots = Awaited<ReturnType<typeof resolveProjectRoots>>
 
 export async function* gitEvents(
-  locations: string[] | ProjectRoots, emails: string[], opts: SourceOpts & { logMaxBuffer?: number },
+  locations: string[] | ProjectRoots, emails: string[], opts: Pick<SourceOpts, 'year' | 'labels' | 'onWarn'> & { logMaxBuffer?: number },
 ): AsyncGenerator<ActivityEvent> {
   const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations
   if (!roots.repos.size && !roots.skipped) return
@@ -114,8 +114,11 @@ export async function* gitEvents(
       if (!local.size) { skipped++; continue }
       configured = true
       const promisor = await config('--name-only', '--get-regexp', '^(remote\\..*\\.promisor|extensions\\.partialclone)$')
+      // --branches misses detached tips, including those in linked worktrees.
+      const trees = await git([...dir, 'worktree', 'list', '--porcelain', '-z'])
+      const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map(m => m[1])
       log = await git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
-        ...(promisor ? [] : ['--numstat'])], opts.logMaxBuffer)
+        ...(promisor ? [] : ['--numstat']), ...detached, '--'], opts.logMaxBuffer)
       if (promisor) partial++
     } catch (error) {
       // Summarize failures without exposing paths or Git diagnostics.

@@ -279,3 +279,14 @@ test('ten hours of continuous activity survive a later, shorter stretch', () => 
   expect(b.result().sessions.s.minutes).toBe(630)
   expect(stats(b).longestSession).toMatchObject({ minutes: 600, prompts: 41, activity: Array(41).fill(1) })
 })
+
+test('counts a session once across project changes while keeping prompts local', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const project of ['first', 'second']) b.add({ ...prompt, project })
+  const s = stats(b)
+  expect(s.projects.reduce((sum, p) => sum + p.sessions, 0)).toBe(s.sessions)
+  expect(s.projects).toMatchObject([
+    { label: 'first', sessions: 1, cliSessions: 1, prompts: 1 },
+    { label: 'second', sessions: 0, cliSessions: 0, prompts: 1 },
+  ])
+})

@@ -80,7 +80,8 @@ function costs(raw: RawAggregates, table: PricingTable) {
 
 function usage(raw: RawAggregates) {
   const tokens = { ...emptyTokens(), total: 0 }
-  const models = Object.entries(raw.models).map(([name, { messages, ...counts }]) => {
+  const models = Object.entries(raw.models).map(([name, { messages, input, output, cacheRead, cacheWrite }]) => {
+    const counts = { input, output, cacheRead, cacheWrite }
     addTokens(tokens, counts)
     const family = families.find(([pattern]) => pattern.test(name))?.[1] ?? 'other'
     return { name, family, tokens: counts, messages }
@@ -211,7 +212,7 @@ export function derive(raw: RawAggregates, pricing: PricingTable): Stats {
     commits.count += p.commitKeys.length
     commits.added += p.added
     commits.deleted += p.deleted
-    const sessions = p.sessions.map(key => raw.sessions[key]).filter(s => s?.prompts > 0)
+    const sessions = p.sessions.map(key => raw.sessions[key]).filter(s => s?.prompts > 0 && s.project === label)
     return {
       label, sessions: sessions.length,
       cliSessions: sessions.length,

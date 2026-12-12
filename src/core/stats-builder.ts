@@ -1,17 +1,23 @@
 import { longestStretch, maxSlots, slotMs } from './session.js'
 import { phraseKeys } from './phrases.js'
 import { localClock } from './time.js'
-import type { ActivityEvent, Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, Tokens } from './types.js'
+import type { ActivityEvent, Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, TokenCounts, Tokens } from './types.js'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const hours = (): number[] => Array(24).fill(0)
 export const emptyTokens = (): Tokens => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 })
 
-export function addTokens(target: Tokens, delta: Tokens) {
+function addCounts(target: TokenCounts, delta: TokenCounts) {
   target.input += delta.input
   target.output += delta.output
   target.cacheWrite += delta.cacheWrite
   target.cacheRead += delta.cacheRead
+  if (delta.cacheWrite1h) target.cacheWrite1h = (target.cacheWrite1h ?? 0) + delta.cacheWrite1h
+}
+
+export function addTokens(target: Tokens, delta: Tokens) {
+  addCounts(target, delta)
+  if (delta.longContext) addCounts(target.longContext ??= emptyTokens(), delta.longContext)
 }
 
 function newDay(): DayAgg {

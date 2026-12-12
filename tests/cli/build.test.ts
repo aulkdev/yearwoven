@@ -220,3 +220,18 @@ test('server helper defaults to loopback even in a headless shell', async ({ onT
   onTestFinished(() => { server.close() })
   expect(address).toBe('127.0.0.1')
 })
+
+test('synced copies count as one machine in direct builds and saved merges', async () => {
+  const builder = new StatsBuilder(2026, 'UTC')
+  builder.add({ source: 'codex', sessionKey: 'same', ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
+  for (const machine of ['a', 'b']) {
+    await writeStatsFile(join(home, machine + '.json'), {
+      ...createStatsFile(builder.result(), 'test'), machine, machines: [machine],
+    })
+  }
+  expect(cli('--stats', 'a.json,b.json', '--out', 'synced').status).toBe(0)
+  expect.soft((await injected('synced')).meta.machines).toBe(1)
+  const result = spawnSync(process.execPath, ['bin/cli.mjs', 'merge', 'a.json', 'b.json', '--out', 'merged.json'], { cwd: home })
+  expect(result.status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'merged.json'), 'utf8')).machines).toEqual(['a'])
+})

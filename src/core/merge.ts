@@ -22,7 +22,7 @@ function sumCounts<K extends string>(a: Record<K, number>, b: Record<K, number>)
 }
 
 function sumTokens(a: Tokens, b: Tokens): Tokens {
-  const result = { ...a }
+  const result = structuredClone(a)
   addTokens(result, b)
   return result
 }
@@ -136,22 +136,26 @@ function mergeCoverage(a: Coverage, b: Coverage): Coverage {
   return result
 }
 
-export function machineIds(files: readonly Pick<StatsFile, 'machine' | 'machines'>[]) {
-  return [...new Set(files.flatMap(f => f.machines ?? [f.machine]))].sort()
-}
-
 export const overlapNote = 'Overlapping sessions. Some totals may be doubled.'
 
-export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine'>[]): RawAggregates {
+type StatsInput = Pick<StatsFile, 'raw' | 'machine' | 'machines'>
+
+export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
+  return mergeStatsWithMachines(files).raw
+}
+
+export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (!files.length) throw new Error('Expected at least one stats file')
   const seen = new Set<string>()
-  const raws = files.filter(({ raw }) => {
+  const unique = files.filter(({ raw }) => {
     if (files.length === 1) return true
     const content = JSON.stringify(raw)
     if (seen.has(content)) return false
     seen.add(content)
     return true
-  }).map(({ raw, machine }) => ({
+  })
+  const machines = [...new Set(unique.flatMap(f => f.machines ?? [f.machine]))].sort()
+  const raws = unique.map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),
   }))
   const collisions = new Set<string>()
@@ -183,7 +187,7 @@ export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)
   if (raws.some(raw => raw.timeZone !== merged.timeZone))
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`)
-  return merged
+  return { raw: merged, machines }
 }
 
 export function mergeRaw(a: RawAggregates, b: RawAggregates): RawAggregates {

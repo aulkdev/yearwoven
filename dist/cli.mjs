@@ -1026,13 +1026,21 @@ function* assistantEvents(base, message, messages, tools) {
   if (messageKey && !messages.has(messageKey)) {
     messages.add(messageKey);
     const usage3 = message.usage;
-    const tokens2 = isRow(usage3) ? {
-      input: count(usage3.input_tokens),
-      output: count(usage3.output_tokens),
-      cacheWrite: count(usage3.cache_creation_input_tokens),
-      cacheRead: count(usage3.cache_read_input_tokens)
-    } : void 0;
-    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens: tokens2 };
+    const model = name(message.model);
+    let tokens2;
+    if (isRow(usage3)) {
+      tokens2 = {
+        input: count(usage3.input_tokens),
+        output: count(usage3.output_tokens),
+        cacheWrite: count(usage3.cache_creation_input_tokens),
+        cacheRead: count(usage3.cache_read_input_tokens)
+      };
+      const hour2 = isRow(usage3.cache_creation) ? count(usage3.cache_creation.ephemeral_1h_input_tokens) : 0;
+      if (hour2) tokens2.cacheWrite1h = Math.min(hour2, tokens2.cacheWrite);
+      if (model?.toLowerCase() === "claude-haiku-5-5" && tokens2.input + tokens2.cacheRead + tokens2.cacheWrite > 1e5)
+        tokens2.longContext = { ...tokens2 };
+    }
+    yield { ...base, kind: "assistant", messageKey, model, tokens: tokens2 };
   }
   if (!Array.isArray(message.content)) return;
   for (const item of message.content) {
@@ -1431,6 +1439,7 @@ var pricing_default = {
     {
       match: "^claude-haiku-5-5$",
       input: 0.1,
+      longContextMultiplier: 5,
       output: 0.5,
       cacheWrite: 0.125,
       cacheRead: 0.01,
@@ -1661,7 +1670,12 @@ function priceFor(model, t) {
   return t.models.find((row) => new RegExp(row.match, "i").test(model));
 }
 function costUsd(tokens2, p) {
-  return (tokens2.input * p.input + tokens2.output * p.output + tokens2.cacheWrite * p.cacheWrite + tokens2.cacheRead * p.cacheRead) / 1e6;
+  function base(t) {
+    const hour2 = t.cacheWrite1h ?? 0;
+    return t.input * p.input + t.output * p.output + t.cacheRead * p.cacheRead + (t.cacheWrite - hour2) * p.cacheWrite + hour2 * 2 * p.input;
+  }
+  const premium = tokens2.longContext && p.longContextMultiplier ? base(tokens2.longContext) * (p.longContextMultiplier - 1) : 0;
+  return (base(tokens2) + premium) / 1e6;
 }
 
 // src/core/session.ts
@@ -1696,11 +1710,16 @@ function longestStretch(times, prompts) {
 var pad = (n) => String(n).padStart(2, "0");
 var hours = () => Array(24).fill(0);
 var emptyTokens = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
-function addTokens(target, delta) {
+function addCounts(target, delta) {
   target.input += delta.input;
   target.output += delta.output;
   target.cacheWrite += delta.cacheWrite;
   target.cacheRead += delta.cacheRead;
+  if (delta.cacheWrite1h) target.cacheWrite1h = (target.cacheWrite1h ?? 0) + delta.cacheWrite1h;
+}
+function addTokens(target, delta) {
+  addCounts(target, delta);
+  if (delta.longContext) addCounts(target.longContext ??= emptyTokens(), delta.longContext);
 }
 function newDay() {
   return {
@@ -1982,7 +2001,8 @@ function costs(raw, table) {
 }
 function usage(raw) {
   const tokens2 = { ...emptyTokens(), total: 0 };
-  const models = Object.entries(raw.models).map(([name3, { messages, ...counts2 }]) => {
+  const models = Object.entries(raw.models).map(([name3, { messages, input, output, cacheRead, cacheWrite }]) => {
+    const counts2 = { input, output, cacheRead, cacheWrite };
     addTokens(tokens2, counts2);
     const family = families.find(([pattern]) => pattern.test(name3))?.[1] ?? "other";
     return { name: name3, family, tokens: counts2, messages };
@@ -2120,7 +2140,7 @@ function derive(raw, pricing) {
     commits2.count += p.commitKeys.length;
     commits2.added += p.added;
     commits2.deleted += p.deleted;
-    const sessions = p.sessions.map((key2) => raw.sessions[key2]).filter((s) => s?.prompts > 0);
+    const sessions = p.sessions.map((key2) => raw.sessions[key2]).filter((s) => s?.prompts > 0 && s.project === label);
     return {
       label,
       sessions: sessions.length,
@@ -2437,7 +2457,7 @@ function sumCounts(a, b) {
   return result;
 }
 function sumTokens(a, b) {
-  const result = { ...a };
+  const result = structuredClone(a);
   addTokens(result, b);
   return result;
 }
@@ -2547,20 +2567,22 @@ function mergeCoverage(a, b) {
   }
   return result;
 }
-function machineIds(files) {
-  return [...new Set(files.flatMap((f) => f.machines ?? [f.machine]))].sort();
-}
 var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
+  return mergeStatsWithMachines(files).raw;
+}
+function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
   const seen = /* @__PURE__ */ new Set();
-  const raws = files.filter(({ raw }) => {
+  const unique = files.filter(({ raw }) => {
     if (files.length === 1) return true;
     const content = JSON.stringify(raw);
     if (seen.has(content)) return false;
     seen.add(content);
     return true;
-  }).map(({ raw, machine }) => ({
+  });
+  const machines = [...new Set(unique.flatMap((f) => f.machines ?? [f.machine]))].sort();
+  const raws = unique.map(({ raw, machine }) => ({
     ...raw,
     warnings: raw.warnings.map((message) => `[${machine}] ${message}`)
   }));
@@ -2598,7 +2620,7 @@ function mergeStatsFiles(files) {
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
   if (raws.some((raw) => raw.timeZone !== merged.timeZone))
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`);
-  return merged;
+  return { raw: merged, machines };
 }
 function merge(files) {
   if (!files.length) throw new Error("Expected at least one file");
@@ -2938,11 +2960,15 @@ async function* gitEvents(locations, emails, opts) {
       }
       configured = true;
       const promisor = await config("--name-only", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$");
+      const trees = await git([...dir, "worktree", "list", "--porcelain", "-z"]);
+      const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map((m) => m[1]);
       log = await git([
         ...dir,
         ...args,
         ...Array.from(local, (e) => "--author=<" + e + ">"),
-        ...promisor ? [] : ["--numstat"]
+        ...promisor ? [] : ["--numstat"],
+        ...detached,
+        "--"
       ], opts.logMaxBuffer);
       if (promisor) partial++;
     } catch (error) {
@@ -3032,7 +3058,7 @@ async function digest({
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts("claude-code"));
     yield* codexEvents(codexDir, opts("codex"));
-    if (roots) yield* gitEvents(roots, [], opts("claude-code"));
+    if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ });
   }
   const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities() });
   if (warnings) console.error("Source warnings: " + warnings);
@@ -3065,10 +3091,10 @@ async function readMergeInput(path) {
 }
 async function merge2(args) {
   const files = await Promise.all(args.files.map(readMergeInput));
-  const raw = merge(files);
+  const { raw, machines } = files.every((f) => f.kind === "yearwoven.stats") ? mergeStatsWithMachines(files) : { raw: merge(files) };
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
-  await saveStats(raw, args.out, "merge", machineIds(files.filter((f) => f.kind === "yearwoven.stats")));
+  await saveStats(raw, args.out, "merge", machines);
   if (raw.overlap) console.error(overlapNote);
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
@@ -3191,12 +3217,11 @@ async function loadStats(paths, year) {
     console.error("Using default stats file: " + paths[0]);
   }
   const files = await Promise.all(paths.map(readStatsInput));
-  const raw = mergeStatsFiles(files);
+  const { raw, machines } = mergeStatsWithMachines(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
   if (raw.overlap) console.error(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);
-  const machines = machineIds(files).length;
   const book = {
     kind: "yearwoven.yearbook",
     schemaVersion: 1,
@@ -3205,7 +3230,7 @@ async function loadStats(paths, year) {
       year: raw.year,
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       sources,
-      machines,
+      machines: machines.length,
       ...raw.overlap && { overlap: true },
       tool: "yearwoven",
       coverage: stats2.coverage,
@@ -3371,7 +3396,7 @@ async function collect(args) {
   for await (const event of claudeCodeEvents(claudeDir, options2("claude-code"))) builder.add(event);
   for await (const event of codexEvents(codexDir, options2("codex"))) builder.add(event);
   if (roots) {
-    for await (const event of gitEvents(roots, args.gitEmails, options2("claude-code"))) builder.add(event);
+    for await (const event of gitEvents(roots, args.gitEmails, { year, labels, onWarn: (message) => builder.warn(message) })) builder.add(event);
   }
   const raw = builder.result();
   const tip = raw.coverage["claude-code"] && await needsCleanupTip(claudeDir, builder);

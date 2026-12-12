@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { digest } from '../../../src/cli/digest.js'
+import * as gitSource from '../../../src/core/sources/git.js'
 import { gitEvents } from '../../../src/core/sources/git.js'
 import { StatsBuilder } from '../../../src/core/stats-builder.js'
 import type { ActivityEvent } from '../../../src/core/types.js'
@@ -48,7 +50,7 @@ async function collect(cwds = [repo], emails = [email], timeZone = 'UTC', logMax
   const events: ActivityEvent[] = []
   for await (const event of gitEvents(cwds, emails, {
     year: 2026, logMaxBuffer, labels: new Map([[repo, 'shared']]),
-    onWarn: m => builder.warn(m), onCoverage: () => {},
+    onWarn: m => builder.warn(m),
   })) {
     events.push(event)
     builder.add(event)
@@ -186,4 +188,27 @@ it('counts the per-repository email even when global email is unset', async () =
   await git(['config', 'user.email', email])
   await commit('one')
   expect((await collect([repo], [])).events).toHaveLength(1)
+})
+
+it('includes detached commits in the main and linked worktrees exactly once', async () => {
+  const base = await commit('base')
+  const main = repo
+  const linked = join(home, 'linked')
+  await git(['worktree', 'add', '--detach', linked])
+  await git(['switch', '--detach'])
+  const first = await commit('main detached')
+  repo = linked
+  const second = await commit('linked detached')
+  const { events } = await collect([main, linked])
+  expect(events.map(e => e.commit?.key).sort()).toEqual([base, first, second].sort())
+})
+
+it('digest gives Git no chat coverage callback', async () => {
+  const spy = vi.spyOn(gitSource, 'gitEvents')
+  try {
+    await digest({ command: 'digest', year: 2026, noGit: false, claudeDir: home, codexDir: home, out: join(home, 'digest.json') })
+    expect(spy.mock.calls[0][2]).not.toHaveProperty('onCoverage')
+  } finally {
+    spy.mockRestore()
+  }
 })

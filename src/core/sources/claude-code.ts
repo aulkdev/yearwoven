@@ -104,13 +104,22 @@ function* assistantEvents(base: Base, message: Row, messages: Set<string>, tools
   if (messageKey && !messages.has(messageKey)) {
     messages.add(messageKey)
     const usage = message.usage
-    const tokens = isRow(usage) ? {
-      input: count(usage.input_tokens),
-      output: count(usage.output_tokens),
-      cacheWrite: count(usage.cache_creation_input_tokens),
-      cacheRead: count(usage.cache_read_input_tokens),
-    } : undefined
-    yield { ...base, kind: 'assistant', messageKey, model: name(message.model), tokens }
+    const model = name(message.model)
+    let tokens: Tokens | undefined
+    if (isRow(usage)) {
+      tokens = {
+        input: count(usage.input_tokens),
+        output: count(usage.output_tokens),
+        cacheWrite: count(usage.cache_creation_input_tokens),
+        cacheRead: count(usage.cache_read_input_tokens),
+      }
+      const hour = isRow(usage.cache_creation) ? count(usage.cache_creation.ephemeral_1h_input_tokens) : 0
+      if (hour) tokens.cacheWrite1h = Math.min(hour, tokens.cacheWrite)
+      // Only transcript requests have a known prompt length. Daily cache totals do not.
+      if (model?.toLowerCase() === 'claude-haiku-5-5' && tokens.input + tokens.cacheRead + tokens.cacheWrite > 100_000)
+        tokens.longContext = { ...tokens }
+    }
+    yield { ...base, kind: 'assistant', messageKey, model, tokens }
   }
   // An additional chunk of a known message can still introduce a new tool call.
   if (!Array.isArray(message.content)) return
