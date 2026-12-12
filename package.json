@@ -18,6 +18,7 @@
     "build:site": "vite build --config vite.site.config.ts",
     "test:e2e": "playwright test",
     "build": "node scripts/build-cli.mjs && vite build --config vite.viewer.config.ts",
+    "screenshots": "node scripts/screenshots.mjs",
     "check:private": "node scripts/check-private.mjs"
   },
   "devDependencies": {

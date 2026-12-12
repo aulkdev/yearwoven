@@ -20,7 +20,7 @@ npx -y github:aulkdev/yearwoven collect --out stats-laptop.json
 npx -y github:aulkdev/yearwoven merge stats.json stats-laptop.json --out merged.json
 ```
 
-**4.** Offer claude.ai or ChatGPT exports via Settings → Privacy/Data controls → Export data. Use the emailed ZIP’s local path to add web activity to a fresh local collection. Repeat any stats merge after success. Pass the same `--import` flags to local `digest` and `apply` for web themes. If you already merged digests, regenerate the local digest with imports and repeat that merge.
+**4.** Offer claude.ai or ChatGPT exports via Settings → Privacy/Data controls → Export data. When combining computers, **import web exports on one machine only**. Use the emailed ZIP’s local path to add web activity to a fresh local collection. Repeat any stats merge after success. Pass the same `--import` flags to local `digest` and `apply` for web themes. If you already merged digests, regenerate the local digest with imports and repeat that merge.
 
 ```sh
 npx -y github:aulkdev/yearwoven collect --import "export.zip" --out stats.json
