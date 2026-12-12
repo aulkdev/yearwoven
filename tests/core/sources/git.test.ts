@@ -43,11 +43,11 @@ async function commit(content: string, author = email, authored = date, committe
   return (await git(['rev-parse', 'HEAD'])).slice(0, 12)
 }
 
-async function collect(cwds = [repo], emails = [email], timeZone = 'UTC') {
+async function collect(cwds = [repo], emails = [email], timeZone = 'UTC', logMaxBuffer?: number) {
   const builder = new StatsBuilder(2026, timeZone)
   const events: ActivityEvent[] = []
   for await (const event of gitEvents(cwds, emails, {
-    year: 2026, labels: new Map([[repo, 'shared']]),
+    year: 2026, logMaxBuffer, labels: new Map([[repo, 'shared']]),
     onWarn: m => builder.warn(m), onCoverage: () => {},
   })) {
     events.push(event)
@@ -73,6 +73,20 @@ it('counts only commits by the given emails within the year', async () => {
   expect(raw.sessions).toEqual({})
   expect(raw.days).toEqual({})
   expect(raw.projects.shared.commitKeys).toEqual([second, first])
+})
+
+it('counts a June 2026 commit even when recommitted in June 2027', async () => {
+  const key = await commit('one', email, date, '2027-06-01T12:00:00Z')
+  const { events, raw } = await collect()
+  expect(events.map(e => e.ts)).toEqual([Date.parse(date)])
+  expect(raw.projects.shared.commitKeys).toEqual([key])
+})
+
+it('reports oversized logs separately from missing locations', async () => {
+  await commit('one')
+  const { events, raw } = await collect([repo, join(home, 'missing')], [email], 'UTC', 8)
+  expect(raw.warnings.sort()).toEqual(['1 repos skipped: git output too large', 'Skipped Git locations: 1'])
+  expect(events).toEqual([])
 })
 
 it('same repo reached from two cwds counted once', async () => {
