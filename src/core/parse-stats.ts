@@ -1,5 +1,5 @@
 import { validTrace } from './session.js'
-import type { RawAggregates } from './types.js'
+import { sourceIds, type RawAggregates } from './types.js'
 
 export interface StatsFile {
   kind: 'yearwoven.stats'
@@ -15,15 +15,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+const source = (v: unknown) => sourceIds.some(id => id === v)
+const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+
+function dailyUsage(day: Record<string, unknown>, projects: Record<string, unknown>) {
+  const { promptsByProject, unlinkedByModel, bySource } = day
+  // Older CLI files contain zero-valued counters for unused sources.
+  return isRecord(bySource) && Object.entries(bySource).every(([key, n]) => source(key) ? count(n) : n === 0)
+    && (promptsByProject === undefined || isRecord(promptsByProject)
+      && Object.entries(promptsByProject).every(([key, n]) => Object.hasOwn(projects, key) && count(n)))
+    && (unlinkedByModel === undefined || isRecord(unlinkedByModel)
+      && Object.values(unlinkedByModel).every(t => isRecord(t)
+        && ['input', 'output', 'cacheWrite', 'cacheRead'].every(key => count(t[key]))))
+}
+
 // Check the v1 containers and the fields that were optional during collection development.
 function hasAggregates(raw: unknown): boolean {
-  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === 'string'
+  if (!isRecord(raw) || !isRecord(raw.projects)) return false
+  const projects = raw.projects
+  return Number.isInteger(raw.year) && typeof raw.timeZone === 'string'
     && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings)
-    && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource)
-    && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage)
-    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && typeof day.midnightPrompt === 'boolean'
+    && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source)
+    && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source)
+    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && dailyUsage(day, projects)
+      && typeof day.midnightPrompt === 'boolean'
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
-    && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && typeof s.minutes === 'number' && validTrace(s))
+    && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)
+      && (s.historyOnly === undefined || typeof s.historyOnly === 'boolean')
+      && typeof s.minutes === 'number' && validTrace(s))
 }
 
 export function parseStatsFile(file: unknown): StatsFile {

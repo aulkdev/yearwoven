@@ -32,9 +32,9 @@ const order = ['cover', 'showingUp', 'rhythm', 'yourTop', 'eras', 'built', 'topT
 
 async function walk(page: Page, topicsHidden = false) {
   const reveal = await page.locator('#reveal').getAttribute('aria-pressed') === 'true'
-  for (const [i, id] of order.entries()) {
+  for (const [i, id] of order.filter(id => !topicsHidden || id !== 'topTopics').entries()) {
     if (i) await page.keyboard.press(i % 2 ? 'ArrowRight' : 'Space')
-    await expect(page.locator('canvas')).toHaveAttribute('data-scene', reveal && id === 'built' ? 'topProjects' : topicsHidden && id === 'topTopics' ? 'explored' : id)
+    await expect(page.locator('canvas')).toHaveAttribute('data-scene', reveal && id === 'built' ? 'topProjects' : id)
   }
 }
 
@@ -311,7 +311,7 @@ test('autoplay gives the cover and each rapid fact their reading time, and contr
   await page.clock.fastForward(1200)
   await expect(page.locator('main')).toHaveClass('idle')
   await expect(page.locator('#progress')).toHaveCSS('opacity', '1')
-  await expect(page.locator('#share')).toHaveCSS('opacity', '0.48')
+  await expect(page.locator('#share')).toHaveCSS('opacity', '0.65')
   await page.mouse.move(150, 150)
   await expect(page.locator('main')).not.toHaveClass('idle')
   await page.clock.fastForward(3800)
@@ -484,4 +484,37 @@ test('Reveal fits cost rows, dollar amounts and the attribution note on small sc
     expect(row).toContain('last · $32.00')
     expect(row).toContain('Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)')
   }
+})
+
+test('neutral controls meet AA contrast and progress cycles the month palette', async ({ page }) => {
+  await openStory(page)
+  const result = await page.evaluate(() => {
+    const css = (selector: string) => getComputedStyle(document.querySelector(selector)!)
+    function luminance(rgb: string) {
+      const [r, g, b] = rgb.match(/\d+/g)!.map(n => Number(n) / 255)
+        .map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+      return .2126 * r + .7152 * g + .0722 * b
+    }
+    const contrasts = ['#share', '#public', '#reveal', '#position', '#estimate', '#chip', '#mode', '#selection', '#download'].map(id => {
+      const bg = css(id).backgroundColor
+      const a = luminance(css(id).color)
+      const b = luminance(bg === 'rgba(0, 0, 0, 0)' ? css(id === '#reveal' ? '.switch' : id === '#selection' ? 'dialog' : ':root').backgroundColor : bg)
+      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
+    })
+    const progress = Array.from(document.querySelectorAll('#progress i'), el => getComputedStyle(el).backgroundColor)
+    const track = luminance(css('#progress span').backgroundColor)
+    const thread = getComputedStyle(document.querySelector('#share')!, '::after').backgroundImage
+    return { contrasts, progress, thread, trackContrast: progress.map(rgb => (luminance(rgb) + .05) / (track + .05)) }
+  })
+  expect(Math.min(...result.contrasts)).toBeGreaterThanOrEqual(4.5)
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 12, 11)')
+  await expect(page.locator('#share')).toHaveCSS('background-color', 'rgb(243, 238, 228)')
+  await page.locator('#share').focus()
+  await expect(page.locator('#share')).toHaveCSS('outline', '2px solid rgb(243, 238, 228)')
+  expect(Math.min(...result.trackContrast)).toBeGreaterThanOrEqual(3)
+  expect(result.thread).toContain('repeating-linear-gradient')
+  const colors = new Set(result.thread.match(/rgb\([^)]+\)/g))
+  expect([...colors]).toEqual([0, 1, 2, 3, 5, 6, 8, 10].map(i => result.progress[i]))
+  expect(new Set(result.progress).size).toBe(12)
+  expect(result.progress[12]).toBe(result.progress[0])
 })

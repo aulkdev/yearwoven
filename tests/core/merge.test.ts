@@ -148,14 +148,14 @@ test('keeps per-source coverage and usage separate, including missing transcript
   const coverage = { from: date, to: date }
   a.setCoverage('codex', coverage)
   b.setCoverage('codex', { ...coverage, transcriptFrom: date })
-  b.setCoverage('chatgpt', coverage)
-  for (const source of ['chatgpt', 'codex'] as const)
+  b.setCoverage('claude-code', coverage)
+  for (const source of ['claude-code', 'codex'] as const)
     b.add({ source, kind: 'assistant', sessionKey: source, ts: start, model: 'm', tokens })
   a.add({ source: 'codex', kind: 'assistant', sessionKey: 's', ts: start, model: 'm', tokens })
   const merged = mergeRaw(a.result(), b.result())
-  expect(merged.coverage).toEqual({ codex: { ...coverage, transcriptFrom: date }, chatgpt: coverage })
+  expect(merged.coverage).toEqual({ codex: { ...coverage, transcriptFrom: date }, 'claude-code': coverage })
   expect(merged.tokensBySource).toEqual({
-    codex: { m: { input: 2, output: 4, cacheWrite: 6, cacheRead: 8 } }, chatgpt: { m: tokens },
+    codex: { m: { input: 2, output: 4, cacheWrite: 6, cacheRead: 8 } }, 'claude-code': { m: tokens },
   })
 })
 
@@ -251,4 +251,46 @@ test('overlapping traces keep the best matching recording regardless of grouping
   const right = mergeRaw(short, mergeRaw(sparse, rich))
   for (const raw of [left, right])
     expect(raw.sessions.s).toMatchObject({ minutes: 20, start: '2026-01-01T03:00', activity: [3, 0] })
+})
+
+test('splits only unattributed priced usage by local daily prompts across merged machines', () => {
+  const a = new StatsBuilder(2026, 'America/New_York'), b = new StatsBuilder(2026, 'America/New_York')
+  const event = { source: 'claude-code', sessionKey: 'cache', ts: Date.UTC(2026, 0, 3, 1) } as const
+  const usage = { ...event, kind: 'assistant', model: 'm', tokens: { ...tokens, input: 12_000_000 } } as const
+  a.add(usage)
+  b.add({ ...usage, project: 'rose', sessionKey: 'exact' })
+  b.add({ ...usage, model: 'unpriced' })
+  b.add({ ...usage, ts: Date.UTC(2026, 0, 4, 12) }) // no prompts
+  for (const project of ['rose', 'rose', 'rose', '__proto__'])
+    b.add({ ...event, ts: Date.UTC(2026, 0, 2, 23), kind: 'prompt', historyOnly: project === 'rose', sessionKey: project, project })
+  a.add({ ...event, ts: Date.UTC(2026, 0, 3, 6), kind: 'prompt', sessionKey: 'next', project: 'next' })
+  const table = { asOf: '', models: [{ match: '^m$', source: 'test', input: 1, output: 0, cacheRead: 0, cacheWrite: 0 }] }
+  const raw = mergeRaw(a.result(), b.result())
+  const stats = derive(JSON.parse(JSON.stringify(raw)), table)
+  expect(stats.cost).toMatchObject({ usd: 36, unpriced: ['unpriced'] })
+  expect(stats.cost.byProject.rose).toBe(21)
+  expect(stats.cost.byProject.__proto__).toBe(3)
+  expect(stats.projects).toEqual(expect.arrayContaining([
+    expect.objectContaining({ label: 'rose', costUsd: 21, costEstimated: true }),
+    expect.objectContaining({ label: 'next', costUsd: 0, costEstimated: false }),
+  ]))
+  for (const day of Object.values(raw.days)) {
+    delete day.promptsByProject
+    delete day.unlinkedByModel
+  }
+  expect(derive(raw, table).cost.byProject.rose).toBe(12)
+})
+
+test('a transcript takes precedence over history of the same session in either merge order', () => {
+  const a = builder(), b = builder()
+  const prompt = { source: 'claude-code', kind: 'prompt', sessionKey: 'same', ts: start } as const
+  a.add({ ...prompt, historyOnly: true })
+  a.add({ ...prompt, historyOnly: true, ts: start + 3600000 })
+  b.add(prompt)
+  b.add({ ...prompt, kind: 'assistant', ts: start + 900000 })
+  for (const raw of [mergeRaw(a.result(), b.result()), mergeRaw(b.result(), a.result())]) {
+    const { longestSession } = derive(raw, { asOf: '', models: [] })
+    expect(longestSession.lowerBound).toBeUndefined()
+    expect(longestSession).toMatchObject({ minutes: 15, start: '2026-01-01T00:00', activity: [1, 0] })
+  }
 })

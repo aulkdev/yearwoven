@@ -57,7 +57,7 @@ test('counts keyed prompts once per source and keeps all unkeyed prompts', () =>
     b.add({ ...prompt, messageKey: 'key' })
     b.add(prompt)
   }
-  b.add({ ...prompt, source: 'chatgpt', sessionKey: 'other', messageKey: 'key' })
+  b.add({ ...prompt, source: 'claude-code', sessionKey: 'other', messageKey: 'key' })
   const raw = b.result()
   expect(raw.sessions.s.prompts).toBe(3)
   expect(raw.days['2026-01-01'].prompts).toBe(4)

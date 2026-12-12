@@ -103,11 +103,11 @@ test('available contains only nonzero canonical keys, including unsampled events
 test('web digest budgets for merged stats while sampling only supplied prompts', async () => {
   const book: Yearbook = JSON.parse(readFileSync('fixtures/yearbook.synthetic.json', 'utf8'))
   const stream = Array.from({ length: 600 }, (_, i) => ({
-    ...prompt('Review the design ' + i), source: 'chatgpt' as const, project: undefined,
+    ...prompt('Review the design ' + i), source: 'claude-code' as const, project: undefined,
   }))
   const digest = await buildDigest(events(...stream), 'web', 7, { year: 2026, stats: book.stats })
   expect(digest.available).toContain('tokens.total')
-  expect(digest.samples.every(s => s.source === 'chatgpt')).toBe(true)
+  expect(digest.samples.every(s => s.source === 'claude-code')).toBe(true)
   expect(digest.samples.length).toBeGreaterThan(100)
   expect(Buffer.byteLength(JSON.stringify(digest)) + 1).toBeLessThanOrEqual(30_000)
 })

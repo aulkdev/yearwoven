@@ -18,7 +18,7 @@ test.each(['AGENT.md', 'skills/yearwoven/SKILL.md'])('%s examples parse with the
     }
   }
   expect(commands).toEqual(new Set(['collect', 'merge', 'digest', 'apply', 'build']))
-  for (const flag of ['--out', '--host', '--import', '--port']) expect(flags).toContain(flag)
+  for (const flag of ['--out', '--host', '--port']) expect(flags).toContain(flag)
 })
 
 test('AGENT.md mentions raw log directories only in its never-read rule', () => {
@@ -46,12 +46,8 @@ test('documents per-repo Git identity and the automatic Personal mapping', () =>
   expect.soft(readFileSync('ENRICHMENT.md', 'utf8')).not.toMatch(/viewer.*Personal/i)
 })
 
-test('both MIT licenses ship with the distribution', () => {
-  for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md']) {
-    const text = readFileSync(file, 'utf8')
-    for (const pkg of ['fflate', '@streamparser/json']) {
-      const license = readFileSync('node_modules/' + pkg + '/LICENSE', 'utf8').trim()
-      expect(text.includes(license), file + ' ' + pkg).toBe(true)
-    }
-  }
+test('the fflate license ships with the distribution', () => {
+  const license = readFileSync('node_modules/fflate/LICENSE', 'utf8').trim()
+  for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md'])
+    expect(readFileSync(file, 'utf8').includes(license), file).toBe(true)
 })

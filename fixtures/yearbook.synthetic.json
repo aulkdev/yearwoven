@@ -435,18 +435,6 @@
         "sessions": 334,
         "agentRuns": 167,
         "share": 0.40047961630695444
-      },
-      "claude-web": {
-        "prompts": 0,
-        "sessions": 0,
-        "agentRuns": 0,
-        "share": 0
-      },
-      "chatgpt": {
-        "prompts": 0,
-        "sessions": 0,
-        "agentRuns": 0,
-        "share": 0
       }
     },
     "sessions": 1084,
@@ -612,9 +600,7 @@
       },
       "bySource": {
         "claude-code": 60.625,
-        "codex": 43.0025,
-        "claude-web": 0,
-        "chatgpt": 0
+        "codex": 43.0025
       }
     },
     "phrases": {

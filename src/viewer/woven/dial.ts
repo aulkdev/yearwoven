@@ -58,7 +58,7 @@ export function dialPlan(vm: SceneVM, view: View): Plan {
   const size = Math.max(24, r * .081)
   const prompts = number(session.prompts) + (session.prompts === 1 ? ' prompt' : ' prompts')
   const labels: Label[] = [
-    { text: 'Your longest session', x, y: y - r * .237, size, width: r * .94 },
+    { text: session.lowerBound && vm.mode === 'reveal' ? 'Your longest session · at least' : 'Your longest session', x, y: y - r * .237, size, width: r * .94 },
     { text: (session.elapsedMinutes ? 'active · ' : '') + prompts, x, y: y + r * .228, size, width: r * .9, ink: dial.ink },
     { text: 'Biggest day · ' + biggest, x, y: y + room / 2 + step / 2, size: step * .7, width: w - 144 },
   ]

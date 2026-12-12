@@ -1,6 +1,6 @@
 import type { SessionTrace } from './session.js'
 
-export const sourceIds = ['claude-code', 'codex', 'claude-web', 'chatgpt'] as const
+export const sourceIds = ['claude-code', 'codex'] as const
 export type SourceId = typeof sourceIds[number]
 export type PhraseKey = 'thanks' | 'please' | 'sorry' | 'wait' | 'perfect' | 'wtf' | 'lgtm' | 'again'
 export type ToolCategory = 'edit' | 'read' | 'search' | 'shell' | 'web' | 'agent' | 'other'
@@ -26,7 +26,6 @@ export interface ActivityEvent {
   commit?: { key: string; added: number; deleted: number }
   text?: string
   historyOnly?: boolean
-  title?: string // first in-year web prompt only, when includeText
 }
 
 export interface Coverage {
@@ -45,6 +44,8 @@ export interface DayAgg {
   minutes: number
   tokens: Tokens
   bySource: Record<SourceId, number>
+  promptsByProject?: Record<string, number>
+  unlinkedByModel?: Record<string, Tokens>
   slots: string // 96 local quarter-hours, midnight is the least significant bit
   midnightPrompt: boolean
 }
@@ -114,7 +115,7 @@ export interface Stats {
   peakHours: [number, number]
   midnightDays?: number
   biggestDay: { date: string; prompts: number; activeMinutes: number }
-  longestSession: SessionTrace & { minutes: number; prompts: number; project?: string }
+  longestSession: SessionTrace & { lowerBound?: boolean; minutes: number; prompts: number; project?: string }
   bySource: Record<SourceId, { sessions: number; agentRuns: number; prompts: number; share: number }>
   models: { name: string; family: string; tokens: Tokens; messages: number }[]
   tokens: Tokens & { total: number }
@@ -140,6 +141,7 @@ export interface Stats {
     deleted: number
     peakHour: number | null
     costUsd: number
+    costEstimated?: boolean
   }[]
   commits: { count: number; added: number; deleted: number }
   growth: { sessionMinutes: Comparison; autonomy: Comparison; interruptsPerSession: Comparison }

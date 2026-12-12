@@ -7,7 +7,6 @@ import { codexCwds, codexEvents } from '../core/sources/codex.js'
 import { gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { SourceId } from '../core/types.js'
 import { StatsBuilder } from '../core/stats-builder.js'
-import { importEvents } from './imports.js'
 import type { Args } from './args.js'
 import { saveStats } from './paths.js'
 
@@ -40,7 +39,6 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   })
   for await (const event of claudeCodeEvents(claudeDir, options('claude-code'))) builder.add(event)
   for await (const event of codexEvents(codexDir, options('codex'))) builder.add(event)
-  for await (const event of importEvents(args.imports, options)) builder.add(event)
   if (roots) {
     for await (const event of gitEvents(roots, args.gitEmails, options('claude-code'))) builder.add(event)
   }

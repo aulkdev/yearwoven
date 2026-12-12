@@ -14,8 +14,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "pretest:e2e": "pnpm build && pnpm build:site",
-    "build:site": "vite build --config vite.site.config.ts",
+    "pretest:e2e": "pnpm build",
     "test:e2e": "playwright test",
     "build": "node scripts/build-cli.mjs && vite build --config vite.viewer.config.ts",
     "screenshots": "node scripts/screenshots.mjs",
@@ -32,7 +31,6 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
-    "@streamparser/json": "^0.0.26",
     "fflate": "^0.8.4"
   }
 }

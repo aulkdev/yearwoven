@@ -1,9 +1,9 @@
 export const usage = `Usage:
   yearwoven  (collect, then build --open)
-  yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--import <zip|json>]… [--no-git]
+  yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--no-git]
   yearwoven merge [--year 2026] <stats… | digests…> [--out <file>]
-  yearwoven digest [--no-git] [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]…
-  yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]…
+  yearwoven digest [--no-git] [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
+  yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
     Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`
@@ -13,10 +13,10 @@ export class UsageError extends Error {}
 export const buildDefaults = { host: '127.0.0.1', port: 4173 }
 
 const options = {
-  collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--import', '--no-git'],
+  collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--no-git'],
   merge: ['--year', '--out'],
-  digest: ['--no-git', '--profile', '--out', '--year', '--claude-dir', '--codex-dir', '--import'],
-  apply: ['--year', '--show-terms', '--stats', '--out', '--claude-dir', '--codex-dir', '--import'],
+  digest: ['--no-git', '--profile', '--out', '--year', '--claude-dir', '--codex-dir'],
+  apply: ['--year', '--show-terms', '--stats', '--out', '--claude-dir', '--codex-dir'],
   build: ['--year', '--yearbook', '--stats', '--out', '--open', '--host', '--port'],
 }
 
@@ -45,7 +45,7 @@ export function parseArgs(argv: string[]) {
       continue
     }
     if (!allowed.includes(flag)) throw new UsageError('Unknown flag: ' + flag)
-    if (flags.has(flag) && flag !== '--git-email' && flag !== '--import' && flag !== '--stats')
+    if (flags.has(flag) && flag !== '--git-email' && flag !== '--stats')
       throw new UsageError('Duplicate flag: ' + flag)
     if (flag === '--no-git' || flag === '--open' || flag === '--show-terms') {
       flags.set(flag, [])
@@ -62,7 +62,6 @@ export function parseArgs(argv: string[]) {
   const out = get('--out')
   const year = get('--year')
   if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError('Expected a four-digit year')
-  const imports = flags.get('--import') ?? []
   const sources = {
     claudeDir: get('--claude-dir'), codexDir: get('--codex-dir'),
   }
@@ -73,7 +72,7 @@ export function parseArgs(argv: string[]) {
     case 'collect': {
       return {
         command, out, ...sources, year: requested ?? defaultYear(), thenBuild: !argv.length, noGit: flags.has('--no-git'),
-        gitEmails: flags.get('--git-email') ?? [], imports,
+        gitEmails: flags.get('--git-email') ?? [],
       } as const
     }
     case 'merge':
@@ -82,13 +81,13 @@ export function parseArgs(argv: string[]) {
     case 'digest': {
       const profile = get('--profile') ?? 'cli'
       if (profile !== 'cli' && profile !== 'web') throw new UsageError('Expected profile cli or web')
-      return { command, out, ...sources, year: requested ?? defaultYear(), profile, imports, noGit: flags.has('--no-git') } as const
+      return { command, out, ...sources, year: requested ?? defaultYear(), profile, noGit: flags.has('--no-git') } as const
     }
     case 'apply':
       if (files.length !== 1) throw new UsageError('Expected one enrichment file')
       return {
         command, year: requested, out, showTerms: flags.has('--show-terms'), enrichment: files[0],
-        stats, imports, ...sources,
+        stats, ...sources,
       } as const
     case 'build': {
       const yearbook = get('--yearbook')

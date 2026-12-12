@@ -19,27 +19,19 @@ function strings(value: unknown): string[] {
   return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []
 }
 
-test('scene order matches §7 and depends on CLI projects, web sources and enrichment', () => {
+test('scene order depends on CLI projects and enrichment', () => {
   const y = fixture()
-  y.meta.sources.push('claude-web')
-  expect(ids(y)).toEqual(['cover', 'showingUp', 'rhythm', 'yourTop', 'eras', 'built', 'explored', 'topTopics', 'bigOne',
+  expect(ids(y)).toEqual(['cover', 'showingUp', 'rhythm', 'yourTop', 'eras', 'built', 'topTopics', 'bigOne',
     'rapidFire', 'crew', 'topModels', 'fuel', 'topMoves', 'growth', 'badges', 'title', 'summary'])
   delete y.enrichment
-  y.meta.sources = ['chatgpt']
   expect(ids(y)).not.toContain('eras')
-  expect(ids(y)).not.toContain('built')
-  expect(ids(y)).toEqual(expect.arrayContaining(['explored', 'rapidFire', 'title']))
-  y.stats.projects[0].commits = 1
-  expect(ids(y)).toContain('built')
-  y.meta.sources = ['codex']
+  expect(ids(y)).not.toContain('topTopics')
   y.stats.projects = []
   expect(ids(y)).not.toContain('built')
-  expect(ids(y)).not.toContain('explored')
 })
 
 test('public excludes every planted string and project, reveal proves visibility and respects hiding', () => {
   const y = fixture()
-  y.meta.sources.push('chatgpt')
   const visible = strings(buildViewModel(y, reveal)).join('\n')
   const publicVM = buildViewModel(y, options)
   expect(JSON.stringify(publicVM)).not.toMatch(/zorblax/i)
@@ -135,7 +127,6 @@ test('fallback title boundaries and rapid fire stat substitution', () => {
 
 test('rejects private input in each tiered slot with safe replacements and stable diagnostics', () => {
   const y = fixture()
-  y.meta.sources.push('chatgpt')
   const e = y.enrichment!
   const secret = 'Moon_Side-Project'
   y.stats.projects[0].label = secret
@@ -148,12 +139,12 @@ test('rejects private input in each tiered slot with safe replacements and stabl
   y.stats.models[0].name = secret
   const scenes = buildViewModel(y, options)
   const scene = (id: string) => scenes.find(v => v.id === id)!
-  for (const id of ['title', 'summary', 'eras', 'explored', 'bigOne', 'growth', 'rapidFire'])
+  for (const id of ['title', 'summary', 'eras', 'topTopics', 'bigOne', 'growth', 'rapidFire'])
     expect(scene(id).data.guarded, id).toEqual(expect.arrayContaining([expect.any(String)]))
   expect(scene('title').data.guarded).toEqual(['title', 'why', 'emoji'])
   expect(scene('title').texts.title).toContain('The ')
   expect(scene('eras').data.eras).toContainEqual(expect.objectContaining({ label: 'Chapter 1' }))
-  expect(scene('explored').data.topics).toEqual([{ label: 'Other interests', count: 42 }])
+  expect(scene('topTopics').data.rows).toEqual([{ label: 'Other interests', value: 42 }])
   expect(scene('rapidFire').data.lines).toContain('You said thanks 417 times.')
   expect(JSON.stringify(scenes)).not.toMatch(/moon|planted_topic|@corp/i)
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: [secret] }))).not.toMatch(/moon/i)
@@ -167,19 +158,8 @@ test('tiered prose substitutes allowed stats and rejects invented values', () =>
   expect(strings(buildViewModel(y, reveal)).join(' ')).not.toMatch(/999|missing/)
 })
 
-test('a CLI source alongside a web-only project does not unlock built', () => {
-  const y = fixture()
-  y.meta.sources.push('chatgpt')
-  const b = new StatsBuilder(2026, 'UTC')
-  b.add({ source: 'chatgpt', kind: 'prompt', ts: Date.UTC(2026, 0), sessionKey: 'web', project })
-  b.add({ source: 'codex', kind: 'prompt', ts: Date.UTC(2026, 0), sessionKey: 'cli' })
-  y.stats = derive(b.result(), { asOf: '', models: [] })
-  expect(ids(y)).not.toContain('built')
-})
-
 test('only reveal gets top three project facts and cost breakdowns, with hidden names removed throughout', () => {
   const y = fixture()
-  y.meta.sources.push('claude-web')
   y.meta.machines = 2
   y.stats.longestSession.project = project
   const scene = (id: string, o: ViewOptions) => buildViewModel(y, o).find(s => s.id === id)!
@@ -189,9 +169,9 @@ test('only reveal gets top three project facts and cost breakdowns, with hidden 
   expect(scene('fuel', options).data).not.toHaveProperty('byProject')
   expect(scene('fuel', reveal).data.byProject).toContainEqual(expect.objectContaining({ label: project }))
   expect(scene('fuel', reveal).data.byModel).toHaveLength(2)
-  expect(scene('explored', options).data.topics).toEqual([{ label: 'Frontend', count: 42 }])
-  expect(scene('explored', options).coverageNote).toMatch(/this machine/)
-  expect(scene('explored', reveal).data.topics).toEqual([{ label: topic, count: 42 }])
+  expect(scene('topTopics', options).data.rows).toEqual([{ label: 'Frontend', value: 42 }])
+  expect(scene('topTopics', options).coverageNote).toMatch(/this machine/)
+  expect(scene('topTopics', reveal).data.rows).toEqual([{ label: topic, value: 42 }])
   expect(scene('bigOne', reveal).data.longestSession).toHaveProperty('project', project)
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: [project] }))).not.toContain(project)
 })
@@ -321,13 +301,11 @@ test('rapid facts omit zero counts even when replacements run out', () => {
   expect(lines).toEqual(['1,084 conversations started.'])
 })
 
-test('zero matches disappear from both topic cards and streaks read naturally', () => {
+test('zero matches disappear from topic rankings and streaks read naturally', () => {
   const book = fixture()
-  book.meta.sources.push('chatgpt')
   book.enrichment!.topics[0].count = 0
   for (const mode of [options, reveal]) {
     const scenes = buildViewModel(book, mode)
-    expect(scenes.find(s => s.id === 'explored')!.data.topics).toEqual([])
     expect(scenes.some(s => s.id === 'topTopics')).toBe(false)
   }
   for (const days of [8, 11, 18, 80]) {
@@ -385,14 +363,14 @@ test('fuel ranks by dollars and distinguishes missing attribution from hidden or
     expect(fuel(o).coverageNote).toBeUndefined()
   }
   y.stats.projects[0].costUsd = y.stats.cost.byProject[y.stats.projects[0].label] = 11400
-  expect(fuel(reveal).data).not.toHaveProperty('unlinkedUsd')
-  expect(fuel(reveal).coverageNote).toBeUndefined()
+  expect(fuel(reveal).data.unlinkedUsd).toBe(2600)
+  expect(fuel(reveal).coverageNote).toBe(copy.projectCoverage)
 })
 
 test('late coverage shows the detailed range and explains retention only for Claude Code', () => {
   const y = fixture()
   const range = { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-11-10', transcriptTo: '2026-12-12' }
-  const note = () => buildViewModel(y, options).find(s => s.id === 'bigOne')!.coverageNote
+  const note = () => buildViewModel(y, options).find(s => s.id === 'showingUp')!.coverageNote
   y.stats.coverage = y.meta.coverage = { 'claude-code': range }
   expect(note()).toBe('Detailed data: Nov 10 – Dec 12 (Claude Code keeps 30 days)')
   y.stats.coverage = y.meta.coverage = { codex: { ...range, transcriptTo: undefined } }

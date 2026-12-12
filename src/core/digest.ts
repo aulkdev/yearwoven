@@ -154,7 +154,6 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile:
     if (!options.stats) builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
     builder?.add(event)
     if (event.kind !== 'prompt' || date.getFullYear() !== year) continue
-    if (event.title) samples.add(date.getMonth() + 1, event.source, event.title)
     if (event.text) samples.add(date.getMonth() + 1, event.source, event.text, event.project)
   }
   if (builder && options.coverage)

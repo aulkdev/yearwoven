@@ -57,7 +57,7 @@ const moves = new Map([
   ['other', 'other tools'], ['MCP tool', 'using connected tools'],
 ])
 
-const sourceNames = { 'claude-code': 'Claude Code', codex: 'Codex', 'claude-web': 'Claude', chatgpt: 'ChatGPT' }
+const sourceNames = { 'claude-code': 'Claude Code', codex: 'Codex' }
 
 export const modelNames = new Map([
   ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
@@ -69,7 +69,7 @@ const clockHour = (hour: number) => number(hour).padStart(2, '0')
 
 export const copy = {
   cover: 'Your year with AI', showingUp: 'Showing up', rhythm: 'Your rhythm', eras: 'Your eras',
-  built: 'What you built', explored: 'What you explored', bigOne: 'The big one', rapidFire: 'Rapid fire',
+  built: 'What you built', bigOne: 'The big one', rapidFire: 'Rapid fire',
   crew: 'Your crew', fuel: 'Fuel', growth: 'How you grew', badges: 'Badges', title: 'Your title',
   summary: 'Your year in review',
   yourTop: 'Your busiest times', topMoves: 'Your top moves', topModels: 'Your top models',
@@ -86,6 +86,7 @@ export const copy = {
     `Detailed data: ${date.format(new Date(from))} – ${date.format(new Date(to))}` +
     (claude ? ' (Claude Code keeps 30 days)' : ''),
   projectCoverage: 'Project costs only cover detailed transcripts (Claude Code keeps 30 days by default)',
+  projectEstimate: '≈ includes estimates from daily usage',
   year: (year: number) => new Intl.NumberFormat('en-US', { useGrouping: false }).format(year),
   sessions: (n: number) => `${number(n)} ${n === 1 ? 'session' : 'sessions'}`,
   days: (n: number) => `${number(n)} active ${n === 1 ? 'day' : 'days'}`,
@@ -101,11 +102,11 @@ export const copy = {
     const prompts = number(d.prompts) + (d.prompts === 1 ? ' prompt' : ' prompts')
     return when === 'Jan 1' ? `You opened the year with ${prompts} on Jan 1` : `${prompts} on ${when}`
   },
-  session: (minutes: number) => {
+  session: (minutes: number, lowerBound = false) => {
     const total = Math.round(minutes)
     const h = Math.floor(total / 60), m = total % 60
     const parts = [h && number(h) + (h === 1 ? ' hour' : ' hours'), m && number(m) + (m === 1 ? ' minute' : ' minutes')]
-    return `Your longest session: ${parts.filter(Boolean).join(' ') || 'under a minute'}.`
+    return `Your longest session: ${lowerBound && total ? 'at least ' : ''}${parts.filter(Boolean).join(' ') || 'under a minute'}.`
   },
   tokens: (n: number) => `${number(n)} tokens`,
   cost: ({ usd }: Stats['cost']): string => `≈ ${copy.price(usd)} of compute at API list prices`,

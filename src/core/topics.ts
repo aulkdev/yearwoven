@@ -16,7 +16,7 @@ export async function countTopics(e: Enrichment, events: AsyncIterable<ActivityE
     if (event.kind !== 'prompt') continue
     for (const { topic, pattern, seen } of counters) {
       if (seen.has(event.sessionKey)) continue
-      if (!pattern.test(event.text ?? '') && !pattern.test(event.title ?? '')) continue
+      if (!pattern.test(event.text ?? '')) continue
       seen.add(event.sessionKey)
       topic.count++
       const keys = categories.get(topic.category) ?? new Set<string>()

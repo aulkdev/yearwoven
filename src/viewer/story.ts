@@ -15,7 +15,6 @@ import { showingUp } from './scenes/showingUp.js'
 import { rhythm } from './scenes/rhythm.js'
 import { eras } from './scenes/eras.js'
 import { built } from './scenes/built.js'
-import { explored } from './scenes/explored.js'
 import { bigOne } from './scenes/bigOne.js'
 import { rapidFire } from './scenes/rapidFire.js'
 import { crew } from './scenes/crew.js'
@@ -38,7 +37,7 @@ export interface Scene {
 
 export const scenes: Record<SceneId, Scene> = {
   yourTop, topModels, topMoves, topProjects, topTopics,
-  cover, showingUp, rhythm, eras, built, explored, bigOne, rapidFire, crew, fuel, growth, badges, title, summary,
+  cover, showingUp, rhythm, eras, built, bigOne, rapidFire, crew, fuel, growth, badges, title, summary,
 }
 export interface Card { scene: Scene; vm: SceneVM }
 
@@ -51,11 +50,10 @@ export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
   const models = buildViewModel(book, options)
   const ids = new Set(models.map(vm => vm.id))
   return models.flatMap((vm): Card[] => {
-    // Fold the source split, project totals and web sessions into their
+    // Fold the source split and project totals into their
     // ranking cards when measured rows are available.
     if (vm.id === 'crew' && ids.has('topModels') ||
-        vm.id === 'built' && ids.has('topProjects') ||
-        vm.id === 'explored' && ids.has('topTopics')) return []
+        vm.id === 'built' && ids.has('topProjects')) return []
     const scene = scenes[vm.id]
     const { data } = vm
     switch (vm.id) {

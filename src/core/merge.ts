@@ -37,6 +37,12 @@ function mergeDay(a: DayAgg, b: DayAgg): DayAgg {
     slots: (BigInt('0x' + a.slots) | BigInt('0x' + b.slots)).toString(16).padStart(24, '0'),
     minutes: a.minutes + b.minutes, sessions: union(a.sessions, b.sessions),
     tokens: sumTokens(a.tokens, b.tokens), bySource: sumCounts(a.bySource, b.bySource),
+    ...((a.promptsByProject || b.promptsByProject) && {
+      promptsByProject: sumCounts(a.promptsByProject ?? {}, b.promptsByProject ?? {}),
+    }),
+    ...((a.unlinkedByModel || b.unlinkedByModel) && {
+      unlinkedByModel: mergeRecords(a.unlinkedByModel ?? {}, b.unlinkedByModel ?? {}, sumTokens),
+    }),
     midnightPrompt: a.midnightPrompt || b.midnightPrompt,
   }
 }
@@ -49,9 +55,9 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // Compare only fields kept together. The merged prompts maximum can
   // come from another machine and would make the choice order-dependent.
   const recorded = (s: SessionAgg) => s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
-  const [trace] = [a, b].sort((x, y) => y.minutes - x.minutes ||
+  const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) ||
+    (y.elapsedMinutes ?? y.minutes) - (x.elapsedMinutes ?? x.minutes) || y.minutes - x.minutes ||
     recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
-    (y.elapsedMinutes ?? 0) - (x.elapsedMinutes ?? 0) ||
     String(x.activity).localeCompare(String(y.activity)))
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
@@ -61,7 +67,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
     ...(trace.start && { start: trace.start }),
     ...(trace.activity && { activity: [...trace.activity] }),
     ...(trace.elapsedMinutes !== undefined && { elapsedMinutes: trace.elapsedMinutes }),
-    minutes: Math.max(a.minutes, b.minutes), ...(project !== undefined && { project }),
+    minutes: trace.minutes, ...(project !== undefined && { project }),
   }
 }
 

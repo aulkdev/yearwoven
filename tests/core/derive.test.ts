@@ -63,17 +63,17 @@ test('empty leap year has a complete daily series and no badges', () => {
   expect(JSON.stringify(s)).not.toContain('null')
 })
 
-test('uses active minutes for longest session and prompt share for sources', () => {
+test('uses elapsed minutes for longest session and prompt share for sources', () => {
   const b = new StatsBuilder(2026, 'UTC')
   for (const min of [0, 10, 50])
     b.add({ ...prompt, ts: prompt.ts + min * 60000, project: 'single' })
   for (const min of [0, 30, 1440])
-    b.add({ ...prompt, source: 'chatgpt', sessionKey: 'web', project: 'multi', ts: prompt.ts + min * 60000 })
+    b.add({ ...prompt, source: 'claude-code', sessionKey: 'other', project: 'multi', ts: prompt.ts + min * 60000 })
   const s = stats(b)
-  expect(s.longestSession).toMatchObject({ minutes: 30, prompts: 3, project: 'multi', elapsedMinutes: 1440 })
+  expect(s.longestSession).toMatchObject({ minutes: 1440, prompts: 3, project: 'multi' })
   expect(s.longestSession.activity?.[96]).toBe(1)
   expect(s.biggestDay).toEqual({ date: '2026-01-01', prompts: 5, activeMinutes: 45 })
-  expect(s.bySource.chatgpt).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
+  expect(s.bySource['claude-code']).toEqual({ sessions: 1, agentRuns: 0, prompts: 3, share: 0.5 })
   expect(s.projects.map(p => p.label)).toEqual(['multi', 'single'])
   expect(s.currentStreak).toBe(2)
 })
@@ -183,4 +183,47 @@ test('stats and yearbooks accept legacy sessions and reject unsafe clocks or slo
     expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, sessions: { s: session } } })).toThrow(/Incomplete/)
     expect.soft(() => parseYearbook(book)).toThrow(/yearbook/)
   }
+})
+
+test('compares full transcript spans to local first-to-last history prompt spans', () => {
+  const b = new StatsBuilder(2026, 'Asia/Kathmandu')
+  const history = { ...prompt, historyOnly: true, source: 'claude-code', project: 'iris' } as const
+  for (const min of [61, 0]) b.add({ ...history, ts: prompt.ts + min * 60000 })
+  const transcript = { ...prompt, sessionKey: 'other', project: 'lily' }
+  b.add(transcript)
+  b.add({ ...transcript, kind: 'assistant', ts: prompt.ts + 30 * 60000 })
+  expect(stats(b).longestSession).toMatchObject({
+    minutes: 61, prompts: 2, project: 'iris', lowerBound: true, start: '2026-01-01T05:45', activity: [1, 0, 0, 0, 1],
+  })
+  b.add({ ...transcript, kind: 'assistant', ts: prompt.ts + 120 * 60000 })
+  expect(stats(b).longestSession).toMatchObject({ minutes: 120, project: 'lily' })
+  expect(stats(b).longestSession.lowerBound).toBeFalsy()
+})
+
+test('rejects retired sources, malformed daily weights and non-boolean estimate markers', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  b.add(prompt)
+  const raw = b.result()
+  const file = { kind: 'yearwoven.stats', schemaVersion: 1, machine: 'test', tool: 'test', generatedAt: '', raw }
+  const book = JSON.parse(readFileSync('fixtures/yearbook.synthetic.json', 'utf8'))
+  for (const source of ['claude-web', 'chatgpt']) {
+    expect.soft(() => parseYearbook({ ...book, meta: { ...book.meta, sources: [source] } })).toThrow()
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, sessions: { s: { ...raw.sessions.s, source } } } })).toThrow()
+    const invalid = structuredClone(book)
+    invalid.stats.bySource[source] = invalid.stats.bySource.codex
+    expect.soft(() => parseYearbook(invalid)).toThrow()
+    delete invalid.stats.bySource[source]
+    invalid.stats.cost.bySource[source] = 1
+    expect.soft(() => parseYearbook(invalid)).toThrow()
+  }
+  const day = raw.days['2026-01-01']
+  for (const extra of [{ promptsByProject: { a: -1 } }, { unlinkedByModel: { b: { input: 'x' } } }])
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...raw, days: { '2026-01-01': { ...day, ...extra } } } })).toThrow()
+  book.stats.projects[0].costEstimated = 'yes'
+  expect.soft(() => parseYearbook(book)).toThrow()
+  book.stats.projects[0].costEstimated = true
+  book.stats.longestSession.lowerBound = 1
+  expect.soft(() => parseYearbook(book)).toThrow()
+  book.stats.longestSession.lowerBound = true
+  expect(parseYearbook(book).stats.longestSession.lowerBound).toBe(true)
 })

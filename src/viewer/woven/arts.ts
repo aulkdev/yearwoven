@@ -122,8 +122,7 @@ function burst(size: number, index: number) {
 
 const wave: ArtFn = ({ id, data }, size) => {
   if (id === 'rapidFire') return burst(size, Number(data.index))
-  let items = (data.eras ?? data.topics ?? []) as { from?: string; count?: number }[]
-  if (!items.length && id === 'explored' && data.sessions) items = [{ count: Number(data.sessions) }]
+  const items = (data.eras ?? []) as { from?: string; count?: number }[]
   const max = Math.max(1, ...items.map(item => item.count ?? 1))
   const bands = items.map((item, i) => ({
     ink: typeof item.from === 'string'

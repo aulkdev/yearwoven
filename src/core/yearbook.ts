@@ -31,6 +31,7 @@ const shape = (fields: Record<string, Check>): Check => v =>
 const optional = (check: Check): Check => v => v === undefined || check(v)
 const list = (check: Check, size?: number): Check => v =>
   Array.isArray(v) && (size === undefined || v.length === size) && v.every(check)
+const boolean: Check = v => typeof v === 'boolean'
 const text: Check = v => typeof v === 'string'
 const number: Check = v => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const counts: Check = v => record(v) && Object.values(v).every(number)
@@ -39,6 +40,10 @@ const date: Check = v => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v)
   && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v)
 const dateOrEmpty: Check = v => v === '' || date(v)
 const source: Check = v => sourceIds.some(id => id === v)
+// Legacy CLI-only yearbooks can contain empty counters for inactive sources.
+const bySource = (check: Check): Check => v => record(v) && keys(sourceIds, check)(v)
+  && Object.entries(v).every(([key, value]) => source(key) || value === 0
+    || record(value) && Object.values(value).every(n => n === 0))
 const range = shape({ from: date, to: date, transcriptFrom: optional(date), transcriptTo: optional(date) })
 const coverage: Check = v => record(v) && Object.keys(v).every(source) && Object.values(v).every(range)
 const hour: Check = v => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 24
@@ -60,15 +65,16 @@ const stats = shape({
   daily: v => list(number, 365)(v) || list(number, 366)(v), hours: list(number, 24), peakHours: list(hour, 2),
   months: list(number, 12), coverage,
   biggestDay: shape({ date: dateOrEmpty, prompts: number, activeMinutes: number }),
-  longestSession: v => record(v) && validTrace(v) && shape({ minutes: number, prompts: number, project: optional(text) })(v),
-  bySource: keys(sourceIds, keys(['sessions', 'agentRuns', 'prompts', 'share'], number)),
+  longestSession: v => record(v) && validTrace(v) && shape({ lowerBound: optional(boolean), minutes: number, prompts: number, project: optional(text) })(v),
+  bySource: bySource(keys(['sessions', 'agentRuns', 'prompts', 'share'], number)),
   models: list(shape({ name: text, family: v => typeof v === 'string' && (v === 'other' || modelNames.has(v)), tokens, messages: number })),
   tokens: v => tokens(v) && shape({ total: number })(v),
-  cost: shape({ usd: number, byModel: counts, bySource: counts, byProject: counts, unpriced: list(text), asOf: dateOrEmpty }),
+  cost: shape({ usd: number, byModel: counts, bySource: bySource(number), byProject: counts, unpriced: list(text), asOf: dateOrEmpty }),
   toolCategories: keys(['edit', 'read', 'search', 'shell', 'web', 'agent', 'other'], number),
   phrases: keys(phraseKeys, number),
   projects: list(shape({ label: text, sessions: number, cliSessions: optional(number), activeDays: number,
-    prompts: number, commits: number, added: number, deleted: number, peakHour: v => v === null || hour(v), costUsd: number })),
+    prompts: number, commits: number, added: number, deleted: number, peakHour: v => v === null || hour(v), costUsd: number,
+    costEstimated: optional(boolean) })),
   commits: keys(['count', 'added', 'deleted'], number),
   growth: keys(['sessionMinutes', 'autonomy', 'interruptsPerSession'], shape({ early: number, late: number })),
   badges: list(shape({ id: v => typeof v === 'string' && badgeNames.has(v),

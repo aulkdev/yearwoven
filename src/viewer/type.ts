@@ -85,7 +85,7 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy, area: Rect, small: number
     .slice(0, breakdown ? undefined : Math.floor((height - 110) / step))
     .map(line => {
       // Preserve the dollar amount even when the name needs an ellipsis.
-      const split = breakdown ? line.lastIndexOf(' · $') : -1
+      const split = breakdown ? line.lastIndexOf(' · ') : -1
       if (split < 0) return breakdown ? line : truncate(ctx, line.replaceAll('\u00a0', ' '), width)
       const tail = line.slice(split)
       return truncate(ctx, line.slice(0, split), width - ctx.measureText(tail).width) + tail

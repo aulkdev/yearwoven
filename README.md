@@ -2,9 +2,9 @@
 
 # yearwoven — your AI year in review
 
-When did you hit your stride? How often did you say thanks? Turn your Claude Code and Codex sessions, claude.ai chats and ChatGPT exports into a story you can watch and share.
+When did you hit your stride? How often did you say thanks? Turn your Claude Code and Codex sessions into a story you can watch and share.
 
-**No install, nothing uploaded.** [Watch an example year](https://aulkdev.github.io/yearwoven/) with synthetic data. Optional personalization shares short excerpts with your own AI.
+**The CLI runs locally.** Optional personalization shares short excerpts with your own AI.
 
 <p>
   <img src="docs/screenshots/cover.png" width="49%" alt="2026 cover with 1,084 sessions in a ring of woven characters">
@@ -19,13 +19,15 @@ When did you hit your stride? How often did you say thanks? Turn your Claude Cod
 Make my 2026 AI year in review with yearwoven: follow https://github.com/aulkdev/yearwoven/blob/main/AGENT.md
 ```
 
-**Paste into claude.ai or ChatGPT** · [Follow the web guide yourself](WEB.md)
+**Paste into claude.ai or ChatGPT** · [How the mini works](MINI.md)
+
+Web minis tell a story from your AI’s memory, with no real usage numbers.
 
 ```text
-Help me make my 2026 AI year in review with yearwoven. Guide me step by step: https://github.com/aulkdev/yearwoven/blob/main/WEB.md
+Make my mini 2026 AI year in review with yearwoven: follow https://github.com/aulkdev/yearwoven/blob/main/MINI.md
 ```
 
-## What you get
+## What you get with the CLI
 
 Watch your streaks, busiest day and [top models](docs/screenshots/topModels.png) unfold. With your AI’s help, give the year a title and see how your interests shifted across [eras](docs/screenshots/eras.png). The scenes adapt to the history you have.
 
@@ -33,9 +35,9 @@ Start in **Public** for broad descriptions. Switch to **Reveal** for names and s
 
 ## Privacy in five points
 
-- Your computer reads the logs and exports. The [web app](https://aulkdev.github.io/yearwoven/) works offline after it loads.
+- The CLI reads your logs locally. The viewer works offline.
 - You can make a yearbook with stats alone.
-- For personal writing, review the digest of titles, prompt excerpts and project labels before your AI reads it.
+- For personal writing, review the digest of prompt excerpts and project labels before your AI reads it.
 - Public filters likely private wording. Check every image yourself.
 - Keep the data files, viewer folder and viewer link private. Share only reviewed images.
 
@@ -50,7 +52,7 @@ npx -y github:aulkdev/yearwoven collect --year 2026 --out stats.json
 npx -y github:aulkdev/yearwoven build --year 2026 --stats stats.json --open
 ```
 
-To add web chats, append `--import "export.zip"` to `collect`. Repeat it for each export and use the same flags on `digest` and `apply`. To skip commit counting during collection, add `--no-git` to both collection and digest commands. Partial Git clones contribute commit counts only.
+To skip commit counting during collection, add `--no-git` to both collection and digest commands. Partial Git clones contribute commit counts only.
 
 ### Add a personal story
 
@@ -69,7 +71,7 @@ Stop the viewer with Ctrl+C. You can reopen `yearwoven-out/index.html` offline. 
 
 ### Multiple computers
 
-Collect the same year on each computer. Copy each stats file once into one private folder under a distinct name. **Import web exports on one machine only.** Identical stats count once. If synced histories overlap partially, a warning appears because activity totals may be inflated. Saved merges keep the contributing machine IDs.
+Collect the same year on each computer. Copy each stats file once into one private folder under a distinct name. Identical stats count once. If synced histories overlap partially, a warning appears because activity totals may be inflated. Saved merges keep the contributing machine IDs.
 
 ```sh
 npx -y github:aulkdev/yearwoven merge --year 2026 stats.json stats-laptop.json --out merged.json
@@ -84,21 +86,19 @@ If you want a full year of transcripts, set `"cleanupPeriodDays": 400` in your e
 
 ## FAQ
 
-**Does this upload my data?** No. If you use an agent, it sees the reviewed digest and command summaries, including topic counts and generic reasons for dropped wording. Only use `--show-terms` yourself in a private terminal to inspect matches. Never send the export ZIP.
+**Does this upload my data?** No. If you use an agent, it sees the reviewed digest and command summaries, including topic counts and generic reasons for dropped wording. Only use `--show-terms` yourself in a private terminal to inspect matches.
 
-**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail.
+**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail. For sessions found only in history, the span from first to last prompt gives a minimum duration.
 
 **Multiple computers?** Yes. [Combine stats](#multiple-computers) without moving raw logs.
 
-**How long do web exports take?** [Claude](https://support.claude.com/en/articles/9450526-export-your-claude-data) may take a little while. [ChatGPT](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) can take up to seven days. Download promptly when the link arrives.
+**What is “API-equivalent cost”?** An estimate in US dollars using recorded tokens and [API list prices](src/core/pricing.json). It excludes unpriced models and chats without token counts. Your subscription or actual bill can differ. In Reveal, ≈ marks projects whose cost includes a share of daily usage based on their share of that day’s prompts. Days without project prompts stay unlinked.
 
-**What is “API-equivalent cost”?** An estimate in US dollars using recorded tokens and [API list prices](src/core/pricing.json). It excludes unpriced models and chats without token counts. Your subscription or actual bill can differ.
+**What’s Public vs Reveal?** Public hides project names and uses general wording. Reveal can show projects and specific topics. Share images always opens in Public. From Reveal, choose **Include Reveal details** and confirm to save specifics. These filenames end in `-reveal.png`.
 
-**What’s Public vs Reveal?** Public hides project names and uses general wording. Reveal can show projects and specific topics. Share images always opens in Public. From Reveal, choose **Include Reveal details** and confirm to export specifics. These filenames end in `-reveal.png`.
+**Can I delete my data afterwards?** Yes. Stop the viewer and delete `stats.json`, `digest.json`, `enrichment.json`, `yearbook.json`, `yearwoven-out/` and any merged or transferred copies. Check `~/yearwoven/2026/` for default outputs. Close the viewer and remove unwanted downloads and AI chats separately.
 
-**Can I delete my data afterwards?** Yes. Stop the viewer and delete `stats.json`, `digest.json`, `enrichment.json`, `yearbook.json`, `yearwoven-out/` and any merged or transferred copies. Check `~/yearwoven/2026/` for default outputs. Close the web tab and remove unwanted downloads and AI chats separately.
-
-**Which models and sources are supported?** Claude Code and Codex logs, related Git activity, and claude.ai and ChatGPT export ZIPs or `conversations.json`. Rankings group recognized Claude, GPT and o-series models by family. Other models can still count. Model detail depends on the source.
+**Which models and sources are supported?** Claude Code and Codex logs and related Git activity. Rankings group recognized Claude, GPT and o-series models by family. Other models can still count. Model detail depends on the source.
 
 [Contribute to yearwoven](CONTRIBUTING.md)
 

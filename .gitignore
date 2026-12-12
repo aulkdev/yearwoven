@@ -16,4 +16,3 @@ yearwoven-prompt.txt
 !fixtures/**
 test-results/
 playwright-report/
-dist-site/

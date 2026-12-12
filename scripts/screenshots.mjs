@@ -17,12 +17,10 @@ const story = template.replace('__YEARBOOK__', () => JSON.stringify(book).replac
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
-  // Serve only the fixture viewer and local production site, without a listening port.
+  // Serve only the fixture viewer, without a listening port.
   await page.route('**/*', route => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/story') return route.fulfill({ contentType: 'text/html', body: story })
-    if (pathname === '/index.html' || pathname.startsWith('/assets/'))
-      return route.fulfill({ path: 'dist-site' + pathname })
     return route.abort()
   })
   await page.goto('https://yearwoven.test/story')
@@ -42,13 +40,9 @@ try {
     images.set(scene, png)
   }
 
-  await page.goto('https://yearwoven.test/index.html')
-  await page.waitForFunction(() => document.fonts.size >= 2)
-  await page.evaluate(() => document.fonts.ready)
-  images.set('landing', await page.screenshot())
   for (const [name, input] of images) {
     const png = execFileSync('pngquant', ['--strip', '--nofs', '256', '-'], { input })
-    if (name !== 'landing' && (png.readUInt32BE(16) !== 1080 || png.readUInt32BE(20) !== 1080))
+    if (png.readUInt32BE(16) !== 1080 || png.readUInt32BE(20) !== 1080)
       throw new Error('Expected 1080 × 1080 for ' + name)
     images.set(name, png)
   }

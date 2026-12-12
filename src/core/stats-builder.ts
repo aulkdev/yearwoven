@@ -17,7 +17,7 @@ export function addTokens(target: Tokens, delta: Tokens) {
 function newDay(): DayAgg {
   return {
     prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0, slots: '0'.repeat(24), midnightPrompt: false,
-    tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
+    tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0 },
   }
 }
 
@@ -113,7 +113,9 @@ export class StatsBuilder {
         if (!prompts) this.promptTimes.set(sessionKey, prompts = [])
         prompts.push(ts)
         if (e.historyOnly) session.historyOnly = true
-        if (project) {
+        if (project && e.project !== undefined) {
+          const counts = day.promptsByProject ??= Object.create(null)
+          counts[e.project] = (counts[e.project] ?? 0) + 1
           this.include(project.days, date)
           project.prompts++
           project.hours[hour]++
@@ -146,7 +148,8 @@ export class StatsBuilder {
         addTokens(day.tokens, e.tokens)
         const sourceModels = raw.tokensBySource[source] ??= Object.create(null)
         addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
-        if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens)
+        const models = project ? project.tokensByModel : (day.unlinkedByModel ??= Object.create(null))
+        addTokens(models[model] ??= emptyTokens(), e.tokens)
         break
       }
     }

@@ -7,8 +7,6 @@ import { buildStory, planCard, renderSquare } from '../../src/viewer/story.js'
 import { arts } from '../../src/viewer/woven/arts.js'
 
 const yearbook: Yearbook = JSON.parse(readFileSync('fixtures/yearbook.synthetic.json', 'utf8'))
-yearbook.meta.sources.push('chatgpt')
-yearbook.stats.bySource.chatgpt.sessions = 1
 
 test('every SceneId has a Scene with a calm rect inside the 1080 safe area (64px margin)', () => {
   for (const mode of ['public', 'reveal'] as const) {
@@ -342,4 +340,31 @@ test('missing session data keeps the biggest-day scene without inventing a clock
   expect(plan.dial).toBeUndefined()
   expect(plan.copy.headline).toBe('You opened the year with 8 prompts on Jan 1')
   expect(plan.grid.cells.some(c => c.on && c.ink !== 12)).toBe(true)
+})
+
+test('history can show the dial and estimated costs without unlocking transcript metrics', () => {
+  const book = structuredClone(yearbook)
+  book.stats.coverage = book.meta.coverage = {}
+  book.stats.longestSession = { minutes: 90, prompts: 2, lowerBound: true, start: '2026-01-01T01:00', activity: [1, 0, 0, 0, 0, 0, 1] }
+  book.stats.projects.forEach(p => { p.costEstimated = true })
+  const cards = buildStory(book, { mode: 'reveal', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  expect(cards.some(c => c.vm.id === 'growth')).toBe(false)
+  expect(cards.find(c => c.vm.id === 'showingUp')!.vm.data.activeHours).toBeUndefined()
+  const big = cards.find(c => c.vm.id === 'bigOne')!
+  expect(big.vm.data.longestSession).toEqual(book.stats.longestSession)
+  expect(planCard(big, viewport(1080, 1080)).labels.some(l => l.text.includes('at least'))).toBe(true)
+  const { scene, vm } = cards.find(c => c.vm.id === 'fuel')!
+  expect(vm.coverageNote).toBe('≈ includes estimates from daily usage')
+  expect(scene.copy(vm).details!.join(' ')).toContain(' · ≈ $')
+})
+
+test('even a small day without project prompts stays visible alongside estimates', () => {
+  const book = structuredClone(yearbook)
+  const { cost, projects } = book.stats
+  cost.usd = Object.values(cost.byProject).reduce((sum, n) => sum + n, 0) + .001
+  projects[0].costEstimated = true
+  const { scene, vm } = buildStory(book, { mode: 'reveal', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'fuel')!
+  expect(scene.copy(vm).details).toContain('Not linked to a project · <$0.01')
+  expect(vm.coverageNote).toBe('≈ includes estimates from daily usage')
 })

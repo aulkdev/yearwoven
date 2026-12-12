@@ -6,8 +6,6 @@ import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
 import { makeCodexFixture } from '../../fixtures/gen/codex.js'
-import { chatgptConversation, claudeConversation, exportZip } from '../../fixtures/gen/web-exports.js'
-import { importEvents } from '../../src/cli/imports.js'
 import { defaultYear, parseArgs } from '../../src/cli/args.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
 import { derive } from '../../src/core/derive.js'
@@ -125,10 +123,9 @@ test('collect with no flags uses clock and machine defaults', async () => {
   expect(file.raw.year).toBe(year)
 })
 
-test('parser retains repeated emails and imports and sets build defaults', () => {
-  expect(parseArgs(['collect', '--git-email', 'a@example.com', '--git-email', 'b@example.com',
-    '--import', 'a.zip', '--import', 'b.json'])).toMatchObject({
-    gitEmails: ['a@example.com', 'b@example.com'], imports: ['a.zip', 'b.json'], noGit: false,
+test('parser retains repeated emails and sets build defaults', () => {
+  expect(parseArgs(['collect', '--git-email', 'a@example.com', '--git-email', 'b@example.com'])).toMatchObject({
+    gitEmails: ['a@example.com', 'b@example.com'], noGit: false,
   })
   expect(parseArgs(['build'])).toMatchObject({ host: '127.0.0.1', port: 4173, open: false })
 })
@@ -142,54 +139,6 @@ test('unknown flag → usage + exit 2', () => {
   ]) {
     expect(cli(...args)).toEqual({ status: 2, stderr: expect.stringContaining('Usage:') })
   }
-})
-
-test('repeatable imports supplement local collect, digest and apply without storing private fields', async () => {
-  await writeFile(join(home, 'secret-one'), exportZip([claudeConversation()]))
-  await writeFile(join(home, 'secret-two'), JSON.stringify([chatgptConversation()]))
-  const imports = ['--import', 'secret-one', '--import', 'secret-two', '--claude-dir', claude.dir]
-  const result = cli(...collect, ...imports, '--out', 'web.json')
-  expect(result.status, result.stderr).toBe(0)
-  expect(result.stderr).toMatch(/claude-web.*1 conversation.*2 prompts.*2026-06/)
-  expect(result.stderr).toMatch(/chatgpt.*1 conversation.*1 prompt.*2026-06/)
-  const { raw } = await readStatsFile(join(home, 'web.json'))
-  expect(JSON.stringify(raw)).not.toMatch(/secret-one|secret-two|garden|flowers|same-id|private answer/)
-  const stats = derive(raw, defaultPricing)
-  expect(stats.bySource['claude-code'].prompts).toBeGreaterThan(0)
-  expect(stats.bySource.chatgpt).toMatchObject({ prompts: 1, sessions: 1 })
-  expect(stats.bySource['claude-web']).toMatchObject({ prompts: 2, sessions: 1 })
-  expect(stats.models).toContainEqual(expect.objectContaining({ name: 'gpt-4o', family: 'gpt', messages: 2 }))
-  expect(stats.cost.bySource).toMatchObject({ 'claude-web': 0, chatgpt: 0 })
-  expect(stats.cost.unpriced).not.toContain('gpt-4o')
-  expect(stats.cost.byModel).not.toHaveProperty('gpt-4o')
-  expect(cli('digest', '--year', '2026', '--profile', 'web', ...imports, '--out', 'samples.json').status).toBe(0)
-  const samples = await readFile(join(home, 'samples.json'), 'utf8')
-  expect(samples).toContain('Planning a garden')
-  expect(samples).toContain('How much water?')
-  expect(samples).not.toContain('private continuation')
-  await writeFile(join(home, 'themes.json'), JSON.stringify({
-    schemaVersion: 1, eras: [], rapidFire: [],
-    topics: [{ category: 'Hobbies', label: 'Plants', match: ['garden', 'flowers'] }],
-  }))
-  expect(cli('apply', 'themes.json', ...imports, '--stats', 'web.json', '--out', 'book.json').stderr)
-    .toContain('Topic matches: 2')
-})
-
-test('same-kind imports report individual ranges and combine coverage', async () => {
-  const paths = ['first.json', 'last.json']
-  for (const [i, date] of ['2026-03-15', '2026-10-15'].entries()) {
-    const row = claudeConversation()
-    row.uuid = String(i)
-    row.chat_messages = [{ ...row.chat_messages[0], created_at: date + 'T12:00:00Z' }]
-    await writeFile(join(home, paths[i]), JSON.stringify([row]))
-  }
-  const result = cli(...collect, '--import', paths[0], '--import', paths[1], '--out', 'combined-web.json')
-  expect(result.status, result.stderr).toBe(0)
-  expect(result.stderr).toMatch(/claude-web.*1 conversation.*2026-03-.. to 2026-03/)
-  expect(result.stderr).toMatch(/claude-web.*1 conversation.*2026-10-.. to 2026-10/)
-  const { raw } = await readStatsFile(join(home, 'combined-web.json'))
-  expect(raw.coverage['claude-web']?.from).toMatch(/^2026-03/)
-  expect(raw.coverage['claude-web']?.to).toMatch(/^2026-10/)
 })
 
 test('malformed merge input reports its filename without JSON content or stack', async () => {
@@ -346,40 +295,6 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(await readFile(join(home, 'local/yearbook.json'), 'utf8')).toBe(json)
 })
 
-test('duplicate ZIPs and overlapping snapshots keep unique activity, samples and topics', async () => {
-  const row = claudeConversation()
-  await writeFile(join(home, 'new.zip'), exportZip([row]))
-  await writeFile(join(home, 'old.zip'), exportZip([{ ...row, chat_messages: row.chat_messages.slice(0, 2) }]))
-  await writeFile(join(home, 'plants.json'), JSON.stringify({
-    schemaVersion: 1, eras: [], rapidFire: [],
-    topics: [{ category: 'Hobbies', label: 'Plants', match: ['garden', 'flowers'] }],
-  }))
-  async function snapshot(...files: string[]) {
-    const imports = files.flatMap(file => ['--import', file])
-    const result = cli(...collect, ...imports, '--out', 'snapshot.json')
-    expect(result.status, result.stderr).toBe(0)
-    const { raw } = await readStatsFile(join(home, 'snapshot.json'))
-    expect(cli('digest', '--year', '2026', '--profile', 'web', ...imports, '--out', 'snapshot-digest.json').status).toBe(0)
-    expect(cli('apply', 'plants.json', ...imports, '--stats', 'snapshot.json', '--out', 'snapshot-book.json').stderr)
-      .toContain('Topic matches: 1')
-    return { raw, digest: await readFile(join(home, 'snapshot-digest.json'), 'utf8') }
-  }
-  const once = await snapshot('new.zip')
-  expect(derive(once.raw, defaultPricing).bySource['claude-web']).toMatchObject({ prompts: 2, sessions: 1 })
-  expect.soft(await snapshot('new.zip', 'new.zip')).toEqual(once)
-  expect(await snapshot('old.zip', 'new.zip')).toEqual(once)
-})
-
-test('importEvents filters repeated prompts and assistants before digest and topic consumers', async () => {
-  const path = join(home, 'duplicate.zip')
-  await writeFile(path, exportZip([chatgptConversation()]))
-  const kinds = []
-  for await (const event of importEvents([path, path], () => ({
-    year: 2026, includeText: true, labels: new Map(), onWarn() {}, onCoverage() {},
-  }))) kinds.push(event.kind)
-  expect(kinds).toEqual(['prompt', 'assistant', 'assistant'])
-})
-
 test('January defaults to previous year for collect and digest', () => {
   vi.useFakeTimers()
   try {
@@ -426,4 +341,9 @@ test('apply ignores other local sessions and activity after collection', async (
   await writeFile(join(home, 'topics.json'), JSON.stringify({ schemaVersion: 1, eras: [], rapidFire: [],
     topics: ['saffron', 'harvest', 'orchard'].map(label => ({ category: 'Garden', label, match: [label] })) }))
   expect(cli('apply', 'topics.json', '--stats', 'bounds.json', ...args).stderr).toContain('Topic matches: 1, 0, 0')
+})
+
+test('the CLI rejects retired import flags on every former entry point', () => {
+  for (const args of [['collect'], ['digest'], ['apply', 'a.json']])
+    expect(() => parseArgs([...args, '--import', 'a.zip'])).toThrow(/Unknown flag/)
 })

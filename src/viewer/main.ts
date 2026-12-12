@@ -1,3 +1,4 @@
+import { MONTHS } from './woven/palette.js'
 import { overlapNote } from '../core/merge.js'
 import type { ViewMode, ViewOptions } from '../core/viewmodel.js'
 import { shareImages } from './share.js'
@@ -54,8 +55,9 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
   let draw: ReturnType<typeof renderer>
   let segments: HTMLElement[] = []
   function progress() {
-    const tracks = cards.map(() => {
+    const tracks = cards.map((_, i) => {
       const track = document.createElement('span')
+      track.style.setProperty('--month', MONTHS[i % MONTHS.length])
       track.append(document.createElement('i'))
       return track
     })

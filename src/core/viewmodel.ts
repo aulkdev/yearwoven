@@ -11,7 +11,7 @@ export interface ViewOptions {
   hiddenProjects: string[]
   hiddenTopics: string[]
 }
-export type SceneId = 'cover' | 'showingUp' | 'rhythm' | 'eras' | 'built' | 'explored' | 'bigOne'
+export type SceneId = 'cover' | 'showingUp' | 'rhythm' | 'eras' | 'built' | 'bigOne'
   | 'rapidFire' | 'crew' | 'fuel' | 'growth' | 'badges' | 'title' | 'summary'
   | 'yourTop' | 'topMoves' | 'topModels' | 'topProjects' | 'topTopics'
 export interface Rank { label: string; value: number; commits?: number }
@@ -104,11 +104,11 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
     const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
     if (usesTranscript && note) vm.coverageNote = note
-    if (id === 'fuel' && data.unlinkedUsd) vm.coverageNote = copy.projectCoverage
-    if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count))
+    if (id === 'topTopics' && meta.machines > 1 && e?.topics.some(t => t.count))
       vm.coverageNote = copy.localTopics
     if (guarded?.length) vm.data.guarded = guarded
     scenes.push(vm)
+    return vm
   }
 
   const year = copy.year(meta.year)
@@ -125,9 +125,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     : fallbackTitle(s)
   const fingerprint = { year: meta.year, daily: s.daily, months: s.months }
 
-  const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
-  const webSessions = web.reduce((sum, source) => sum + s.bySource[source].sessions, 0)
-  add('cover', { year, ...(webSessions === s.sessions && s.activeDays ? { days } : { sessions }) }, { ...fingerprint, sessions: s.sessions })
+  add('cover', { year, sessions }, { ...fingerprint, sessions: s.sessions })
   if (s.activeDays) {
     const { from, to } = s.longestStreak
     add('showingUp', { days, streak, ...hours }, {
@@ -177,9 +175,9 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     rows: ranked(projects.map(p => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
     projectCount: projects.length, commits,
   })
-  if (web.length || e?.topics.length) {
+  if (e?.topics.length) {
     const guarded: string[] = []
-    const specific = (e?.topics ?? []).filter(t => t.count !== 0 && (!reveal || visible(t.label)))
+    const specific = e.topics.filter(t => t.count !== 0 && (!reveal || visible(t.label)))
       .map((t, i) => ({
         label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category), count: t.count,
       }))
@@ -191,10 +189,8 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
       // Legacy books have no session union. Use the largest known count as a lower bound.
       totals.set(label, Math.max(totals.get(label) ?? 0, union))
     }
-    const topics = reveal ? specific : [...new Set(specific.map(t => t.label))].map(label => ({ label, count: totals.get(label) }))
-    if (web.length) add('explored', { sessions: copy.sessions(webSessions) }, { sessions: webSessions, topics }, false, guarded)
     const rows = ranked(Array.from(totals, ([label, value]) => ({ label, value })))
-    if (rows.length) add('topTopics', webSessions ? { sessions: copy.sessions(webSessions) } : {}, { rows }, false, guarded)
+    if (rows.length) add('topTopics', {}, { rows }, false, guarded)
   }
 
   const big = s.biggestDay
@@ -203,18 +199,19 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const guarded: string[] = []
     const biggest = copy.biggest(big)
     add('bigOne', {
-      biggest, ...(full && longest.minutes > 0 && { session: copy.session(longest.minutes) }),
+      biggest, ...(longest.minutes > 0 && { session: copy.session(longest.minutes, reveal && longest.lowerBound) }),
       ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
     }, {
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
-      ...(full && longest.minutes > 0 && { longestSession: {
+      ...(longest.minutes > 0 && { longestSession: {
         minutes: longest.minutes, prompts: longest.prompts,
+        ...(longest.lowerBound && { lowerBound: true }),
         ...(longest.start && { start: longest.start }),
         ...(longest.activity && { activity: longest.activity }),
         ...(longest.elapsedMinutes !== undefined && { elapsedMinutes: longest.elapsedMinutes }),
         ...(reveal && longest.project && visible(longest.project) && { project: longest.project }),
       } }),
-    }, full, guarded)
+    }, false, guarded)
   }
 
   const rapidGuarded: string[] = []
@@ -222,7 +219,6 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const facts = e?.rapidFire.slice(0, 6) ?? []
   // Keep the burst distinct from Showing up, The big one and Fuel.
   const used = new Set(['activeDays', 'biggestDay', 'tokens.total', 'longestSession.minutes'])
-  if (web.length === meta.sources.length && !e?.topics.some(t => t.count !== 0)) used.add('sessions')
   const kickers: string[] = []
   const lines: string[] = []
   for (let i = 0; i < Math.max(4, facts.length); i++) {
@@ -255,17 +251,24 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     // A hidden name or a project below the display cut still has attribution.
     const linked = Object.values(s.cost.byProject).reduce((sum, usd) => sum + usd, 0)
     const descending = (a: { costUsd: number }, b: { costUsd: number }) => b.costUsd - a.costUsd
-    add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
+    const estimated = new Set(s.projects.filter(p => p.costEstimated).map(p => p.label))
+    // Ignore floating-point drift, but keep real sub-cent daily usage.
+    const unlinkedUsd = s.cost.usd - linked
+    const fuel = add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
       tokens: s.tokens.total,
       ...(cost && { costUsd: s.cost.usd, asOf: s.cost.asOf }),
       ...(cost && reveal && {
         byProject: Object.entries(s.cost.byProject).filter(([label]) => visible(label))
-          .map(([label, costUsd]) => ({ label, costUsd })).sort(descending),
-        ...(linked < .9 * s.cost.usd && { unlinkedUsd: s.cost.usd - linked }),
+          .map(([label, costUsd]) => ({ label, costUsd, costEstimated: estimated.has(label) })).sort(descending),
+        ...(unlinkedUsd > 1e-9 * Math.max(1, s.cost.usd) && { unlinkedUsd }),
         byModel: Object.entries(s.cost.byModel).filter(([name]) => visible(name)).map(([name, costUsd]) => ({ name, costUsd })).sort(descending),
         unpriced: s.cost.unpriced.filter(visible),
       }),
     })
+    if (cost && reveal) {
+      if (estimated.size) fuel.coverageNote = copy.projectEstimate
+      else if (fuel.data.unlinkedUsd) fuel.coverageNote = copy.projectCoverage
+    }
   }
   const moves = ranked(bars.filter(b => b.label !== 'other').map(b => ({ label: copy.moveLabel(b.label), value: b.count })))
   if (moves.length) add('topMoves', {}, { rows: moves }, true)
