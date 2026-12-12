@@ -118,3 +118,6 @@ textarea { width: 100%; resize: vertical; font-size: 13px; overflow-wrap: anywhe
   nav label { bottom: calc(100cqh - 77px) }
   #personal { padding: 16px }
 }
+
+header strong { display: inline-flex; align-items: center; gap: 8px }
+.mark { display: block; flex: none }

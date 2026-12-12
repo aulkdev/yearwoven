@@ -107,7 +107,7 @@ nav button, nav label { pointer-events: auto }
 #share:hover, #download:enabled:hover { background: #ffb56e }
 @media (max-width: 700px) {
   header strong { font-size: 0 }
-  header strong span { font-size: 24px }
+  header strong .mark { width: 26px; height: 26px }
   #share { margin-left: auto; font-size: 12px; padding: 0 10px }
   nav label { position: absolute; bottom: calc(100dvh - 77px); left: 32px }
 }
@@ -166,3 +166,6 @@ main:has(#overlap:not([hidden])):has(> canvas:focus-visible) { outline: 2px soli
   #previews { gap: 8px }
   .actions button { white-space: nowrap }
 }
+
+header strong { display: inline-flex; align-items: center; gap: 8px }
+.mark { display: block; flex: none }

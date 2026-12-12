@@ -110,7 +110,7 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy, area: Rect, small: number
 }
 
 export const HOLD_READ_MS = 6000
-export const RAPID_READ_MS = 3500
+export const RAPID_READ_MS = 5500
 
 export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: View) {
   if (vm.coverageNote) view = { ...view, bottom: view.noteY - 38 }

@@ -322,7 +322,7 @@ test('autoplay gives the cover and each rapid fact their reading time, and contr
   for (let i = 1; i < order.indexOf('rapidFire'); i++) await page.keyboard.press('ArrowRight')
   await expect(page.locator('#caption')).toHaveAttribute('aria-live', 'polite')
   for (let i = 1; i <= 4; i++) {
-    await page.clock.fastForward(3800)
+    await page.clock.fastForward(5800)
     await expect(page.locator('#caption')).toContainText(new RegExp('0' + i + ' of 04'))
     await page.clock.fastForward(300)
   }

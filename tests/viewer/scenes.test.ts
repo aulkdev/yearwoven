@@ -17,7 +17,7 @@ test('every SceneId has a Scene with a calm rect inside the 1080 safe area (64px
       'cover', 'showingUp', 'rhythm', 'yourTop', 'eras', mode === 'public' ? 'built' : 'topProjects', 'topTopics', 'bigOne', 'rapidFire',
       'topModels', 'fuel', 'topMoves', 'growth', 'badges', 'title', 'summary',
     ])
-    expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs)).toEqual(Array(4).fill(4050))
+    expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs)).toEqual(Array(4).fill(6050))
     for (const { scene, vm } of cards) {
       expect(scene.id).toBe(vm.id)
       const grid = arts[scene.art](vm, 1080)
@@ -43,7 +43,7 @@ test('the burst can expand to six different cards without changing the last hold
   facts.push(facts[0], facts[1])
   const cards = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false })
   expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs))
-    .toEqual(Array(6).fill(4050))
+    .toEqual(Array(6).fill(6050))
   expect(cards.at(-1)?.scene.holdMs).toBe(8600)
 })
 
@@ -101,7 +101,7 @@ test('intro leaves a full reading interval and each era uses prompts per calenda
   const cards = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
   for (const { scene } of cards) {
     const burst = scene.id === 'rapidFire'
-    expect(scene.holdMs - scene.introMs).toBe(burst ? 3500 : 6000)
+    expect(scene.holdMs - scene.introMs).toBe(burst ? 5500 : 6000)
     if (burst) expect(scene.introMs).toBeLessThanOrEqual(600)
   }
   expect(cards.find(c => c.vm.id === 'eras')!.vm.data.eras).toMatchObject([
