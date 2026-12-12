@@ -1,4 +1,5 @@
 import type { ViewMode, ViewOptions } from '../core/viewmodel.js'
+import { shareImages } from './share.js'
 import { loadFonts } from './fonts.js'
 import { buildStory, loadYearbook, renderer } from './story.js'
 
@@ -16,6 +17,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   const options: ViewOptions = { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true }
   const notice = element<HTMLDialogElement>('notice')
   const filters = element<HTMLDialogElement>('filters')
+  const images = element<HTMLDialogElement>('images')
   const cost = element<HTMLInputElement>('cost')
   const pause = element('pause')
   const hide = element('hide')
@@ -82,6 +84,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     element('position').textContent = `${i + 1} / ${cards.length}`
     previous.disabled = !i
     next.disabled = i === cards.length - 1
+    if (next.disabled) wake()
     // Reduced motion is manual-only. Replay still returns to the cover.
     if (motion.matches) canvas.setAttribute('aria-description', 'Reduced motion. Use Previous or Next to change cards.')
     else canvas.removeAttribute('aria-description')
@@ -92,7 +95,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   }
 
   function tick(now: number) {
-    const active = !motion.matches && !document.hidden && !notice.open && !filters.open
+    const active = !motion.matches && !document.hidden && !notice.open && !filters.open && !images.open
     if (active && !paused && pressedAt === undefined && (!next.disabled || elapsed < cards[index].scene.introMs)) {
       elapsed += Math.max(0, now - last)
       if (!next.disabled && elapsed >= cards[index].scene.holdMs) show(index + 1, true)
@@ -111,11 +114,12 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     }
   }
 
+  element('share').onclick = () => shareImages(images, book.meta.year, cards, index, { ...options })
   previous.onclick = () => show(index - 1)
   next.onclick = () => show(index + 1)
   pause.onclick = toggle
   document.addEventListener('keydown', event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || filters.open || notice.open) return
+    if (event.altKey || event.ctrlKey || event.metaKey || filters.open || notice.open || images.open) return
     if (event.key === 'Home') show(0)
     else if (event.key === 'End') show(cards.length - 1)
     else if (event.key === 'ArrowLeft') show(index - 1)
@@ -160,7 +164,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   function wake() {
     clearTimeout(fade)
     shell.classList.remove('idle')
-    if (motion.matches || (!tapped && matchMedia('(pointer: coarse)').matches)) return
+    if (next.disabled || motion.matches || (!tapped && matchMedia('(pointer: coarse)').matches)) return
     fade = window.setTimeout(() => shell.classList.add('idle'), 2500)
   }
   document.addEventListener('pointermove', wake)

@@ -1,3 +1,4 @@
+import { openStory } from './story.js'
 import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -8,22 +9,7 @@ declare global {
   interface Window { squareTest: typeof import('../../src/viewer/story.js'); drawn: string[]; widths: Set<string> }
 }
 
-async function openStory(page: Page, fixture = 'synthetic') {
-  const html = await readFile('dist/viewer.html', 'utf8')
-  const book: Yearbook = JSON.parse(await readFile(`fixtures/yearbook.${fixture}.json`, 'utf8'))
-  // Exercise the web-only topics card alongside CLI projects.
-  book.meta.sources.push('chatgpt')
-  book.stats.bySource.chatgpt.sessions = 1
-  const path = test.info().outputPath('story.html')
-  await writeFile(path, html.replace('__YEARBOOK__', () => JSON.stringify(book).replaceAll('<', '\\u003c')))
-  const url = pathToFileURL(path).href
-  await page.goto(url)
-  await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'cover')
-  await page.keyboard.press('p')
-  return url
-}
-
-// Bundle the export entry independently until the export UI lands. Use the
+// Bundle the square renderer independently for layout checks. Use the
 // viewer's already loaded fonts and the exact same embedded yearbook.
 async function squares(page: Page, mode: 'public' | 'reveal') {
   const bundle = await build({ entryPoints: ['src/viewer/story.ts'], bundle: true, write: false,

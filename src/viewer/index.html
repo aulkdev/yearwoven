@@ -26,10 +26,24 @@
       <button id="pause" title="Pause or resume (P)">Pause</button>
       <button id="next" aria-label="Next card" title="Next (→)">→</button>
       <span id="position"></span>
+      <button id="share" aria-haspopup="dialog">Share images</button>
       <button id="hide" hidden>Hide items…</button>
       <label><input id="cost" type="checkbox" checked> Show cost</label>
     </nav>
     <small id="estimate" hidden></small>
+    <dialog id="images" aria-labelledby="share-title">
+      <form method="dialog">
+        <h2 id="share-title">Share images</h2>
+        <span id="mode"></span>
+        <button aria-label="Close" autofocus>×</button>
+      </form>
+      <div id="previews"></div>
+      <div class="actions">
+        <button id="select">Select all</button>
+        <span id="selection" role="status"></span>
+        <button id="download" disabled>Download</button>
+      </div>
+    </dialog>
     <dialog id="notice" aria-label="Before revealing">
       <p>This view shows project names and specifics. Check before sharing.</p>
       <form method="dialog"><button>Cancel</button><button value="continue">Continue</button></form>

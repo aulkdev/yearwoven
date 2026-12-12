@@ -212,3 +212,14 @@ test('cost-off gives the remaining space to the top move across shapes', () => {
     expect(panel('Badges').w).toBeCloseTo(panel('Active days').w)
   }
 })
+
+test('public Built gives the scope of activity and growth pairs share precision', () => {
+  const book = structuredClone(yearbook)
+  book.stats.growth.sessionMinutes = { early: 2, late: 4.12 }
+  const cards = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  const built = cards.find(c => c.scene.id === 'built')!
+  expect(built.scene.copy(built.vm).details).toContain('250 active days across 4 projects')
+  const growth = cards.find(c => c.scene.id === 'growth')!
+  expect(growth.scene.copy(growth.vm).labels?.filter(l => l.size).map(l => l.text))
+    .toEqual(['2.0', '4.1', '0.95', '0.95', '0.61', '0.62'])
+})
