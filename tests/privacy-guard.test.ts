@@ -20,14 +20,24 @@ it('flags forbidden literals and generic leaks in tracked files', () => {
   )
 })
 
-it('matches absolute home directories with a username and trailing slash', () => {
+it('matches absolute home directories, bare or with a path, but not relative or URL paths', () => {
   const path = 'sample.txt'
   const home = ['', 'home', 'alice'].join('/')
-  const text = ['home', home, 'docs' + home + '/page', 'https://example.com' + home + '/page'].join(' ')
+  const text = ['home', 'docs' + home + '/page', 'https://example.com' + home + '/page'].join(' ')
   expect(findLeaks([{ path, text }], [])).toEqual([])
-  expect(findLeaks([{ path, text: 'cwd="' + home + '/"' }], [])).toEqual([
-    { path, line: 1, match: home + '/' },
-  ])
+  for (const [line, match] of [
+    ['cwd="' + home + '/"', home + '/'],
+    ['"cwd":"' + home + '"', home],
+    ['path ' + home, home],
+    ['at ' + home + ', ok', home + ','],
+    [home + '/x', home + '/x'],
+  ]) expect(findLeaks([{ path, text: line }], []), line).toEqual([{ path, line: 1, match }])
+})
+
+it('matches /Users only as an absolute path', () => {
+  const users = ['', 'Users', 'alice'].join('/')
+  expect(findLeaks([{ path: 'a.txt', text: 'docs' + users + '/x' }], [])).toEqual([])
+  expect(findLeaks([{ path: 'a.txt', text: 'open ' + users + '/x' }], [])).toHaveLength(1)
 })
 
 it('allows public addresses and treats forbidden entries literally', () => {

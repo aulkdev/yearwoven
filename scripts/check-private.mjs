@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url'
 
 const email = /[\w.%+-]+@(?:[\w-]+\.)+[a-z]{2,}\b/gi
 const patterns = [
-  /(?<![\w./-])\/home\/[^/\s"'<>]+\/[^\s"'<>]*/g,
-  /\/Users\/[^\s"'<>]+/g,
+  /(?<![\w./-])\/home\/[^/\s"'<>]+(?:\/[^\s"'<>]*)?/g,
+  /(?<![\w./-])\/Users\/[^\s"'<>]+/g,
   /[a-z]:[\\/]Users[\\/][^\s"'<>]+/gi,
   email,
   /\bsk-ant-[\w-]+…?/g,
