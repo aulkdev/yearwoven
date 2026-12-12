@@ -41,6 +41,8 @@ p { max-width: 42ch; margin: 8px auto }
 }
 .board div, .board p { grid-column: span 2 }
 .board h1 { font-size: 7vmin }
+aside { min-width: 0 }
+aside span { white-space: nowrap; display: inline-block }
 b { display: block; margin-bottom: 8px }
 textarea { width: 100%; background: #222; color: inherit; padding: 12px; margin: 16px 0 }
 nav { justify-content: center; white-space: nowrap }
@@ -104,8 +106,8 @@ yearwoven mini
 <canvas width="1080" height="1080"></canvas>
 <article aria-live="polite">
 <div><small></small><h1></h1></div>
-<aside><b>Eras</b><span></span></aside>
-<aside><b>Themes</b><span></span></aside>
+<aside><b>Eras</b></aside>
+<aside><b>Themes</b></aside>
 <p></p>
 </article>
 </main>
@@ -120,79 +122,129 @@ yearwoven mini
 <script>
 const find = selector => document.querySelector(selector)
 const canvas = find('canvas')
-const colors = [...document.querySelectorAll('svg path:not([stroke-width])')].map(p => p.getAttribute('stroke'))
-
+const palettes = {
+  dawn: [...document.querySelectorAll('svg path:not([stroke-width])')].slice(0, 8).map(p => p.getAttribute('stroke')).join(' '),
+  ocean: '#487ce5 #49a8ff #57cefa #99ebff #72fada #36d8cb #419dc2 #967fff',
+  forest: '#51b88a #85db6c #b4e462 #dbf596 #f3c854 #bda06b #7cd7ac #2fb9ac',
+  neon: '#ff49e7 #c065ff #815aff #389aff #12faff #18ff94 #c2ff24 #fff949',
+  ember: '#fa484c #ff7352 #ffac40 #ffda66 #ffe8ad #fc876a #ee5178 #c0549d',
+  mono: '#878787 #9a9a9a #ababab #bbbbbb #cccccc #dddddd #eeeeee #ffffff'
+}
+let colors
 const final = canvas.cloneNode()
-
 const ramp = ' ·:;+=*#%@'
 const noise = ramp.slice(1) + '<>/\\|{}[]~^'
 const arrival = 2600
+const { sin, cos, abs, floor, hypot } = Math
 
-function weave(target, seed, scale) {
+// Coordinates in glyphs relative to the card's centre. Each field returns density from 0 to 1.
+const fields = {
+  weave: (x, y, t) => {
+    const row = y + 4 * sin(x / 8 + t / 3)
+    const col = x + 3 * cos(y / 7 - t / 3)
+    const over = (floor(row / 7) + floor(col / 7)) % 2
+    return sin((over ? row : col) * .45) ** 2
+  },
+  tide: (x, y, t) => .5 + .5 * sin(y * .5 + 2 * sin(x / 9 - t) - t),
+  rings: (x, y, t) => .5 + .5 * cos(hypot(x * .75, y) * .68 - 2 * t),
+  rain: (x, y, t) => {
+    const drop = sin(x * 91)
+    const tail = (t * (8 + 4 * drop) - y + 37 * drop) / 22
+    return (1 - (tail - floor(tail))) ** 3
+  },
+  bloom: (x, y, t) => {
+    const petal = cos(7 * Math.atan2(y, x * .75) + t / 3)
+    return .5 + .5 * sin(hypot(x * .75, y) / (2 + petal * .7) - t)
+  },
+  grid: (x, y, t) => Math.max(cos(x * .8), cos(y)) ** 8 * (.7 + .3 * sin(x / 5 + y / 4 - 2 * t))
+}
+
+const heat = (glow, now) => glow.power * (1 - (now - glow.at) / 750)
+
+function field(target, scale, card, index, sample, energy) {
   const ctx = target.getContext('2d')
-  const cells = []
-  ctx.scale(scale, scale)
+  const width = target.width / scale, height = target.height / scale
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.font = 'bold 20px monospace'
-  for (let x = 0; x < target.width / scale; x += 15) {
-    for (let y = 16; y < target.height / scale; y += 20) {
-      const row = y / 22 + 4 * Math.sin(x / (92 + seed % 70) + seed % 50)
-      const band = Math.floor(row + 8)
-      cells.push({ x, y, color: colors[(band + seed) % 8], base: Math.abs(7 - band % 14),
-        delay: Math.random() * 13, heat: 0, bright: 0 })
+  let seed = index + 1
+  for (const char of card.join('|')) seed = Math.imul(seed ^ char.codePointAt(0), 16777619) >>> 0
+  const cx = width * (.5 + .24 * sin(seed))
+  const cy = height * (.5 + .24 * cos(seed))
+  const cells = []
+  for (let x = 0; x < width; x += 15) {
+    for (let y = 16; y < height; y += 20) {
+      const u = (x - cx) / 15, v = (y - cy) / 20
+      const band = sample === fields.weave ? v + 4 * sin(u / 8) : hypot(u, v) / 3
+      const color = colors[(seed + floor(band)) & 7]
+      cells.push({ x, y, u, v, color, delay: abs(sin(seed + x * 7 + y) * 1e5) % 13 })
     }
   }
-  return (ms, now, point, playing) => {
+  return (ms, now, trail = new Map()) => {
     ctx.fillStyle = '#0d0c0b'
-    ctx.fillRect(0, 0, target.width / scale, target.height / scale)
+    ctx.fillRect(0, 0, width, height)
+    const t = ms * energy / 1000
     for (const c of cells) {
       const local = ms / arrival * 14 - c.delay
-      let glyph = ramp[c.base], alpha = .65
-      if (local < 0) glyph = ' '
-      else if (local < 1) {
-        glyph = noise[Math.floor(Math.random() * noise.length)]
-        alpha *= .5 + local / 2
-      }
-      if (point && ms) {
-        const d = 2 * Math.hypot(c.x * point.unit - point.x, c.y * point.unit - point.y)
-        const goal = now < point.until ? Math.max(0, 1 - d / (playing ? 160 : 320)) ** 1.5 : 0
-        c.heat += (goal - c.heat) * (goal > c.heat ? .18 : .06)
-        if (c.heat > .03) {
-          const wave = Math.sin(now * .007 - d * .055)
-          if (!playing && wave > .5) c.bright = now + 300
-          const pulse = wave * c.heat
-          glyph = ramp[Math.max(c.bright > now ? 7 : 1, Math.min(9, Math.round(c.base + pulse * 6 + c.heat * .75)))]
-          alpha = c.bright > now ? 1 : .65 + .35 * c.heat
-        }
-      } else c.heat = 0
-      ctx.globalAlpha = alpha
+      if (local < 0) continue
+      const density = sample(c.u, c.v, t)
+      ctx.globalAlpha = .52 + energy * .1 * sin(t + c.v / 4)
       ctx.fillStyle = c.color
+      const glyph = local < 1 ? noise[floor((local + c.delay * 7) * 13) % noise.length]
+        : ramp[Math.round(9 * density)]
       ctx.fillText(glyph, c.x, c.y)
     }
+    // Add light independently of the glyphs already on screen.
+    ctx.globalAlpha = 1
+    if (!trail.size) return
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.fillStyle = '#fff3d4'
+    for (const [key, glow] of trail) {
+      const power = heat(glow, now)
+      if (power <= 0) {
+        trail.delete(key)
+        continue
+      }
+      const wave = sin((now - glow.at) * .012 - glow.d * .11)
+      ctx.globalAlpha = power * (.55 + .16 * wave)
+      ctx.fillText(ramp[Math.round(7 + 2 * wave)], glow.x, glow.y)
+    }
+    ctx.globalCompositeOperation = 'source-over'
     ctx.globalAlpha = 1
   }
 }
 
-function start({year, title, eras, themes, rapidFire, signoff}) {
-  if (![eras, themes, rapidFire].every(a => Array.isArray(a) && a.length)) throw Error()
-  const text = value => String(value ?? '').trim()
-  if (![year, title.name, title.why, signoff].every(text)) throw Error()
+const separator = ' · '
+const text = value => String(value ?? '').trim()
+
+function start({year, title, eras, themes, rapidFire, signoff, style}) {
+  const valid = style && Object.keys(style).length === 3
+    && Object.keys(fields).includes(style.motif)
+    && Object.keys(palettes).includes(style.palette)
+    && ['calm', 'lively'].includes(style.energy)
+  const sample = valid ? fields[style.motif] : fields.weave
+  const energy = valid && style.energy === 'calm' ? .4 : 1
+  colors = palettes[valid ? style.palette : 'dawn'].split(' ')
   const article = find('article')
   const tiles = article.querySelectorAll('aside')
   tiles.forEach((tile, i) => {
-    tile.querySelector('span').textContent = [eras, themes][i].map(t => text(t.label)).join(' · ')
+    for (const item of [eras, themes][i]) {
+      const span = document.createElement('span')
+      span.textContent = text(item.label)
+      tile.append(span)
+    }
     tile.querySelector('b').style.color = colors[i * 3 + 1]
   })
   const cards = [
-    ['My year with AI', String(year), 'Tap to turn the page'],
+    ['My year with AI', String(year), 'Tap to turn the page', title.name],
     ['My title', title.name, title.why],
     ...eras.map(e => ['Era · ' + (Array.isArray(e.months) ? e.months.join(' – ') : text(e.months)), e.label, e.line]),
     ...themes.map(t => ['Theme', t.label, t.line]),
     ...rapidFire.map(line => ['Rapid fire', line, '']),
-    [year + ' · My year with AI', title.name, signoff]
+    [year + ' · My year with AI', title.name, signoff, ...eras.map(e => e.label), ...themes.map(t => t.label)]
   ].map(card => card.map(text))
-  let seed = 0
-  for (const char of text(title.name)) seed = (seed * 31 + char.codePointAt(0)) >>> 0
-  weave(final, seed, 1)(arrival)
+  const end = cards.length - 1
+  const render = (target, scale, i) => field(target, scale, cards[i], i, sample, energy)
+  render(final, 1, end)(arrival)
   find('section').hidden = true
   find('main').hidden = find('nav').hidden = false
   const bars = cards.map((_, i) => {
@@ -203,13 +255,12 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const play = find('#play')
   const head = find('h1')
-  const end = cards.length - 1
-  let index = 0, playing = false, paused = false
+  const trail = new Map()
+  let index = 0, playing = false
   let frame, previous, elapsed, held, letters, hold
-  let point, draw, unit, fade
+  let draw, unit, fade
 
   function tick() {
-    frame = null
     const now = performance.now()
     const delta = now - previous
     previous = now
@@ -219,10 +270,7 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
     const intro = Math.max(arrival, letters.length * 30 + 300)
     const before = elapsed
     elapsed = motion.matches ? intro : elapsed + delta
-    if (before < arrival || point) {
-      if (motion.matches || point && now >= point.until + 1500) point = null
-      draw(elapsed, now, point, playing)
-    }
+    draw(motion.matches ? arrival : elapsed, now, trail)
     if (before < intro) {
       const n = Math.floor(elapsed / 30)
       const typed = letters.slice(0, n).join('')
@@ -232,11 +280,8 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
       }
       article.style.setProperty('--fade', (elapsed - letters.length * 30) / 300)
     }
-    const wave = 50 + 60 * Math.sin(elapsed / 1500)
-    canvas.style.maskImage = elapsed >= arrival && !last && !motion.matches
-      ? 'linear-gradient(120deg, #000, #000c ' + wave + '%, #000)' : ''
     bars[index].style.setProperty('--fill', last || motion.matches ? '100%' : held / hold * 100 + '%')
-    if (!document.hidden && !motion.matches && (point || elapsed < intro || !last && !paused))
+    if (!document.hidden && !motion.matches)
       frame = requestAnimationFrame(tick)
   }
 
@@ -268,7 +313,7 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
     bars.forEach((bar, i) => bar.style.setProperty('--fill', i < index ? '100%' : '0%'))
     hold = label === 'Rapid fire' ? 4500 : 6000
     elapsed = held = 0
-    paused = false
+    layout()
     sync()
   }
   document.onvisibilitychange = sync
@@ -276,7 +321,6 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
   play.onclick = () => {
     if (index === end) show(-index)
     wake()
-    paused = playing
     playing = !playing && !motion.matches
     sync()
   }
@@ -314,24 +358,64 @@ function start({year, title, eras, themes, rapidFire, signoff}) {
   }, true)
   document.onpointermove = e => {
     wake()
-    if (e.pointerType !== 'touch') ripple(e)
+    ripple(e)
   }
-  // A short impulse lets a stationary pointer cool like a tap.
   function ripple(e) {
     if (motion.matches || !e.target.closest('main')) return
-    point = { x: e.clientX, y: e.clientY, unit, until: performance.now() + 180 }
-    if (!frame) sync()
+    const radius = playing ? 80 : 160
+    const at = performance.now()
+    const { clientX, clientY } = e
+    const left = floor((clientX - radius) / (unit * 15)) * 15
+    const top = floor((clientY - radius) / (unit * 20)) * 20 - 4
+    for (let x = left; x * unit < clientX + radius; x += 15) {
+      for (let y = top; y * unit < clientY + radius; y += 20) {
+        const d = hypot(x * unit - clientX, y * unit - clientY)
+        if (d >= radius) continue
+        const key = x + ',' + y
+        const power = 1 - d / radius
+        const old = trail.get(key)
+        if (!old || heat(old, at) <= power) trail.set(key, { x, y, d, at, power })
+      }
+    }
   }
-  window.onresize = () => {
+  function layout() {
     const ratio = Math.min(2, devicePixelRatio)
     canvas.width = canvas.clientWidth * ratio
     canvas.height = canvas.clientHeight * ratio
     unit = Math.max(.5, Math.min(canvas.clientWidth, canvas.clientHeight) / 1080)
-    draw = weave(canvas, seed, unit * ratio)
-    point = null
-    if (elapsed >= 0) draw(elapsed)
+    draw = render(canvas, unit * ratio, index)
+    if (motion.matches) trail.clear()
+    if (index === end) tiles.forEach(tile => {
+      const spans = [...tile.querySelectorAll('span')]
+      const heading = tile.querySelector('b')
+      tile.replaceChildren(heading, ...spans)
+      const width = heading.clientWidth
+      const gap = document.createElement('span')
+      gap.textContent = separator
+      tile.append(gap)
+      const space = Math.ceil(gap.getBoundingClientRect().width)
+      gap.remove()
+      let used = 0
+      for (const span of spans) {
+        span.style.fontSize = ''
+        const size = Math.ceil(span.getBoundingClientRect().width)
+        if (size > width) span.style.fontSize = width / size + 'em'
+        if (used && used + space + size > width) {
+          span.before(document.createElement('br'))
+          used = 0
+        } else if (used) {
+          span.before(separator)
+          used += space
+        }
+        used += size
+      }
+    })
   }
-  window.onresize()
+  window.onresize = () => {
+    trail.clear()
+    layout()
+    draw(motion.matches ? arrival : elapsed)
+  }
   show(0)
 }
 
@@ -347,18 +431,12 @@ find('#save').onclick = () => {
       ctx.font = 'bold ' + size + 'px system-ui'
       const lines = ['']
       const fits = s => ctx.measureText(s).width <= width
-      for (const word of text.split(/\s+/)) {
-        const next = (lines.at(-1) + ' ' + word).trim()
-        if (fits(next)) lines[lines.length - 1] = next
-        else if (fits(word)) lines.push(word)
-        else {
-          if (lines.at(-1)) lines.push('')
-          for (const char of word) {
-            if (!fits(lines.at(-1) + char)) lines.push('')
-            lines[lines.length - 1] += char
-            if (lines.length > limit) break
-          }
-        }
+      const labels = Array.isArray(text)
+      for (const word of labels ? text : text.split(/ +/)) {
+        const last = lines.at(-1)
+        const next = last ? last + (labels ? separator : ' ') + word : word
+        if (last && !fits(next)) lines.push(word)
+        else lines[lines.length - 1] = next
         if (lines.length > limit) break
       }
       if (lines.length <= limit && lines.every(fits)) {
@@ -383,7 +461,7 @@ find('#save').onclick = () => {
   document.querySelectorAll('aside').forEach((panel, i) => {
     const x = 290 + i * 500
     tile(x - 240, 380, 480, 370)
-    print(panel.querySelector('span').textContent, x, 600, 430, 38, 6)
+    print([...panel.querySelectorAll('span')].map(s => s.textContent), x, 600, 430, 38, 6)
     ctx.fillStyle = colors[i * 3 + 1]
     print(panel.querySelector('b').textContent, x, 435, 430, 36)
   })
@@ -411,11 +489,32 @@ find('#save').onclick = () => {
 }
 
 function load(json) {
+  const alert = find('[role=alert]')
+  let data
   try {
-    start(JSON.parse(json))
+    data = JSON.parse(json) ?? {}
   } catch {
-    find('[role=alert]').textContent = 'Invalid JSON. Paste the full story.'
+    alert.textContent = 'Invalid JSON. Paste the full story.'
+    return
   }
+  const missing = []
+  function requireKeys(item, keys, prefix = '') {
+    for (const key of keys) if (!text(item?.[key])) missing.push(prefix + key)
+  }
+  requireKeys(data, ['year', 'title', 'signoff'])
+  if (data.title) requireKeys(data.title, ['name', 'why'], 'title.')
+  for (const key of ['eras', 'themes', 'rapidFire']) {
+    const list = data[key]
+    if (!Array.isArray(list) || !list.length) missing.push(key)
+    else list.forEach((item, i) => {
+      const path = key + '[' + i + ']'
+      if (key === 'eras') requireKeys(item, ['label', 'months', 'line'], path + '.')
+      else if (key === 'themes') requireKeys(item, ['label', 'line'], path + '.')
+      else if (!text(item)) missing.push(path)
+    })
+  }
+  if (missing.length) alert.textContent = 'Missing: ' + missing.join(', ')
+  else start(data)
 }
 find('#start').onclick = () => load(find('textarea').value)
 const json = find('#story').textContent.match(/const YEAR\s*=\s*([\s\S]*)\/\/ END YEAR/)?.[1].trim().replace(/;$/, '')

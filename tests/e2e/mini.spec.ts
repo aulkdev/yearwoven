@@ -32,14 +32,13 @@ test('standalone mini plays every card with literal text and saves a square PNG'
     if (text !== year.signoff) await page.keyboard.press('ArrowRight')
   }
   await page.clock.fastForward(2700)
-  const background = await pixels(page)
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Save as PNG' }).click()
   const png = await readFile(await (await download).path())
   expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
   expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1080, 1080])
   expect(requests).toEqual([url])
-  expect(await pixels(page) === background).toBe(true)
+  await expect(page.locator('main p')).toHaveText(year.signoff)
   await page.keyboard.press('ArrowLeft')
   await expect(page.getByText('Repeat', { exact: true })).toBeVisible()
 })
@@ -48,9 +47,13 @@ test('empty mini accepts pasted JSON, supports retry, autoplay and pause', async
   await page.clock.install()
   await page.goto(pathToFileURL(file).href)
   const input = page.getByRole('textbox')
-  await input.fill('{}')
+  await input.fill(JSON.stringify({ ...year, signoff: undefined, themes: undefined }))
   await page.getByRole('button', { name: 'Start' }).click()
-  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText('Missing: signoff, themes')
+  await input.fill(JSON.stringify({ ...year, title: {}, eras: [{ label: 'Planting' }], themes: [{}] }))
+  await page.getByText('Start').click()
+  await expect(page.getByRole('alert')).toHaveText(
+    'Missing: title.name, title.why, eras[0].months, eras[0].line, themes[0].label, themes[0].line')
   await input.fill(JSON.stringify(year))
   await page.getByRole('button', { name: 'Start' }).click()
   await expect(input).toBeHidden()
@@ -66,7 +69,7 @@ test('bad embedded YEAR explains how to recover above the paste box', async ({ p
   const html = await readFile(file, 'utf8')
   await page.setContent(html.replace('{ /* AI fills this */ }', '{"year": 2026,}'))
   const alert = page.getByRole('alert')
-  await expect(alert).toContainText(/invalid JSON.*paste/i, { timeout: 1000 })
+  await expect(alert).toHaveText('Invalid JSON. Paste the full story.', { timeout: 1000 })
   expect((await alert.boundingBox())!.height).toBeLessThan(30)
   expect((await alert.boundingBox())!.y).toBeLessThan((await page.getByRole('textbox').boundingBox())!.y)
   await page.getByRole('textbox').fill(JSON.stringify(year))
@@ -94,13 +97,18 @@ test('sandboxed summary offers a saveable image with wrapped, measured text', as
   const html = await readFile(file, 'utf8')
   const theme = 'W'.repeat(60)
   const story = { ...year, title: { ...year.title, name: title }, signoff,
-    themes: year.themes.map((t, i) => i ? t : { ...t, label: theme }) }
+    eras: [...year.eras, { ...year.eras[0], label: 'Local models' }],
+    themes: [theme, 'Sketches', 'Local models'].map(label => ({ label, line: 'Keep going.' })) }
   await page.setContent('<iframe sandbox="allow-scripts" style="border:0;width:340px;height:610px"></iframe>')
   await page.locator('iframe').evaluate((iframe, text) => { iframe.setAttribute('srcdoc', text) },
     html.replace('{ /* AI fills this */ }', () => JSON.stringify(story).replaceAll('<', '\\u003c')))
   const frame = page.frameLocator('iframe')
   await expect(frame.locator('main')).toBeVisible()
-  for (let i = 0; i < 9; i++) await frame.getByRole('button', { name: 'Next' }).click()
+  for (let i = 0; i < 10; i++) await frame.getByRole('button', { name: 'Next' }).click()
+  const label = frame.locator('aside').first().locator('span').filter({ hasText: 'Local models' })
+  await expect(label).toHaveCSS('white-space', 'nowrap')
+  expect(await label.evaluate(span => span.getClientRects().length)).toBe(1)
+  expect(await frame.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(340)
   const save = frame.getByText('Save as PNG')
   type Line = { text: string; width: number; x: number; y: number; squeezed: boolean }
   await save.evaluate(button => {
@@ -121,10 +129,12 @@ test('sandboxed summary offers a saveable image with wrapped, measured text', as
   expect.soft(lines.slice(3, 5).map(l => l.text).join(' ')).toBe(signoff)
   const panels = lines.filter(l => l.x !== 540)
   expect(panels.every(l => l.width <= 430 && l.y > 380 && l.y < 750)).toBe(true)
-  expect(panels.filter(l => l.x < 540).map(l => l.text)).toEqual(expect.arrayContaining(['Eras', 'New shoots']))
+  expect(panels.filter(l => l.x < 540).map(l => l.text)).toEqual(expect.arrayContaining(['Eras', 'New shoots', 'Local models']))
   const themes = panels.filter(l => l.x > 540).map(l => l.text).join('')
   expect(themes).toContain('Themes')
   expect(themes).toContain(theme)
+  expect(themes).toContain('Sketches · Local models')
+  expect(panels.some(l => l.text.trim().startsWith('·'))).toBe(false)
   expect(new Set(lines.map(l => [l.x, l.y].join())).size).toBe(lines.length)
   const dialog = frame.getByRole('dialog')
   await expect(dialog).toContainText('Right-click or long-press to save', { timeout: 1000 })
@@ -138,6 +148,10 @@ test('sandboxed summary offers a saveable image with wrapped, measured text', as
 async function openStory(page: Page) {
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'))
+  await pasteStory(page)
+}
+
+async function pasteStory(page: Page, story: object = year) {
   await page.goto(pathToFileURL(file).href)
   await page.evaluate(() => {
     const schedule = window.requestAnimationFrame.bind(window)
@@ -147,30 +161,34 @@ async function openStory(page: Page) {
       callback(time)
     })
   })
-  await page.getByRole('textbox').fill(JSON.stringify(year))
+  await page.getByRole('textbox').fill(JSON.stringify(story))
   await page.getByText('Start').click()
 }
 
 const frames = (page: Page) => page.locator('body').getAttribute('data-frames')
-const pixels = (page: Page) => page.locator('canvas').evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL())
+function hash(page: Page) {
+  return page.locator('canvas').evaluate(async element => {
+    const canvas = element as HTMLCanvasElement
+    const bytes = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join()
+  })
+}
 
 test('weave resolves once per card, then breathes behind the typed headline and fading detail', async ({ page }) => {
   await openStory(page)
-  const start = await pixels(page)
+  const start = await hash(page)
   await page.clock.runFor(450)
-  const middle = await pixels(page)
-  expect(middle !== start).toBe(true)
+  const middle = await hash(page)
+  expect(middle).not.toBe(start)
   await page.clock.fastForward(2250)
-  const settled = await pixels(page)
-  expect(settled !== middle).toBe(true)
-  const style = () => page.locator('canvas').getAttribute('style')
-  const still = await style()
+  const settled = await hash(page)
+  expect(settled).not.toBe(middle)
   await page.clock.fastForward(7000)
-  expect(await pixels(page) === settled).toBe(true)
-  expect(await style()).not.toBe(still)
+  expect(await hash(page)).not.toBe(settled)
   expect(await page.locator('h1').textContent()).toBe('2026')
-  await page.getByRole('main').click()
-  expect(await pixels(page) === start).toBe(true)
+  // A mouse click would also add a ripple to the otherwise blank first frame.
+  await page.keyboard.press('ArrowRight')
+  expect(await hash(page)).toBe(start)
   const detail = page.locator('main p').first()
   await page.clock.runFor(170)
   expect(await page.locator('h1').textContent()).toBe('The G')
@@ -181,7 +199,7 @@ test('weave resolves once per card, then breathes behind the typed headline and 
   expect(opacity).toBeGreaterThan(0)
   expect(opacity).toBeLessThan(1)
   await page.clock.fastForward(2300)
-  expect(await pixels(page) === settled).toBe(true)
+  expect(await hash(page)).not.toBe(settled)
   await expect(detail).toHaveCSS('opacity', '1')
 })
 
@@ -212,11 +230,11 @@ test('cover tap starts playback, navigation resets holds and rapid fire stops on
   await page.clock.fastForward(4600)
   expect(await label.textContent()).toContain('2026')
   await page.clock.fastForward(2700)
-  const end = await pixels(page)
+  const end = await hash(page)
   const count = await frames(page)
   await page.clock.fastForward(10000)
-  expect(await frames(page)).toBe(count)
-  expect(await pixels(page) === end).toBe(true)
+  expect(await frames(page)).not.toBe(count)
+  expect(await hash(page)).not.toBe(end)
   await expect(page.getByText('Replay')).toBeVisible()
 })
 
@@ -229,12 +247,12 @@ test('hidden time does not consume the hold or run animation frames', async ({ p
     document.dispatchEvent(new Event('visibilitychange'))
   }, hidden)
   await hide(true)
-  const before = await pixels(page)
+  const before = await hash(page)
   const count = await frames(page)
   expect(Number(count)).toBeGreaterThan(0)
   await page.clock.fastForward(10000)
   expect(await frames(page)).toBe(count)
-  expect(await pixels(page) === before).toBe(true)
+  expect(await hash(page)).toBe(before)
   await hide(false)
   await page.clock.fastForward(5800)
   expect(await page.locator('small').textContent()).toBe('My year with AI')
@@ -245,12 +263,14 @@ test('hidden time does not consume the hold or run animation frames', async ({ p
 test('reduced motion is immediately complete and stays manual', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await openStory(page)
-  const cover = await pixels(page)
+  const cover = await hash(page)
   expect(await page.locator('h1').textContent()).toBe('2026')
   await page.getByRole('main').click()
   expect(await page.locator('h1').textContent()).toBe(year.title.name)
   await expect(page.locator('main p').first()).toHaveCSS('opacity', '1')
   await expect(page.getByRole('button', { name: 'Play' })).toBeHidden()
+  const title = await hash(page)
+  expect(title).not.toBe(cover)
   // A redundant repaint can produce identical pixels. Check for both.
   await page.locator('canvas').evaluate(canvas => {
     const ctx = (canvas as HTMLCanvasElement).getContext('2d')!
@@ -263,25 +283,25 @@ test('reduced motion is immediately complete and stays manual', async ({ page })
   await page.mouse.move(160, 160)
   await page.clock.runFor(250)
   expect(await page.locator('canvas').getAttribute('data-repaint')).toBeNull()
-  expect(await pixels(page) === cover).toBe(true)
+  expect(await hash(page)).toBe(title)
   await page.clock.fastForward(20000)
   await expect(page.locator('nav')).toHaveCSS('opacity', '1')
   expect(await page.locator('h1').textContent()).toBe(year.title.name)
   expect(await frames(page)).toBeNull()
-  expect(await pixels(page) === cover).toBe(true)
+  expect(await hash(page)).toBe(title)
 })
 
 test('switching to reduced motion clears an in-flight ripple and stops playback', async ({ page }) => {
   await openStory(page)
   await page.locator('#play').press('Enter')
-  await page.clock.fastForward(2700)
-  const still = await pixels(page)
+  await page.clock.fastForward(2600)
+  const still = await hash(page)
   await page.mouse.move(260, 155)
   await page.clock.runFor(160)
-  expect(await pixels(page) !== still).toBe(true)
+  expect(await hash(page)).not.toBe(still)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(page.locator('#play')).toBeHidden()
-  expect(await pixels(page) === still).toBe(true)
+  expect(await hash(page)).toBe(still)
   const count = await frames(page)
   await page.clock.fastForward(7000)
   expect(await frames(page)).toBe(count)
@@ -312,7 +332,7 @@ test('Play updates the cover hint and resumes the remaining hold after a pause',
   await play.press('Space')
   const count = await frames(page)
   await page.clock.fastForward(10000)
-  expect(await frames(page)).toBe(count)
+  expect(await frames(page)).not.toBe(count)
   expect(await page.locator('main p').first().textContent()).toBe('Tap to play')
   await play.press('Enter')
   await page.clock.fastForward(3100)
@@ -331,31 +351,58 @@ function patch(page: Page, x: number, y: number) {
   }, [x, y])
 }
 
+// Replay the same timestamps without input so drift and arrival noise cancel.
 for (const state of ['playing', 'paused']) {
-  test(`pointer ripples locally while ${state} and settles without another move`, async ({ page }) => {
+  test(`pointer strength stays constant during arrival and hold while ${state}`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 540 })
     await openStory(page)
-    await page.locator('#play').press('Enter')
-    await page.clock.fastForward(2700)
-    if (state === 'paused') await page.locator('#play').press('Enter')
-    const near = () => patch(page, 260, 155)
-    const edge = () => patch(page, 380, 155)
-    const far = () => patch(page, 980, 155)
-    const before = await near()
-    const outer = await edge()
-    const distant = await far()
-    await page.mouse.move(260, 155)
-    await page.clock.runFor(160)
-    const crest = await near()
-    expect(crest.light).toBeGreaterThan(before.light)
-    // The viewer doubles the radius from 80 to 160 CSS pixels while paused.
-    expect((await edge()).pixels !== outer.pixels).toBe(state === 'paused')
-    await page.clock.runFor(180)
-    expect((await near()).pixels !== crest.pixels).toBe(true)
-    expect((await far()).pixels === distant.pixels).toBe(true)
-    await page.clock.fastForward(1800)
-    expect((await near()).pixels === before.pixels).toBe(true)
+    const sample = async (ms: number, move: boolean) => {
+      await pasteStory(page)
+      if (state === 'playing') await page.locator('#play').press('Enter')
+      await page.clock.fastForward(ms - 160)
+      if (move) await page.mouse.move(260, 155)
+      await page.clock.fastForward(160)
+      const near = await patch(page, 260, 155)
+      const edge = await patch(page, 380, 155)
+      const far = await patch(page, 650, 155)
+      await page.clock.fastForward(1200)
+      return { near, edge, far, cooled: await patch(page, 260, 155) }
+    }
+    const strengths = []
+    for (const ms of [300, 4000]) {
+      const idle = await sample(ms, false)
+      const crest = await sample(ms, true)
+      expect(crest.near.light - idle.near.light).toBeGreaterThan(100_000)
+      expect(crest.edge.pixels !== idle.edge.pixels).toBe(state === 'paused')
+      expect(crest.far.pixels === idle.far.pixels).toBe(true)
+      expect(crest.cooled.pixels === idle.cooled.pixels).toBe(true)
+      strengths.push(crest.near.light - idle.near.light)
+    }
+    expect(Math.abs(strengths[1] / strengths[0] - 1), strengths.join(' vs ')).toBeLessThanOrEqual(.15)
   })
 }
+
+test('rapid pointer motion leaves a short glowing trail', async ({ page }) => {
+  await openStory(page)
+  const sample = async (move: boolean) => {
+    await page.clock.fastForward(3000)
+    if (move) {
+      await page.mouse.move(210, 150)
+      await page.mouse.move(670, 150, { steps: 24 })
+    }
+    await page.clock.fastForward(100)
+    const trail = await patch(page, 210, 150)
+    const tip = await patch(page, 670, 150)
+    await page.clock.fastForward(1200)
+    return { trail, tip, cooled: await patch(page, 210, 150) }
+  }
+  const idle = await sample(false)
+  await pasteStory(page)
+  const sweep = await sample(true)
+  expect(sweep.trail.light).toBeGreaterThan(idle.trail.light + 100_000)
+  expect(sweep.tip.light).toBeGreaterThan(idle.tip.light)
+  expect(sweep.cooled.pixels === idle.cooled.pixels).toBe(true)
+})
 
 test('each arrival draws noise glyphs then resolves to the ramp', async ({ page }) => {
   await openStory(page)
@@ -449,11 +496,75 @@ test.describe('touch', () => {
     for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowRight')
     await page.clock.fastForward(2700)
     const near = () => patch(page, 90, 90)
-    const before = await near()
-    await page.touchscreen.tap(90, 90)
-    await page.clock.runFor(160)
-    expect((await near()).pixels !== before.pixels).toBe(true)
+    await page.clock.fastForward(160)
+    const idle = await near()
     await page.clock.fastForward(1800)
-    expect((await near()).pixels === before.pixels).toBe(true)
+    const cooled = await near()
+    await pasteStory(page)
+    for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowRight')
+    await page.clock.fastForward(2700)
+    await page.touchscreen.tap(90, 90)
+    await page.clock.fastForward(160)
+    expect((await near()).light).toBeGreaterThan(idle.light)
+    await page.clock.fastForward(1800)
+    expect((await near()).pixels === cooled.pixels).toBe(true)
   })
+})
+
+const defaults = { motif: 'weave', palette: 'dawn', energy: 'lively' }
+
+test('each motif has distinct pixels and keeps drifting on hold', async ({ page }) => {
+  await page.setViewportSize({ width: 540, height: 540 })
+  await openStory(page)
+  const hashes = new Set<string>()
+  for (const motif of ['weave', 'tide', 'rings', 'rain', 'bloom', 'grid']) {
+    await pasteStory(page, { ...year, style: { ...defaults, motif } })
+    await page.clock.fastForward(3100)
+    const first = await hash(page)
+    hashes.add(first)
+    await page.clock.fastForward(900)
+    expect(await hash(page), motif).not.toBe(first)
+  }
+  expect(hashes.size).toBe(6)
+})
+
+test('card index and text each change the field and revisiting restores it', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openStory(page)
+  const rapid = async (line: string) => {
+    await pasteStory(page, { ...year, rapidFire: [line, line] })
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight')
+    return hash(page)
+  }
+  const first = await rapid('Water')
+  await page.keyboard.press('ArrowRight')
+  expect(await hash(page)).not.toBe(first)
+  await page.keyboard.press('ArrowLeft')
+  expect(await hash(page)).toBe(first)
+  expect(await rapid('Repeat')).not.toBe(first)
+})
+
+test('palettes and energy change the art, malformed styles restore the defaults', async ({ page }) => {
+  await page.setViewportSize({ width: 540, height: 540 })
+  await openStory(page)
+  const render = async (style?: unknown) => {
+    await pasteStory(page, { ...year, style })
+    await page.clock.fastForward(4000)
+    return hash(page)
+  }
+  const original = await render()
+  expect(await render(defaults)).toBe(original)
+  const palettes = new Set<string>()
+  for (const palette of ['dawn', 'ocean', 'forest', 'neon', 'ember', 'mono']) {
+    palettes.add(await render({ ...defaults, palette }))
+    const inks = await page.locator('#track i').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).color))
+    expect(new Set(inks).size).toBe(8)
+  }
+  expect(palettes.size).toBe(6)
+  expect(await render({ ...defaults, energy: 'calm' })).not.toBe(original)
+  for (const style of [
+    null, { motif: 'grid' }, { ...defaults, motif: 'constructor', palette: 'neon' },
+    { ...defaults, motif: 'grid', extra: 'script' }, { ...defaults, palette: ['ocean'] },
+    { ...defaults, motif: 'rain', energy: 'fast' },
+  ]) expect(await render(style)).toBe(original)
 })
