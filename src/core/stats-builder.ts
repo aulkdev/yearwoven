@@ -1,0 +1,160 @@
+import { phraseKeys } from './phrases.js'
+import { localClock } from './time.js'
+import type { ActivityEvent, Coverage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, SourceId, Tokens } from './types.js'
+
+const hours = (): number[] => Array(24).fill(0)
+export const emptyTokens = (): Tokens => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 })
+
+export function addTokens(target: Tokens, delta: Tokens) {
+  target.input += delta.input
+  target.output += delta.output
+  target.cacheWrite += delta.cacheWrite
+  target.cacheRead += delta.cacheRead
+}
+
+function newDay(): DayAgg {
+  return {
+    prompts: 0, assistant: 0, tools: 0, interrupts: 0, sessions: [], minutes: 0,
+    tokens: emptyTokens(), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
+  }
+}
+
+function newProject(): ProjectAgg {
+  return {
+    sessions: [], days: [], prompts: 0, tools: 0, commitKeys: [], added: 0, deleted: 0,
+    hours: hours(), tokensByModel: Object.create(null),
+  }
+}
+
+export class StatsBuilder {
+  private readonly clock: ReturnType<typeof localClock>
+  private readonly raw: RawAggregates
+  private readonly times = new Map<string, number[]>()
+  private readonly messages = new Set<string>()
+  private readonly commits = new Set<string>()
+  private readonly members = new Map<string[], Set<string>>()
+  private readonly tokensBySource: Partial<Record<SourceId, Record<string, Tokens>>> = {}
+
+  constructor(year: number, timeZone: string) {
+    this.clock = localClock(timeZone)
+    // Model, project, session and tool names are arbitrary keys from local data.
+    this.raw = {
+      year, timeZone, days: {}, hours: hours(), sessions: Object.create(null),
+      projects: Object.create(null), models: Object.create(null), tools: Object.create(null),
+      tokensBySource: this.tokensBySource, coverage: {}, warnings: [],
+      phrases: { thanks: 0, please: 0, sorry: 0, wait: 0, perfect: 0, wtf: 0, lgtm: 0, again: 0 },
+    }
+  }
+
+  setCoverage(source: SourceId, coverage: Coverage): void {
+    this.raw.coverage[source] = { ...coverage }
+  }
+
+  warn(msg: string): void {
+    this.raw.warnings.push(msg)
+  }
+
+  private include(list: string[], key: string) {
+    let seen = this.members.get(list)
+    if (!seen) this.members.set(list, seen = new Set())
+    if (seen.has(key)) return
+    seen.add(key)
+    list.push(key)
+  }
+
+  add(e: ActivityEvent): void {
+    const { date, hour } = this.clock(e.ts)
+    const raw = this.raw
+    if (!date.startsWith(`${raw.year}-`)) return
+
+    if (e.kind === 'commit') {
+      if (!e.commit || this.commits.has(e.commit.key)) return
+      this.commits.add(e.commit.key)
+      const project = raw.projects[e.project ?? 'unknown'] ??= newProject()
+      project.commitKeys.push(e.commit.key)
+      project.added += e.commit.added
+      project.deleted += e.commit.deleted
+      return
+    }
+
+    if (e.kind === 'assistant' && e.messageKey !== undefined) {
+      const key = e.source + ':' + e.messageKey
+      if (this.messages.has(key)) return
+      this.messages.add(key)
+    }
+
+    const { sessionKey, ts, source } = e
+    const day = raw.days[date] ??= newDay()
+    const session: SessionAgg = raw.sessions[sessionKey] ??= { source, first: ts, last: ts, prompts: 0, tools: 0 }
+    session.first = Math.min(session.first, ts)
+    session.last = Math.max(session.last, ts)
+    if (e.project !== undefined) session.project ??= e.project
+    let times = this.times.get(sessionKey)
+    if (!times) this.times.set(sessionKey, times = [])
+    times.push(ts)
+    this.include(day.sessions, sessionKey)
+
+    const project = e.project === undefined ? undefined : (raw.projects[e.project] ??= newProject())
+    if (project) this.include(project.sessions, sessionKey)
+
+    switch (e.kind) {
+      case 'prompt':
+        day.prompts++
+        day.bySource[source]++
+        if (hour < 5) day.midnightPrompt = true
+        raw.hours[hour]++
+        session.prompts++
+        if (project) {
+          this.include(project.days, date)
+          project.prompts++
+          project.hours[hour]++
+        }
+        if (e.phraseHits) {
+          for (const key of phraseKeys) raw.phrases[key] += e.phraseHits[key] ?? 0
+        }
+        break
+      case 'tool': {
+        const name = e.tool ?? 'other'
+        raw.tools[name] = (raw.tools[name] ?? 0) + 1
+        day.tools++
+        session.tools++
+        if (project) project.tools++
+        break
+      }
+      case 'interrupt':
+        day.interrupts++
+        break
+      case 'assistant': {
+        day.assistant++
+        if (!e.model && !e.tokens) break
+        const model = e.model ?? 'unknown'
+        const usage = raw.models[model] ??= { ...emptyTokens(), messages: 0 }
+        usage.messages++
+        if (!e.tokens) break
+        addTokens(usage, e.tokens)
+        addTokens(day.tokens, e.tokens)
+        const sourceModels = this.tokensBySource[source] ??= Object.create(null)
+        addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
+        if (project) addTokens(project.tokensByModel[model] ??= emptyTokens(), e.tokens)
+        break
+      }
+    }
+  }
+
+  result(): RawAggregates {
+    for (const day of Object.values(this.raw.days)) day.minutes = 0
+    for (const [key, times] of this.times) {
+      times.sort((a, b) => a - b)
+      let active = 0
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i] - times[i - 1]
+        if (gap === 0 || gap > 30 * 60000) continue
+        active += gap
+        // Attribute a gap crossing midnight to the date of the later event.
+        this.raw.days[this.clock(times[i]).date].minutes += gap / 60000
+      }
+      this.raw.sessions[key].minutes = active / 60000
+    }
+    return this.raw
+  }
+}

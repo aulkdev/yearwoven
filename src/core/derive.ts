@@ -1,0 +1,179 @@
+import { computeBadges } from './badges.js'
+import { costUsd, priceFor, type PricingTable } from './pricing.js'
+import { addTokens, emptyTokens } from './stats-builder.js'
+import { calendar } from './time.js'
+import type { RawAggregates, SourceId, Stats, Tokens, ToolCategory } from './types.js'
+
+const sources: SourceId[] = ['claude-code', 'codex', 'claude-web', 'chatgpt']
+const families: [RegExp, string][] = [
+  [/^claude-opus/i, 'claude-opus'],
+  [/^claude-sonnet/i, 'claude-sonnet'],
+  [/^claude-haiku/i, 'claude-haiku'],
+  [/^claude-fable/i, 'claude-fable'],
+  [/^gpt-.*-sol/i, 'gpt-sol'],
+  [/^gpt-.*-astra/i, 'gpt-astra'],
+  [/^gpt-/i, 'gpt'],
+  [/^o/i, 'o'],
+]
+
+const categories = new Map<string, ToolCategory>([
+  ['Edit', 'edit'], ['Write', 'edit'], ['MultiEdit', 'edit'], ['apply_patch', 'edit'],
+  ['Read', 'read'], ['Grep', 'search'], ['Glob', 'search'],
+  ['Bash', 'shell'], ['shell', 'shell'], ['exec_command', 'shell'],
+  ['WebFetch', 'web'], ['WebSearch', 'web'], ['web_search', 'web'],
+  ['Agent', 'agent'], ['Task', 'agent'],
+])
+
+function peak(hours: number[], width: number): number {
+  const sums = hours.map((value, i) => {
+    for (let j = 1; j < width; j++) value += hours[(i + j) % 24]
+    return value
+  })
+  return sums.indexOf(Math.max(...sums))
+}
+
+function costs(raw: RawAggregates, table: PricingTable): Stats['cost'] {
+  const cost: Stats['cost'] = {
+    usd: 0, asOf: table.asOf, unpriced: [], byModel: Object.create(null),
+    byProject: Object.create(null), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
+  }
+  const prices = new Map(Object.keys(raw.models).map(name => [name, priceFor(name, table)]))
+  function subtotal(models: Record<string, Tokens>) {
+    let usd = 0
+    for (const [name, tokens] of Object.entries(models)) {
+      const price = prices.get(name)
+      if (price) usd += costUsd(tokens, price)
+    }
+    return usd
+  }
+  for (const [name, price] of prices) {
+    if (!price) cost.unpriced.push(name)
+    else {
+      cost.byModel[name] = costUsd(raw.models[name], price)
+      cost.usd += cost.byModel[name]
+    }
+  }
+  for (const source of sources) cost.bySource[source] = subtotal(raw.tokensBySource?.[source] ?? {})
+  for (const [label, project] of Object.entries(raw.projects))
+    cost.byProject[label] = subtotal(project.tokensByModel)
+  return cost
+}
+
+function usage(raw: RawAggregates) {
+  const tokens = { ...emptyTokens(), total: 0 }
+  const models = Object.entries(raw.models).map(([name, { messages, ...counts }]) => {
+    addTokens(tokens, counts)
+    const family = families.find(([pattern]) => pattern.test(name))?.[1] ?? 'other'
+    return { name, family, tokens: counts, messages }
+  })
+  tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite
+  const toolCategories: Stats['toolCategories'] = {
+    edit: 0, read: 0, search: 0, shell: 0, web: 0, agent: 0, other: 0,
+  }
+  for (const [name, count] of Object.entries(raw.tools))
+    toolCategories[categories.get(name) ?? 'other'] += count
+  return { tokens, models, toolCategories }
+}
+
+function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
+  function window(days: string[]) {
+    const sessions = new Set<string>()
+    let minutes = 0, prompts = 0, tools = 0, interrupts = 0
+    for (const date of days) {
+      const day = raw.days[date]
+      if (!day) continue
+      for (const key of day.sessions) sessions.add(key)
+      minutes += day.minutes
+      prompts += day.prompts
+      tools += day.tools
+      interrupts += day.interrupts
+    }
+    return {
+      sessionMinutes: sessions.size ? minutes / sessions.size : 0,
+      autonomy: prompts ? tools / prompts : 0,
+      interruptsPerSession: sessions.size ? interrupts / sessions.size : 0,
+    }
+  }
+  const early = window(dates.slice(0, 90))
+  const late = window(dates.slice(-90))
+  return {
+    sessionMinutes: { early: early.sessionMinutes, late: late.sessionMinutes },
+    autonomy: { early: early.autonomy, late: late.autonomy },
+    interruptsPerSession: { early: early.interruptsPerSession, late: late.interruptsPerSession },
+  }
+}
+
+function activity(raw: RawAggregates) {
+  const dates = calendar(raw.year)
+  const observed = Object.keys(raw.days).sort()
+  const coverage = Object.values(raw.coverage)
+  const covered = coverage.length
+    ? dates.filter(date => coverage.some(c => c.from <= date && date <= c.to))
+    : dates.filter(date => date >= observed[0] && date <= observed[observed.length - 1])
+  const daily = dates.map(date => raw.days[date]?.prompts ?? 0)
+  const months: number[] = Array(12).fill(0)
+  let activeDays = 0, midnightDays = 0, prompts = 0, toolCalls = 0, interrupts = 0
+  let run = 0, currentStreak = 0
+  let longestStreak = { days: 0, from: '', to: '' }
+  let biggestDay = { date: '', prompts: 0, minutes: 0 }
+  const bySource = Object.fromEntries(sources.map(source =>
+    [source, { prompts: 0, sessions: 0, share: 0 }])) as Stats['bySource']
+
+  for (const [i, date] of dates.entries()) {
+    const day = raw.days[date]
+    if (day) {
+      prompts += day.prompts
+      toolCalls += day.tools
+      interrupts += day.interrupts
+      if (day.midnightPrompt) midnightDays++
+      for (const source of sources) bySource[source].prompts += day.bySource[source]
+      if (day.prompts > biggestDay.prompts)
+        biggestDay = { date, prompts: day.prompts, minutes: day.minutes }
+    }
+    if (daily[i]) {
+      activeDays++
+      months[Number(date.slice(5, 7)) - 1] += daily[i]
+      run++
+      if (run > longestStreak.days)
+        longestStreak = { days: run, from: dates[i - run + 1], to: date }
+    } else run = 0
+    if (date === covered.at(-1)) currentStreak = run
+  }
+
+  let longestSession: Stats['longestSession'] = { minutes: 0, prompts: 0 }
+  const sessions = Object.values(raw.sessions)
+  for (const { source, minutes = 0, prompts, project } of sessions) {
+    bySource[source].sessions++
+    if (minutes > longestSession.minutes || (minutes === longestSession.minutes && prompts > longestSession.prompts))
+      longestSession = { minutes, prompts, project }
+  }
+  for (const item of Object.values(bySource)) item.share = prompts ? item.prompts / prompts : 0
+  const start = peak(raw.hours, 3)
+  const peakHours: [number, number] = [start, (start + 3) % 24]
+  return {
+    daily, months, activeDays, midnightDays, prompts, toolCalls, interrupts, currentStreak,
+    longestStreak, biggestDay, bySource, sessions: sessions.length, longestSession,
+    hours: raw.hours, peakHours, growth: growth(raw, covered),
+  }
+}
+
+export function derive(raw: RawAggregates, pricing: PricingTable): Stats {
+  const cost = costs(raw, pricing)
+  const commits = { count: 0, added: 0, deleted: 0 }
+  const projects = Object.entries(raw.projects).map(([label, p]) => {
+    commits.count += p.commitKeys.length
+    commits.added += p.added
+    commits.deleted += p.deleted
+    return {
+      label, sessions: p.sessions.length, activeDays: p.days.length, prompts: p.prompts,
+      commits: p.commitKeys.length, added: p.added, deleted: p.deleted,
+      peakHour: peak(p.hours, 1), costUsd: cost.byProject[label],
+    }
+  }).sort((a, b) => b.activeDays - a.activeDays)
+  const stats: Stats = {
+    ...activity(raw), ...usage(raw), projects, commits, cost,
+    phrases: raw.phrases, coverage: raw.coverage, badges: [],
+  }
+  stats.badges = computeBadges(stats)
+  return stats
+}
