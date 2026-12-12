@@ -74,13 +74,15 @@ For counts alone, skip all digest commands here and transfer only stats. Use a d
 
 Ask “Would you like to include chats from claude.ai or ChatGPT?” If yes, walk them through Settings → Privacy (Claude) or Data controls (ChatGPT) → Export data. Have them download the ZIP from the email and tell you its local path. Leave it zipped.
 
-Run `collect --import <zip>` here with the actual path quoted. This collects local activity again and adds web activity to the same `stats.json`. Repeat `--import` in the same command for more ZIPs.
+Run `collect --import <zip|json>` here with the actual path quoted. This collects local activity again and adds web activity to the same `stats.json`. Repeat `--import` for additional exports. A bare `conversations.json` works too.
 
 ```sh
 npx -y github:aulkdev/yearwoven collect --import "export.zip" --out stats.json
 ```
 
-Check the summary for web coverage before saying it worked. If imports are unavailable, tell them and continue with the existing stats. After a successful import, repeat only the stats merge in step 3 if combining computers.
+Check the summary for web coverage before saying it worked. If imports are unavailable, tell them and continue with the existing stats. After a successful import, repeat the stats merge in step 3 if combining computers.
+
+Use the same `--import` arguments on this machine’s `digest` and `apply` commands to include web themes. The digest can include conversation titles and first lines. If you already merged digests, regenerate `digest-local.json` with the imports and repeat the digest merge before step 5.
 
 ## 5. Prepare the story
 
@@ -134,7 +136,7 @@ The viewer tries nearby ports automatically. If it still fails because the port 
 npx -y github:aulkdev/yearwoven build --open --yearbook yearbook.json --port 4174
 ```
 
-Offer to stop the viewer when they finish. Stop the background job or run `kill <pid>` with the verified viewer process ID. If bound to `0.0.0.0`, tell the user to stop it when done and give them the exact stop command for their machine.
+Offer to stop the viewer when they finish. Use the exact `kill <pid>` command printed on the `Viewer running (PID …)` line for this viewer. The background npx process can have a different PID. If bound to `0.0.0.0`, tell the user to stop it when done and give them the exact stop command for their machine.
 
 ## 7. Show how to share
 

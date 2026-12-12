@@ -12,10 +12,6 @@ async function main(argv: string[]) {
       console.log(usage)
       return 0
     case 'collect': {
-      if (args.imports.length) {
-        console.error('imports arrive in a later version')
-        return 2
-      }
       const path = await collect(args)
       if (args.thenBuild) await build({ ...buildDefaults, stats: [path], open: true })
       return 0

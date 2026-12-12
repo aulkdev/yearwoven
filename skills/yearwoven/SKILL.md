@@ -20,7 +20,7 @@ npx -y github:aulkdev/yearwoven collect --out stats-laptop.json
 npx -y github:aulkdev/yearwoven merge stats.json stats-laptop.json --out merged.json
 ```
 
-**4.** Offer claude.ai or ChatGPT exports via Settings → Privacy/Data controls → Export data. Use the emailed ZIP’s local path to add web activity to a fresh local collection. Repeat any stats merge after success.
+**4.** Offer claude.ai or ChatGPT exports via Settings → Privacy/Data controls → Export data. Use the emailed ZIP’s local path to add web activity to a fresh local collection. Repeat any stats merge after success. Pass the same `--import` flags to local `digest` and `apply` for web themes. If you already merged digests, regenerate the local digest with imports and repeat that merge.
 
 ```sh
 npx -y github:aulkdev/yearwoven collect --import "export.zip" --out stats.json
@@ -51,4 +51,4 @@ If startup fails because the port is busy, retry on a free port, preserving the 
 npx -y github:aulkdev/yearwoven build --open --host 0.0.0.0 --port 4174 --yearbook yearbook.json
 ```
 
-**7.** Give the URL with the reachable address and printed port, or the file path. Explain that Public hides names and Reveal shows specifics. Use **Share images** in Public, preview and download. Share only reviewed PNGs. Keep the folder, data files and link private. Offer to delete `digest.json` and `enrichment.json` afterwards.
+**7.** Give the URL with the reachable address and printed port, or the file path. Offer to stop the viewer using the exact `kill <pid>` command printed on its `Viewer running (PID …)` line. Give remote users this command too. Explain that Public hides names and Reveal shows specifics. Use **Share images** in Public, preview and download. Share only reviewed PNGs. Keep the folder, data files and link private. Offer to delete `digest.json` and `enrichment.json` afterwards.

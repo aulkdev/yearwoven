@@ -125,6 +125,7 @@ test('bare invocation collects, serves despite a missing opener, and stops on Ct
     expect((await injected('yearwoven-out')).meta.year).toBe(new Date().getFullYear())
     child.kill('SIGINT')
     expect(await exit).toEqual([0, null])
+    expect(stderr).toContain(`Viewer running (PID ${child.pid}). Stop it with: kill ${child.pid}`)
     expect(stderr).toContain('Could not open a browser')
   } finally {
     if (child.exitCode === null) child.kill()

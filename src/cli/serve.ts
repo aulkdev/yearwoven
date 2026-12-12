@@ -91,6 +91,7 @@ export async function openStory(out: string, host: string, requested: number) {
   const name = network ? 'localhost' : address.includes(':') ? `[${address}]` : address
   const url = `http://${name}:${port}`
   console.log(url)
+  console.error(`Viewer running (PID ${process.pid}). Stop it with: kill ${process.pid}`)
   if (network) console.error('The folder is reachable on your network.')
   if (network || address.startsWith('127.') || address === '::1') openBrowser(url)
 }

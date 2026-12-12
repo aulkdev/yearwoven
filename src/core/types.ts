@@ -23,6 +23,7 @@ export interface ActivityEvent {
   phraseHits?: Partial<Record<PhraseKey, number>>
   commit?: { key: string; added: number; deleted: number }
   text?: string
+  title?: string // first in-year web prompt only, when includeText
 }
 
 export interface Coverage {

@@ -153,8 +153,9 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile:
     year ??= date.getFullYear()
     builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
     builder.add(event)
-    if (event.kind === 'prompt' && event.text && date.getFullYear() === year)
-      samples.add(date.getMonth() + 1, event.source, event.text, event.project)
+    if (event.kind !== 'prompt' || date.getFullYear() !== year) continue
+    if (event.title) samples.add(date.getMonth() + 1, event.source, event.title)
+    if (event.text) samples.add(date.getMonth() + 1, event.source, event.text, event.project)
   }
   const values = builder && statValues(derive(builder.result(), defaultPricing), true)
   return samples.finish(year ?? new Date().getFullYear(), profile, canonicalStatKeys.filter(key => values?.get(key)))

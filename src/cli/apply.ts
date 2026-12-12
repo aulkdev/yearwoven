@@ -5,6 +5,7 @@ import { applyEnrichment, enrichmentLimit, parseEnrichment } from '../core/enric
 import { claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
 import { codexEvents } from '../core/sources/codex.js'
 import { countTopics } from '../core/topics.js'
+import { importEvents } from './imports.js'
 import type { Args } from './args.js'
 import { fromStats } from './build.js'
 import { identities } from './digest.js'
@@ -41,7 +42,7 @@ function hint(reason: string) {
   return 'use broader public wording without identifiers'
 }
 
-export async function apply({ enrichment, stats, out, claudeDir = join(homedir(), '.claude'),
+export async function apply({ enrichment, stats, out, imports, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'apply' }>) {
   const raw = await readEnrichment(enrichment)
   const book = await fromStats(stats)
@@ -61,6 +62,7 @@ export async function apply({ enrichment, stats, out, claudeDir = join(homedir()
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts)
     yield* codexEvents(codexDir, opts)
+    yield* importEvents(imports, () => opts)
   }
   book.enrichment = await countTopics(guarded, events())
 

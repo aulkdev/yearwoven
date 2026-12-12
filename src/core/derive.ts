@@ -37,7 +37,10 @@ function costs(raw: RawAggregates, table: PricingTable): Stats['cost'] {
     usd: 0, asOf: table.asOf, unpriced: [], byModel: Object.create(null),
     byProject: Object.create(null), bySource: { 'claude-code': 0, codex: 0, 'claude-web': 0, chatgpt: 0 },
   }
-  const prices = new Map(Object.keys(raw.models).map(name => [name, priceFor(name, table)]))
+  // Subscription messages identify models but carry no billable usage.
+  const prices = new Map(Object.entries(raw.models)
+    .filter(([, t]) => t.input || t.output || t.cacheRead || t.cacheWrite)
+    .map(([name]) => [name, priceFor(name, table)]))
   function subtotal(models: Record<string, Tokens>) {
     let usd = 0
     for (const [name, tokens] of Object.entries(models)) {

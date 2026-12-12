@@ -2,8 +2,8 @@ export const usage = `Usage:
   yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--import <zip|json>]… [--no-git]
   yearwoven merge <stats… | digests…> [--out <file>]
-  yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
-  yearwoven apply <enrichment.json> [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
+  yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]…
+  yearwoven apply <enrichment.json> [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>] [--import <zip|json>]…
   yearwoven build [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file.
     Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`
@@ -15,8 +15,8 @@ export const buildDefaults = { host: '127.0.0.1', port: 4173 }
 const options = {
   collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--import', '--no-git'],
   merge: ['--out'],
-  digest: ['--profile', '--out', '--year', '--claude-dir', '--codex-dir'],
-  apply: ['--stats', '--out', '--claude-dir', '--codex-dir'],
+  digest: ['--profile', '--out', '--year', '--claude-dir', '--codex-dir', '--import'],
+  apply: ['--stats', '--out', '--claude-dir', '--codex-dir', '--import'],
   build: ['--yearbook', '--stats', '--out', '--open', '--host', '--port'],
 }
 
@@ -55,6 +55,7 @@ export function parseArgs(argv: string[]) {
   const out = get('--out')
   const year = get('--year')
   if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError('Expected a four-digit year')
+  const imports = flags.get('--import') ?? []
   const sources = {
     year: year ? Number(year) : new Date().getFullYear(),
     claudeDir: get('--claude-dir'), codexDir: get('--codex-dir'),
@@ -65,7 +66,7 @@ export function parseArgs(argv: string[]) {
     case 'collect': {
       return {
         command, out, ...sources, thenBuild: !argv.length, noGit: flags.has('--no-git'),
-        gitEmails: flags.get('--git-email') ?? [], imports: flags.get('--import') ?? [],
+        gitEmails: flags.get('--git-email') ?? [], imports,
       } as const
     }
     case 'merge':
@@ -74,11 +75,11 @@ export function parseArgs(argv: string[]) {
     case 'digest': {
       const profile = get('--profile') ?? 'cli'
       if (profile !== 'cli' && profile !== 'web') throw new UsageError('Expected profile cli or web')
-      return { command, out, ...sources, profile } as const
+      return { command, out, ...sources, profile, imports } as const
     }
     case 'apply':
       if (files.length !== 1) throw new UsageError('Expected one enrichment file')
-      return { command, out, enrichment: files[0], stats, claudeDir: sources.claudeDir, codexDir: sources.codexDir } as const
+      return { command, out, enrichment: files[0], stats, imports, claudeDir: sources.claudeDir, codexDir: sources.codexDir } as const
     case 'build': {
       const yearbook = get('--yearbook')
       if (yearbook && stats.length) throw new UsageError('Choose either --yearbook or --stats')

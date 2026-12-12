@@ -5,7 +5,9 @@ import { countSessions } from '../core/derive.js'
 import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
 import { codexCwds, codexEvents } from '../core/sources/codex.js'
 import { gitEvents, resolveProjectRoots } from '../core/sources/git.js'
+import type { SourceId } from '../core/types.js'
 import { StatsBuilder } from '../core/stats-builder.js'
+import { importEvents } from './imports.js'
 import type { Args } from './args.js'
 import { saveStats } from './paths.js'
 
@@ -30,7 +32,7 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   const roots = args.noGit ? undefined : await resolveProjectRoots([
     ...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year),
   ], labels)
-  const options = (source: 'claude-code' | 'codex'): SourceOpts => ({
+  const options = (source: SourceId): SourceOpts => ({
     year, labels,
     onWarn: message => builder.warn(message),
     onCoverage: coverage => builder.setCoverage(source, coverage),
@@ -38,6 +40,7 @@ export async function collect(args: Extract<Args, { command: 'collect' }>) {
   })
   for await (const event of claudeCodeEvents(claudeDir, options('claude-code'))) builder.add(event)
   for await (const event of codexEvents(codexDir, options('codex'))) builder.add(event)
+  for await (const event of importEvents(args.imports, options)) builder.add(event)
   if (roots) {
     for await (const event of gitEvents(roots, args.gitEmails, options('claude-code'))) builder.add(event)
   }

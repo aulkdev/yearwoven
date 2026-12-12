@@ -7,6 +7,7 @@ import { buildDigest, type Digest } from '../core/digest.js'
 import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
 import { codexCwds, codexEvents } from '../core/sources/codex.js'
 import { gitEvents, resolveProjectRoots } from '../core/sources/git.js'
+import { importEvents } from './imports.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
@@ -40,7 +41,7 @@ export async function saveDigest(file: Digest, out?: string) {
   console.error('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
 }
 
-export async function digest({ year, profile, out, claudeDir = join(homedir(), '.claude'),
+export async function digest({ year, profile, out, imports, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
   const roots = await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
@@ -49,6 +50,7 @@ export async function digest({ year, profile, out, claudeDir = join(homedir(), '
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts)
     yield* codexEvents(codexDir, opts)
+    yield* importEvents(imports, () => opts)
     yield* gitEvents(roots, [], opts)
   }
   const file = await buildDigest(events(), profile, year, { year, redact: await identities() })
