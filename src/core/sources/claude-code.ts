@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { countPhrases } from '../phrases.js'
@@ -26,15 +26,15 @@ async function* transcripts(dir: string): AsyncGenerator<string> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) yield* transcripts(path)
-    else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path
+    else if (entry.name.endsWith('.jsonl') && (entry.isFile() || await isSource(path))) yield path
   }
 }
 
 // Only open regular files in the three source locations. Missing sources are optional.
 async function isSource(path: string, directory = false) {
   try {
-    const stat = await lstat(path)
-    return directory ? stat.isDirectory() : stat.isFile()
+    const info = await stat(path)
+    return directory ? info.isDirectory() : info.isFile()
   } catch (error) {
     if (isRow(error) && error.code === 'ENOENT') return false
     throw error
@@ -107,19 +107,21 @@ function* assistantEvents(base: Base, message: Row, messages: Set<string>, tools
 
 function splitTokens(total: number, usage: unknown): Tokens {
   const model: Row = isRow(usage) ? usage : {}
-  const weights = [
-    model.inputTokens, model.outputTokens, model.cacheCreationInputTokens, model.cacheReadInputTokens,
-  ].map(count)
-  const sum = weights.reduce((a, b) => a + b)
-  // Without a ratio, retain the daily total in input. Round cumulative shares so no tokens disappear.
+  const inputWeight = count(model.inputTokens)
+  const sum = inputWeight + count(model.outputTokens)
+  // Daily totals cover input + output only. Estimate cache usage separately.
   if (!sum) return { input: total, output: 0, cacheWrite: 0, cacheRead: 0 }
-  const input = Math.round(total * weights[0] / sum)
-  const uncached = Math.round(total * (weights[0] + weights[1]) / sum)
-  const cacheRead = total - Math.round(total * (sum - weights[3]) / sum)
-  return { input, output: uncached - input, cacheWrite: total - uncached - cacheRead, cacheRead }
+  const input = Math.round(total * inputWeight / sum)
+  return {
+    input, output: total - input,
+    cacheWrite: Math.round(total * count(model.cacheCreationInputTokens) / sum),
+    cacheRead: Math.round(total * count(model.cacheReadInputTokens) / sum),
+  }
 }
 
-async function* cacheEvents(dir: string, opts: SourceOpts, covered: Set<string>): AsyncGenerator<ActivityEvent> {
+async function* cacheEvents(
+  dir: string, opts: SourceOpts, transcriptDates: ReadonlySet<string>, covered: Set<string>,
+): AsyncGenerator<ActivityEvent> {
   const path = join(dir, 'stats-cache.json')
   if (!await isSource(path)) return
   let cache: unknown
@@ -131,7 +133,7 @@ async function* cacheEvents(dir: string, opts: SourceOpts, covered: Set<string>)
   }
   if (!isRow(cache)) return
   const usage: Row = isRow(cache.modelUsage) ? cache.modelUsage : {}
-  const available = new Set(calendar(opts.year).filter(date => !covered.has(date)))
+  const available = new Set(calendar(opts.year).filter(date => !transcriptDates.has(date)))
   function* days(rows: unknown) {
     if (!Array.isArray(rows)) return
     for (const row of rows) {
@@ -165,7 +167,7 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
   const messages = new Set<string>()
   const tools = new Set<string>()
   const covered = new Set<string>()
-  let transcriptFrom: string | undefined
+  const transcriptDates = new Set<string>()
 
   for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
     const id = name(row.sessionId)
@@ -191,10 +193,14 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
       }
       if (!emitted) continue
     } else {
-      if (!history && row.isMeta === true) continue
+      if (!history) {
+        if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) continue
+        const origin = isRow(row.origin) ? row.origin.kind : undefined
+        if (origin !== undefined && origin !== 'human') continue
+      }
       const text = userText(history ? row.display : message?.content)
       const start = text.trimStart()
-      if (!start || /^<(command-name|local-command-stdout)>/.test(start)) continue
+      if (!start || /^<(command-name|local-command-stdout|task-notification|command-message)>/.test(start)) continue
       if (start.startsWith('[Request interrupted by user')) {
         if (history) continue
         yield { ...base, kind: 'interrupt' }
@@ -203,12 +209,13 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
       }
     }
     covered.add(date)
-    if (!history && (!transcriptFrom || date < transcriptFrom)) transcriptFrom = date
+    if (!history) transcriptDates.add(date)
   }
 
-  yield* cacheEvents(claudeDir, opts, covered)
+  yield* cacheEvents(claudeDir, opts, transcriptDates, covered)
   if (covered.size) {
     const sorted = [...covered].sort()
+    const transcriptFrom = sorted.find(date => transcriptDates.has(date))
     opts.onCoverage({ from: sorted[0], to: sorted[sorted.length - 1], ...(transcriptFrom && { transcriptFrom }) })
   }
 }

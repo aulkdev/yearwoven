@@ -7,6 +7,8 @@ export async function makeClaudeCodeFixture(now = new Date()) {
   const dir = join(home, '.claude')
   const project = join(dir, 'projects', 'sample')
   await mkdir(join(project, 'nested'), { recursive: true })
+  const subagents = join(project, 'session-one', 'subagents')
+  await mkdir(subagents, { recursive: true })
 
   const year = now.getFullYear()
   const recent = (daysAgo: number) => new Date(year, now.getMonth(), now.getDate() - daysAgo, 0, 15)
@@ -28,7 +30,7 @@ export async function makeClaudeCodeFixture(now = new Date()) {
   }
   const lines = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
   await writeFile(join(project, 'one.jsonl'), lines(
-    user('Please check this'),
+    { ...user('Please check this'), origin: { kind: 'human' } },
     assistant,
     { ...assistant, message: { ...assistant.message, content: [tool, { ...tool, id: 'tool-2', name: 'Edit' }] } },
     user([{ type: 'tool_result', content: 'private-result' }, { type: 'text', text: 'ignore' }]),
@@ -38,7 +40,21 @@ export async function makeClaudeCodeFixture(now = new Date()) {
     { ...base, type: 'credential', value: 'private-credential' },
     { ...base, type: 'provider', value: 'private-provider' },
     { ...base, type: 'route', value: 'private-route' },
-  ) + '{private-corruption\n' + lines(user('[Request interrupted by user for tool use]')))
+  ) + '{private-corruption\n' + lines(
+    user('[Request interrupted by user for tool use]'),
+    user([{ type: 'text', text: '[Request interrupted by user]' }]),
+    { ...user('Please process notification'), origin: { kind: 'task-notification' } },
+    user('<task-notification>Please review</task-notification>'),
+    { ...user('Please read summary'), isCompactSummary: true },
+    user('  <command-message>Please run</command-message>'),
+  ))
+  await writeFile(join(subagents, 'agent.jsonl'), lines(
+    { ...user('Please delegate'), isSidechain: true },
+    {
+      ...assistant, isSidechain: true,
+      message: { ...assistant.message, id: 'msg-agent', content: [{ ...tool, id: 'tool-agent', name: 'Grep' }] },
+    },
+  ))
   await writeFile(join(project, 'nested', 'two.jsonl'), lines({
     ...user([{ type: 'text', text: 'Thanks' }]),
     sessionId: 'session-two', cwd: '/u/b/web', timestamp: second.toISOString(),
@@ -56,7 +72,7 @@ export async function makeClaudeCodeFixture(now = new Date()) {
     dailyActivity: dates.map(date => ({ date, messageCount: 90, sessionCount: 1, toolCallCount: 2 })),
     dailyModelTokens: dates.map(date => ({ date, tokensByModel: { 'model-a': 100 } })),
     modelUsage: {
-      'model-a': { inputTokens: 2, outputTokens: 1, cacheCreationInputTokens: 3, cacheReadInputTokens: 4 },
+      'model-a': { inputTokens: 240, outputTokens: 60, cacheCreationInputTokens: 450, cacheReadInputTokens: 1200 },
     },
     hourCounts: { 23: 123 },
   }))

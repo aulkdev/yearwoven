@@ -1,4 +1,4 @@
-import { appendFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { makeClaudeCodeFixture } from '../../../fixtures/gen/claude-code.js'
@@ -34,13 +34,22 @@ async function collect(includeText = false) {
 }
 
 it('transcripts: prompts exclude tool_result lines; interrupts detected; tokens deduped by message.id', async () => {
-  const { events, raw } = await collect()
+  const { events, raw } = await collect(true)
   const session = events.filter(e => e.sessionKey === '5a2a78eb52fc21ba')
-  expect(session.map(e => e.kind)).toEqual(['prompt', 'assistant', 'tool', 'tool', 'interrupt'])
-  expect(session[1]).toMatchObject({
+  expect(session.filter(e => e.kind === 'prompt').map(e => e.text)).toEqual(['Please check this'])
+  expect(session.filter(e => e.kind === 'interrupt')).toHaveLength(2)
+  expect(session.filter(e => e.kind === 'assistant')).toHaveLength(2)
+  expect(session.find(e => e.messageKey === 'msg-1')).toMatchObject({
     messageKey: 'msg-1', model: 'model-a', tokens: { input: 10, output: 2, cacheWrite: 3, cacheRead: 5 },
   })
-  expect(session.slice(2, 4).map(e => e.tool)).toEqual(['Read', 'Edit'])
+  expect(session.find(e => e.messageKey === 'msg-agent')).toMatchObject({
+    kind: 'assistant', tokens: { input: 10, output: 2, cacheWrite: 3, cacheRead: 5 },
+  })
+  expect(session.filter(e => e.kind === 'tool').map(e => e.tool).sort()).toEqual(['Edit', 'Grep', 'Read'])
+  for (const event of events.filter(e => e.kind !== 'prompt')) {
+    expect(event).not.toHaveProperty('text')
+    expect(event).not.toHaveProperty('phraseHits')
+  }
   expect(raw.phrases).toMatchObject({ thanks: 1, please: 1, perfect: 1 })
   expect(raw.days['2026-12-10'].prompts).toBe(1)
 })
@@ -53,15 +62,24 @@ it('history fills prompts only for sessions with no transcript', async () => {
   expect(prompts.map(e => e.project).sort()).toEqual(['archive', 'web', 'web·2'])
 })
 
-it('stats-cache fills tokens/tools for dates with no transcript and no history double count', async () => {
+it('stats-cache adds estimated cache usage on top of daily input and output and skips transcript dates', async () => {
   const { raw, events } = await collect()
-  expect(events.filter(e => e.sessionKey.startsWith('cache:')).map(e => e.sessionKey))
-    .toEqual(Array(3).fill('cache:2026-03-04'))
+  expect(events.some(e => e.sessionKey === 'cache:2026-11-30')).toBe(false)
   expect(raw.days['2026-03-04']).toMatchObject({
-    prompts: 0, tools: 2, tokens: { input: 20, output: 10, cacheWrite: 30, cacheRead: 40 },
+    prompts: 0, tools: 2, tokens: { input: 80, output: 20, cacheWrite: 150, cacheRead: 400 },
   })
-  expect(raw.tools).toEqual({ Read: 1, Edit: 1, other: 2 })
+  expect(raw.tools).toEqual({ Read: 1, Edit: 1, Grep: 1, other: 4 })
   expect(raw.hours.reduce((a, b) => a + b)).toBe(3)
+})
+
+it('keeps the history prompt and fills tokens and tools on a history-only date', async () => {
+  const { raw, events } = await collect(true)
+  expect(events.filter(e => e.sessionKey === 'cache:2026-02-03').map(e => e.kind))
+    .toEqual(['assistant', 'tool', 'tool'])
+  expect(raw.days['2026-02-03']).toMatchObject({
+    prompts: 1, tools: 2, tokens: { input: 80, output: 20, cacheWrite: 150, cacheRead: 400 },
+  })
+  expect(events.find(e => e.text === 'Perfect work')?.kind).toBe('prompt')
 })
 
 it('never emits account/org/credential values', async () => {
@@ -76,7 +94,7 @@ it('corrupt line → one warning, rest parsed', async () => {
   expect(raw.warnings).toHaveLength(1)
   expect(raw.warnings[0]).toContain('11')
   expect(raw.warnings[0]).not.toContain(home)
-  expect(raw.days['2026-11-30'].interrupts).toBe(1)
+  expect(raw.days['2026-11-30'].interrupts).toBe(2)
 })
 
 it('coverage.transcriptFrom = earliest transcript date', async () => {
@@ -95,6 +113,14 @@ it('projectLabel', () => {
 })
 
 it('returns unique transcript and history directories for git', async () => {
+  expect((await claudeCodeCwds(dir)).sort()).toEqual(['/u/a/web', '/u/b/web', '/u/c/archive'])
+})
+
+it.each(['projects', 'history.jsonl', 'projects/sample/nested/two.jsonl'])('follows symlinked %s', async path => {
+  const original = join(dir, path)
+  const target = join(home, 'linked-source')
+  await rename(original, target)
+  await symlink(target, original, path === 'projects' ? 'dir' : 'file')
   expect((await claudeCodeCwds(dir)).sort()).toEqual(['/u/a/web', '/u/b/web', '/u/c/archive'])
 })
 
@@ -143,7 +169,7 @@ it('preserves per-model daily totals and ignores invalid and out-of-year cache d
   }))
   const { raw, events } = await collect()
   expect(events).toHaveLength(2)
-  expect(raw.models.a).toMatchObject({ input: 2, output: 3, cacheWrite: 0, cacheRead: 2 })
+  expect(raw.models.a).toMatchObject({ input: 4, output: 3, cacheWrite: 0, cacheRead: 4 })
   expect(raw.models.b).toMatchObject({ input: 3, output: 0, cacheWrite: 0, cacheRead: 0 })
   expect(raw.coverage['claude-code']).toEqual({ from: '2026-01-01', to: '2026-01-01' })
 })
