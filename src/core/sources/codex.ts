@@ -1,0 +1,166 @@
+import { createHash } from 'node:crypto'
+import { readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { countPhrases } from '../phrases.js'
+import { projectLabel } from '../project-label.js'
+import { localClock } from '../time.js'
+import type { ActivityEvent, Tokens } from '../types.js'
+import type { SourceOpts } from './claude-code.js'
+import { readJsonl } from './jsonl.js'
+
+type Row = Record<string, unknown>
+const source = 'codex'
+const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v)
+const name = (v: unknown) => typeof v === 'string' && v.length ? v : undefined
+const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
+
+async function* transcripts(dir: string): AsyncGenerator<string> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+    // The source and individual days in the lookback window are optional.
+    if (isRow(error) && error.code === 'ENOENT') return []
+    throw error
+  })
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) yield* transcripts(path)
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path
+  }
+}
+
+async function* rollouts(dir: string, year: number) {
+  const sessions = join(dir, 'sessions')
+  for (let day = 25; day <= 31; day++)
+    yield* transcripts(join(sessions, String(year - 1), '12', String(day)))
+  yield* transcripts(join(sessions, String(year)))
+}
+
+export async function codexCwds(codexDir: string): Promise<string[]> {
+  const paths = new Set<string>()
+  for await (const path of rollouts(codexDir, 2026)) {
+    // The event pass reports corrupt lines. Stop before any inherited metadata.
+    for await (const row of readJsonl(path, () => {})) {
+      if (!isRow(row) || row.type !== 'session_meta' || !isRow(row.payload)) continue
+      const cwd = name(row.payload.cwd)
+      if (cwd) paths.add(cwd)
+      break
+    }
+  }
+  return [...paths]
+}
+
+function userText(payload: Row): string | undefined {
+  // Response items duplicate user events and also include injected context.
+  if (payload.type === 'user_message') return name(payload.message)
+  const item = payload.item
+  if (payload.type !== 'item_completed' || !isRow(item) || item.type !== 'UserMessage') return
+  if (!Array.isArray(item.content)) return
+  const parts: string[] = []
+  for (const part of item.content)
+    if (isRow(part) && part.type === 'text' && typeof part.text === 'string') parts.push(part.text)
+  return parts.join('\n')
+}
+
+const injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i
+
+function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): Tokens | undefined {
+  if (!isRow(info) || !isRow(info.total_token_usage)) return
+  const usage = info.total_token_usage
+  const input = count(usage.input_tokens)
+  const cacheRead = Math.min(input, count(usage.cached_input_tokens))
+  const total = { input: input - cacheRead, cacheRead, output: count(usage.output_tokens), cacheWrite: 0 }
+  const prev = totals.get(key)
+  const delta = {
+    input: total.input - (prev?.input ?? 0),
+    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
+    output: total.output - (prev?.output ?? 0),
+    cacheWrite: 0,
+  }
+  // Rate-limit updates can repeat a snapshot. Ignore stale or incomplete totals too.
+  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return
+  if (!delta.input && !delta.cacheRead && !delta.output) return
+  totals.set(key, total)
+  return delta
+}
+
+async function* fileEvents(
+  path: string, home: string, opts: SourceOpts, totals: Map<string, Tokens>,
+): AsyncGenerator<ActivityEvent> {
+  let sessionKey: string | undefined
+  let cwd: string | undefined
+  let model: string | undefined
+  let spawned = false
+  let replaying = false
+  let reviewing = false
+  for await (const row of readJsonl(path, n => opts.onWarn('Invalid Codex transcript line ' + n))) {
+    if (!isRow(row) || !isRow(row.payload)) continue
+    const payload = row.payload
+    if (row.type === 'session_meta') {
+      // A child rollout can replay its parent's header. Only the first identifies this file.
+      const id = name(payload.id)
+      if (!id || sessionKey) continue
+      sessionKey = createHash('sha256').update(source + ':' + id).digest('hex').slice(0, 16)
+      cwd = name(payload.cwd)
+      // Structural markers only. Never read parent identifiers or agent metadata values.
+      spawned = 'parent_thread_id' in payload || 'agent_path' in payload || 'subagent_history_start_ordinal' in payload
+      continue
+    }
+    if (!sessionKey) continue
+    if (spawned && row.type === 'event_msg' && payload.type === 'task_started') {
+      // Spawned rollouts can include root turns copied from the parent.
+      replaying = !!name(payload.root_turn_id) && payload.root_turn_id === payload.turn_id
+      continue
+    }
+    if (replaying) continue
+    if (row.type === 'turn_context') {
+      model = name(payload.model)
+      continue
+    }
+    if (row.type !== 'event_msg' && row.type !== 'response_item') continue
+    const event = row.type === 'event_msg'
+    if (event && (payload.type === 'entered_review_mode' || payload.type === 'exited_review_mode')) {
+      reviewing = payload.type === 'entered_review_mode'
+      continue
+    }
+    // Establish the baseline even when a session started in December.
+    const tokens = event && payload.type === 'token_count' ? usageDelta(payload.info, sessionKey, totals) : undefined
+    if (typeof row.timestamp !== 'string') continue
+    const ts = Date.parse(row.timestamp)
+    if (new Date(ts).getFullYear() !== opts.year) continue
+    let detail: Omit<ActivityEvent, 'source' | 'sessionKey' | 'ts' | 'project'>
+    if (tokens) {
+      detail = { kind: 'assistant', model, tokens }
+    } else if (!event && (payload.type === 'function_call' || payload.type === 'custom_tool_call')) {
+      detail = { kind: 'tool', tool: name(payload.name) ?? 'other' }
+    } else if (event && payload.type === 'turn_aborted') {
+      detail = { kind: 'interrupt' }
+    } else {
+      if (!event || spawned || reviewing) continue
+      const text = userText(payload)
+      if (!text?.trim() || injected.test(text.trimStart())) continue
+      detail = { kind: 'prompt', phraseHits: countPhrases(text), ...(opts.includeText ? { text } : {}) }
+    }
+    yield { source, sessionKey, ts, project: cwd ? projectLabel(cwd, home, opts.labels) : undefined, ...detail }
+  }
+}
+
+export async function* codexEvents(codexDir: string, opts: SourceOpts): AsyncGenerator<ActivityEvent> {
+  const home = basename(codexDir) === '.codex' ? dirname(codexDir) : homedir()
+  const totals = new Map<string, Tokens>()
+  let files = 0
+  let first = Infinity
+  let last = -Infinity
+  for await (const path of rollouts(codexDir, opts.year)) {
+    for await (const event of fileEvents(path, home, opts, totals)) {
+      first = Math.min(first, event.ts)
+      last = Math.max(last, event.ts)
+      yield event
+    }
+    if (++files % 250 === 0) opts.onProgress?.(files)
+  }
+  if (first <= last) {
+    const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    const from = clock(first).date
+    opts.onCoverage({ from, to: clock(last).date, transcriptFrom: from })
+  }
+}

@@ -12,6 +12,7 @@ export interface SourceOpts {
   year: number
   includeText?: boolean
   onWarn: (m: string) => void
+  onProgress?: (files: number) => void
   onCoverage: (c: Coverage) => void
   labels: Map<string, string>
 }
