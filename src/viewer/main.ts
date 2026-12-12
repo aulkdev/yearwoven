@@ -5,7 +5,16 @@ import { buildStory, loadYearbook, renderer } from './story.js'
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 
-export async function start(book: ReturnType<typeof loadYearbook>) {
+// Replays reuse the canvas, observers and animation loop installed by the first boot.
+let started: ReturnType<typeof boot> | undefined
+export function start(book: ReturnType<typeof loadYearbook>) {
+  return started ??= boot(book).catch(error => {
+    started = undefined
+    throw error
+  })
+}
+
+async function boot(book: ReturnType<typeof loadYearbook>) {
   if (!book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
     element('status').textContent = 'No activity found for this year.'
     return
@@ -16,6 +25,15 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const options: ViewOptions = { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true }
   const notice = element<HTMLDialogElement>('notice')
+  if (!book.meta.sources.some(source => source === 'claude-code' || source === 'codex')) {
+    const title = document.createElement('h2')
+    title.textContent = 'Show specifics?'
+    notice.prepend(title)
+    notice.setAttribute('aria-label', title.textContent)
+    notice.querySelector('p')!.textContent = 'Reveal shows topic names and details from your chats. Check each image before sharing.'
+    notice.querySelector('button')!.textContent = 'Keep public'
+    notice.querySelector('[value=continue]')!.textContent = 'Show specifics'
+  }
   const filters = element<HTMLDialogElement>('filters')
   const images = element<HTMLDialogElement>('images')
   const cost = element<HTMLInputElement>('cost')
@@ -64,6 +82,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
 
   function show(i: number, automatic = false) {
     if (i < 0 || i >= cards.length) return
+    const leavingCover = !index && i > 0
     index = i
     const card = cards[i]
     last = performance.now()
@@ -84,7 +103,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
     element('position').textContent = `${i + 1} / ${cards.length}`
     previous.disabled = !i
     next.disabled = i === cards.length - 1
-    if (next.disabled) wake()
+    if (next.disabled || leavingCover) wake()
     // Reduced motion is manual-only. Replay still returns to the cover.
     if (motion.matches) canvas.setAttribute('aria-description', 'Reduced motion. Use Previous or Next to change cards.')
     else canvas.removeAttribute('aria-description')
@@ -161,12 +180,12 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
   }
   const shell = document.querySelector('main')!
   let fade: number
-  let tapped = false
+  let interacted = false
   function wake() {
     clearTimeout(fade)
     shell.classList.remove('idle')
-    if (next.disabled || motion.matches || (!tapped && matchMedia('(pointer: coarse)').matches)) return
-    fade = window.setTimeout(() => shell.classList.add('idle'), 2500)
+    if (next.disabled || motion.matches || (!interacted && index === 0)) return
+    fade = window.setTimeout(() => shell.classList.add('idle'), 4000)
   }
   document.addEventListener('pointermove', wake)
   // Keep the controls hit-testable while faded. Touch can synthesize a click
@@ -174,8 +193,8 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
   let wakeOnly = false
   document.addEventListener('pointerdown', event => {
     wakeOnly = shell.classList.contains('idle') && event.target instanceof Element &&
-      !!event.target.closest('header:not(:has(:focus-visible)), nav:not(:has(:focus-visible))')
-    tapped = true
+      event.target.id !== 'share' && !!event.target.closest('header:not(:has(:focus-visible)), nav:not(:has(:focus-visible))')
+    interacted = true
     wake()
   })
   document.addEventListener('click', event => {
@@ -185,7 +204,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
     event.stopPropagation()
   }, true)
   document.addEventListener('focusin', wake)
-  document.addEventListener('keydown', wake)
+  document.addEventListener('keydown', () => { interacted = true; wake() })
   motion.onchange = () => { wake(); show(index) }
   // Dynamic viewport units can change with mobile browser chrome. Moving
   // between displays can also change the backing resolution independently.
@@ -206,7 +225,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
     for (const id of ['public', 'reveal']) element(id).setAttribute('aria-pressed', String(mode === id))
     if (mode === 'public') element('choices').replaceChildren()
     element('chip').hidden = mode === 'public'
-    hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.length)
+    hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.some(t => t.count !== 0))
     const current = cards[index].vm
     cards = buildStory(book, options)
     progress()
@@ -253,7 +272,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
     const projects = book.stats.projects.map(p => p.label)
     if (book.stats.longestSession.project) projects.push(book.stats.longestSession.project)
     choices('Projects', projects, 'hiddenProjects')
-    choices('Topics', book.enrichment?.topics.map(t => t.label) ?? [], 'hiddenTopics')
+    choices('Topics', book.enrichment?.topics.filter(t => t.count !== 0).map(t => t.label) ?? [], 'hiddenTopics')
     filters.showModal()
   }
   cost.onchange = () => { options.showCost = cost.checked; refresh(options.mode) }
@@ -269,6 +288,7 @@ export async function start(book: ReturnType<typeof loadYearbook>) {
   return (updated: typeof book) => {
     book = updated
     paused = false
+    interacted = false
     index = 0
     options.hiddenTopics = []
     refresh('public')

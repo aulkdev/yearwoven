@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
-import { copy, fallbackTitle } from '../../src/core/copy.js'
+import { copy, fallbackTitle, rapidLines } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { derive } from '../../src/core/derive.js'
 
@@ -316,4 +316,19 @@ test('rapid facts omit zero counts even when replacements run out', () => {
   y.stats.prompts = y.stats.toolCalls = y.stats.interrupts = y.stats.phrases.thanks = y.stats.longestStreak.days = 0
   const lines = buildViewModel(y, options).find(v => v.id === 'rapidFire')!.data.lines
   expect(lines).toEqual(['1,084 conversations started.'])
+})
+
+test('zero matches disappear from both topic cards and streaks read naturally', () => {
+  const book = fixture()
+  book.meta.sources.push('chatgpt')
+  book.enrichment!.topics[0].count = 0
+  for (const mode of [options, reveal]) {
+    const scenes = buildViewModel(book, mode)
+    expect(scenes.find(s => s.id === 'explored')!.data.topics).toEqual([])
+    expect(scenes.some(s => s.id === 'topTopics')).toBe(false)
+  }
+  for (const days of [8, 11, 18, 80]) {
+    book.stats.longestStreak.days = days
+    expect(rapidLines(book.stats, true).map(l => l.line)).toContain(days + ' days in a row.')
+  }
 })

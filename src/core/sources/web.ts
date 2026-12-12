@@ -3,6 +3,8 @@ import type { ActivityEvent } from '../types.js'
 import type { SourceOpts } from './claude-code.js'
 import { conversationRows, isRow, type ExportInput, type WebKind } from './zip.js'
 
+export type WebOptions = Omit<SourceOpts, 'year'> & { year: number | 'all' }
+
 export type Row = Record<string, unknown>
 export function name(value: unknown) {
   return typeof value === 'string' && value.trim() ? value : undefined
@@ -36,10 +38,10 @@ async function hash(value: string) {
 }
 
 export async function* webEvents(
-  source: WebKind, input: ExportInput, opts: SourceOpts,
-  read: (row: Row, opts: SourceOpts) => Conversation | undefined,
+  source: WebKind, input: ExportInput, opts: WebOptions,
+  read: (row: Row, opts: WebOptions) => Conversation | undefined,
 ): AsyncGenerator<WebEvent> {
-  let first = Infinity, last = -Infinity
+  const ranges = new Map<number, { first: number; last: number }>()
   for await (const row of conversationRows(input)) {
     const conversation = isRow(row) && read(row, opts)
     if (!conversation) {
@@ -48,7 +50,7 @@ export async function* webEvents(
     }
     const seen = new Set<string>()
     let sessionKey: string | undefined
-    let title = conversation.title
+    const titled = new Set<number>()
     for (const message of conversation.messages) {
       const { ts, kind, id } = message
       const year = new Date(ts).getFullYear()
@@ -56,24 +58,30 @@ export async function* webEvents(
         opts.onWarn('Invalid ' + source + ' timestamp')
         continue
       }
-      if (year !== opts.year || seen.has(id)) continue
+      if (opts.year !== 'all' && year !== opts.year) continue
+      if (seen.has(id)) continue
       seen.add(id)
       sessionKey ??= await hash(source + ':' + conversation.id)
-      first = Math.min(first, ts)
-      last = Math.max(last, ts)
+      const range = ranges.get(year)
+      if (range) {
+        range.first = Math.min(range.first, ts)
+        range.last = Math.max(range.last, ts)
+      } else ranges.set(year, { first: ts, last: ts })
       const messageKey = await hash(JSON.stringify([salt, source, conversation.id, id]))
       const event: WebEvent = { source, sessionKey, ts, kind, messageKey }
       if (kind === 'assistant') {
         if (message.model) event.model = message.model
       } else if (opts.includeText) {
         if (message.text) event.text = message.text
-        if (title) event.title = title
-        title = undefined
+        if (conversation.title && !titled.has(year)) {
+          event.title = conversation.title
+          titled.add(year)
+        }
       }
       yield event
     }
   }
-  if (first <= last) {
+  for (const { first, last } of ranges.values()) {
     const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone)
     opts.onCoverage({ from: clock(first).date, to: clock(last).date })
   }

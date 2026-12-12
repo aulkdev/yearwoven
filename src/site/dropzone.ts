@@ -1,7 +1,10 @@
+/// <reference types="vite/client" />
+import Parser from './worker.ts?worker&inline'
+import sample from '../../fixtures/yearbook.synthetic.json?raw'
 import type { Request, Reply } from './worker.js'
 import type { Yearbook } from '../core/yearbook.js'
 
-export function dropzone(ready: (worker: Worker, book: Yearbook) => Promise<void>) {
+export function dropzone(ready: (book: Yearbook, worker?: Worker) => Promise<void>) {
   const zone = document.querySelector<HTMLElement>('#dropzone')!
   const chooser = document.querySelector<HTMLElement>('#chooser')!
   const files = document.querySelector<HTMLInputElement>('#files')!
@@ -11,20 +14,38 @@ export function dropzone(ready: (worker: Worker, book: Yearbook) => Promise<void
   const status = document.querySelector<HTMLElement>('#status')!
   const browse = document.querySelector<HTMLButtonElement>('#browse')!
   const cancel = document.querySelector<HTMLButtonElement>('#cancel')!
-  year.value = String(new Date().getFullYear())
+  const years = document.querySelector<HTMLElement>('#years')!
+  const demo = document.querySelector<HTMLButtonElement>('#demo')!
+  const failure = 'Could not open your story. Try again in an up-to-date desktop browser.'
+  let opening = false
   let current: Worker | undefined
 
   function stop(message = '') {
     current?.terminate()
     current = undefined
+    demo.disabled = false
     chooser.hidden = false
     reading.hidden = true
     status.textContent = message
     browse.focus()
   }
 
+  function open(book: Yearbook, worker?: Worker) {
+    if (opening) return
+    opening = true
+    cancel.disabled = demo.disabled = true
+    years.replaceChildren()
+    ready(book, worker).catch(error => {
+      console.error(error instanceof Error ? error.name : 'Error')
+      opening = cancel.disabled = false
+      stop(failure)
+    })
+  }
+  demo.onclick = () => open(JSON.parse(sample))
+
   function begin(selection: File[]) {
-    if (current || !selection.length || !year.reportValidity()) return
+    if (opening || current || !selection.length || !year.reportValidity()) return
+    years.replaceChildren()
     if (selection.some(file => file.size > 2 * 1024 ** 3))
       return stop('This file is too large. Choose a file up to 2 GB.')
     if (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) &&
@@ -35,28 +56,39 @@ export function dropzone(ready: (worker: Worker, book: Yearbook) => Promise<void
     reading.hidden = false
     bar.value = 0
     cancel.focus()
-    const failure = 'Could not open your story. Try again in an up-to-date desktop browser.'
+    demo.disabled = true
     try {
-      const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+      const worker = new Parser()
       current = worker
-      worker.onerror = () => { if (current === worker) stop(failure) }
+      worker.onerror = event => {
+        event.preventDefault()
+        console.error('WorkerError')
+        if (current === worker) stop(failure)
+      }
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
         if (worker !== current) return
-        if (data.type === 'error') stop(data.message)
+        if (data.type === 'error') {
+          console.error(data.name)
+          stop(data.message)
+          for (const y of data.years ?? []) {
+            const button = document.createElement('button')
+            button.textContent = String(y)
+            button.onclick = () => {
+              year.value = String(y)
+              begin(selection)
+            }
+            years.append(button)
+          }
+        }
         if (data.type === 'progress') {
           bar.max = data.total
           bar.value = data.bytes
         }
-        if (data.type === 'ready') {
-          cancel.disabled = true
-          ready(worker, data.book).catch(() => {
-            cancel.disabled = false
-            stop(failure)
-          })
-        }
+        if (data.type === 'ready') open(data.book, worker)
       }
-      worker.postMessage({ type: 'read', files: selection, year: year.valueAsNumber } satisfies Request)
-    } catch {
+      worker.postMessage({ type: 'read', files: selection, year: year.valueAsNumber || undefined } satisfies Request)
+    } catch (error) {
+      console.error(error instanceof Error ? error.name : 'Error')
       stop(failure)
     }
   }
@@ -67,12 +99,14 @@ export function dropzone(ready: (worker: Worker, book: Yearbook) => Promise<void
     begin(Array.from(files.files ?? []))
     files.value = ''
   }
-  zone.ondragover = event => {
+  window.ondragover = event => {
     event.preventDefault()
-    zone.classList.add('over')
+    if (!current && !opening) zone.classList.add('over')
   }
-  zone.ondragleave = () => zone.classList.remove('over')
-  zone.ondrop = event => {
+  window.ondragleave = event => {
+    if (!event.relatedTarget) zone.classList.remove('over')
+  }
+  window.ondrop = event => {
     event.preventDefault()
     zone.classList.remove('over')
     begin(Array.from(event.dataTransfer?.files ?? []))

@@ -1,5 +1,4 @@
-import type { SourceOpts } from './claude-code.js'
-import { firstLine, name, webEvents, type Row } from './web.js'
+import { firstLine, name, webEvents, type Row, type WebOptions } from './web.js'
 import { isRow, type ExportInput } from './zip.js'
 
 /*
@@ -19,7 +18,7 @@ function promptLine(content: unknown) {
   return firstLine(content.parts.find(part => typeof part === 'string'))
 }
 
-function* messages(mapping: Row, opts: SourceOpts) {
+function* messages(mapping: Row, opts: WebOptions) {
   for (const node of Object.values(mapping)) {
     if (isRow(node) && node.message == null) continue
     const message: Row = isRow(node) && isRow(node.message) ? node.message : {}
@@ -42,7 +41,7 @@ function* messages(mapping: Row, opts: SourceOpts) {
   }
 }
 
-export function chatgptEvents(input: ExportInput, opts: SourceOpts) {
+export function chatgptEvents(input: ExportInput, opts: WebOptions) {
   return webEvents('chatgpt', input, opts, row => {
     const id = name(row.id) ?? name(row.conversation_id)
     if (!id || !isRow(row.mapping)) return

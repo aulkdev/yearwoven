@@ -3599,7 +3599,7 @@ async function hash(value) {
   return Array.from(new Uint8Array(digest2, 0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 async function* webEvents(source3, input, opts, read) {
-  let first = Infinity, last = -Infinity;
+  const ranges = /* @__PURE__ */ new Map();
   for await (const row of conversationRows(input)) {
     const conversation = isRow3(row) && read(row, opts);
     if (!conversation) {
@@ -3608,7 +3608,7 @@ async function* webEvents(source3, input, opts, read) {
     }
     const seen = /* @__PURE__ */ new Set();
     let sessionKey;
-    let title = conversation.title;
+    const titled = /* @__PURE__ */ new Set();
     for (const message of conversation.messages) {
       const { ts, kind, id } = message;
       const year = new Date(ts).getFullYear();
@@ -3616,24 +3616,30 @@ async function* webEvents(source3, input, opts, read) {
         opts.onWarn("Invalid " + source3 + " timestamp");
         continue;
       }
-      if (year !== opts.year || seen.has(id)) continue;
+      if (opts.year !== "all" && year !== opts.year) continue;
+      if (seen.has(id)) continue;
       seen.add(id);
       sessionKey ??= await hash(source3 + ":" + conversation.id);
-      first = Math.min(first, ts);
-      last = Math.max(last, ts);
+      const range = ranges.get(year);
+      if (range) {
+        range.first = Math.min(range.first, ts);
+        range.last = Math.max(range.last, ts);
+      } else ranges.set(year, { first: ts, last: ts });
       const messageKey = await hash(JSON.stringify([salt, source3, conversation.id, id]));
       const event = { source: source3, sessionKey, ts, kind, messageKey };
       if (kind === "assistant") {
         if (message.model) event.model = message.model;
       } else if (opts.includeText) {
         if (message.text) event.text = message.text;
-        if (title) event.title = title;
-        title = void 0;
+        if (conversation.title && !titled.has(year)) {
+          event.title = conversation.title;
+          titled.add(year);
+        }
       }
       yield event;
     }
   }
-  if (first <= last) {
+  for (const { first, last } of ranges.values()) {
     const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
     opts.onCoverage({ from: clock(first).date, to: clock(last).date });
   }

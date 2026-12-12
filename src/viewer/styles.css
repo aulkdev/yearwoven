@@ -81,8 +81,10 @@ nav button, nav label { pointer-events: auto }
 #estimate { bottom: 62px; text-align: center }
 #caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 @media (prefers-reduced-motion: no-preference) {
-  header, nav, #progress, #estimate { transition: opacity .25s }
-  .idle :is(header, nav, #progress, #estimate):not(:has(:focus-visible)) { opacity: 0 }
+  header, nav > *, #estimate { transition: opacity .25s }
+  .idle :is(header, #estimate):not(:has(:focus-visible)),
+  .idle nav:not(:has(:focus-visible)) > :not(#share) { opacity: 0 }
+  .idle nav:not(:has(:focus-visible)) #share { opacity: .48 }
 }
 @media (max-width: 540px) {
   :root { font-size: 12px }
@@ -106,7 +108,13 @@ nav button, nav label { pointer-events: auto }
 @media (max-width: 700px) {
   header strong { font-size: 0 }
   header strong span { font-size: 24px }
-  #share { position: absolute; bottom: calc(100dvh - 77px); left: 30px; font-size: 12px; padding: 0 10px }
+  #share { margin-left: auto; font-size: 12px; padding: 0 10px }
+  nav label { position: absolute; bottom: calc(100dvh - 77px); left: 32px }
+}
+@media (max-width: 380px) {
+  #pause { width: clamp(56px, 100vw - 280px, 80px); min-width: 56px }
+  #share { padding: 0 6px }
+  #position { font-size: 11px }
 }
 
 #images[open] {

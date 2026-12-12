@@ -113,7 +113,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
     const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
     if (usesTranscript && transcript.note) vm.coverageNote = transcript.note
-    if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count !== undefined))
+    if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count))
       vm.coverageNote = copy.localTopics
     if (guarded?.length) vm.data.guarded = guarded
     scenes.push(vm)
@@ -133,7 +133,9 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     : fallbackTitle(s)
   const fingerprint = { year: meta.year, daily: s.daily, months: s.months }
 
-  add('cover', { year, sessions }, { ...fingerprint, sessions: s.sessions })
+  const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
+  const webSessions = web.reduce((sum, source) => sum + s.bySource[source].sessions, 0)
+  add('cover', { year, ...(webSessions === s.sessions && s.activeDays ? { days } : { sessions }) }, { ...fingerprint, sessions: s.sessions })
   if (s.activeDays) {
     const { from, to } = s.longestStreak
     add('showingUp', { days, streak, ...hours }, {
@@ -183,21 +185,19 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     rows: ranked(projects.map(p => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
     projectCount: projects.length, commits,
   })
-  const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
   if (web.length || e?.topics.length) {
     const guarded: string[] = []
-    const topics = (e?.topics ?? []).filter(t => !reveal || visible(t.label))
+    const topics = (e?.topics ?? []).filter(t => t.count !== 0 && (!reveal || visible(t.label)))
       .map((t, i) => ({
         label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category), count: t.count,
       }))
-    const count = web.reduce((sum, source) => sum + s.bySource[source].sessions, 0)
-    if (web.length) add('explored', { sessions: copy.sessions(count) }, { sessions: count, topics }, false, guarded)
+    if (web.length) add('explored', { sessions: copy.sessions(webSessions) }, { sessions: webSessions, topics }, false, guarded)
     const totals = new Map<string, number>()
     for (const { label, count } of topics) {
       if (count !== undefined) totals.set(label, (totals.get(label) ?? 0) + count)
     }
     const rows = ranked(Array.from(totals, ([label, value]) => ({ label, value })))
-    if (rows.length) add('topTopics', count ? { sessions: copy.sessions(count) } : {}, { rows }, false, guarded)
+    if (rows.length) add('topTopics', webSessions ? { sessions: copy.sessions(webSessions) } : {}, { rows }, false, guarded)
   }
 
   const big = s.biggestDay
@@ -206,7 +206,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const guarded: string[] = []
     const biggest = copy.biggest(big)
     add('bigOne', {
-      biggest, ...(full && longest.minutes > 0 && { session: copy.session(longest.minutes) }),
+      biggest, ...(full && longest.minutes >= 30 && { session: copy.session(longest.minutes) }),
       ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
     }, {
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
@@ -222,7 +222,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const facts = e?.rapidFire.slice(0, 6) ?? []
   // Keep the burst distinct from Showing up, The big one and Fuel.
   const used = new Set(['activeDays', 'biggestDay', 'tokens.total', 'longestSession.minutes'])
-  if (web.length === meta.sources.length && !e?.topics.length) used.add('sessions')
+  if (web.length === meta.sources.length && !e?.topics.some(t => t.count !== 0)) used.add('sessions')
   const kickers: string[] = []
   const lines: string[] = []
   for (let i = 0; i < Math.max(4, facts.length); i++) {

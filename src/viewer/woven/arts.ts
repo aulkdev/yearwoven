@@ -71,10 +71,11 @@ const clock: ArtFn = ({ data }, size) => {
     c.day = Math.floor(turn * 365)
     c.sparkMonth = month(c.day)
     const strength = hours[c.hour] / max
-    if (Math.hypot(dx, dy) < .23 * strength) {
-      const peak = (c.hour - start + 24) % 24 < (end - start + 24) % 24
-      mark(c, peak ? 0 : 12, strength, peak ? 1 : .22)
-    }
+    const peak = (c.hour - start + 24) % 24 < (end - start + 24) % 24
+    // Keep quiet peak hours legible without painting empty hours as active.
+    const radius = peak ? .26 * Math.sqrt(strength) : .23 * strength
+    if (Math.hypot(dx, dy) < radius)
+      mark(c, peak ? 0 : 12, peak ? .8 + .2 * strength : strength, peak ? 1 : .22)
   })
 }
 

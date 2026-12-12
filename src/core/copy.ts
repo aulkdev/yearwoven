@@ -27,7 +27,7 @@ export function rapidLines(s: Stats, transcripts: boolean) {
     { stat: 'toolCalls', line: transcripts && s.toolCalls && `${number(s.toolCalls)} tool calls.` },
     { stat: 'prompts', line: s.prompts && `${number(s.prompts)} prompts sent.` },
     { stat: 'sessions', line: s.sessions && `${number(s.sessions)} conversations started.` },
-    { stat: 'longestStreak', line: s.longestStreak.days && `A ${number(s.longestStreak.days)}-day streak.` },
+    { stat: 'longestStreak', line: s.longestStreak.days && `${number(s.longestStreak.days)} ${s.longestStreak.days === 1 ? 'day' : 'days'} in a row.` },
     { stat: 'months', line: months && `${months} ${months === 1 ? 'month' : 'months'} with activity.` },
     { stat: 'hours', line: s.hours.some(Boolean) && `You sent prompts in ${s.hours.filter(Boolean).length} of the 24 hours.` },
     { stat: 'commits', line: s.commits.count && copy.commits(s.commits.count) },

@@ -244,3 +244,12 @@ test('paused ripple reaches twice as far and holds full palette ink for 300 ms',
   a.frame(2600, null, crest + 310)
   expect(c.alpha).toBe(.4)
 })
+
+test('the peak wedge keeps lighter hours dense without filling empty hours', () => {
+  const hours = [10, 2, 0, ...Array(21).fill(1)]
+  const cells = on(arts.clock(vm({ hours, peakHours: [0, 3] }), 1080))
+  const quiet = cells.filter(c => c.hour === 1)
+  expect(quiet.length).toBeGreaterThan(1)
+  expect(quiet.every(c => c.density >= 7 && c.opacity === 1)).toBe(true)
+  expect(cells.some(c => c.hour === 2)).toBe(false)
+})

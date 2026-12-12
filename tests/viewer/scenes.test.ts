@@ -88,8 +88,7 @@ test('chart labels, edition and evidence follow the synthetic yearbook', () => {
   const crew = fallback.scene.copy(fallback.vm)
   expect(crew.headline).toEqual(['Claude Code 60%', 'Codex 40%'])
   expect(crew.labels?.map(l => l.ink)).toEqual(crew.inks)
-  expect(cardCopy('bigOne').headline).toBe('Your longest session: 18 minutes.')
-  expect(cardCopy('bigOne').details).toContain('You opened the year with 8 prompts on Jan 1')
+  expect(cardCopy('bigOne').headline).toBe('You opened the year with 8 prompts on Jan 1')
   expect(cardCopy('fuel').headline).toEqual(['32M tokens'])
   expect(cardCopy('title').kicker).toContain('Claude + Codex edition')
   expect(cardCopy('title').details).toEqual(['Your busiest stretch was 05:00–08:00.'])
@@ -173,13 +172,15 @@ test('bento glyphs start in panel order and finish within the shared intro', () 
 })
 
 test('Reveal uses accurate project units, measured sessions and factual rapid copy', () => {
-  const cards = buildStory(yearbook, { mode: 'reveal', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  const book = structuredClone(yearbook)
+  book.stats.longestSession.minutes = 30
+  const cards = buildStory(book, { mode: 'reveal', hiddenTopics: [], hiddenProjects: [], showCost: true })
   const copy = (id: string) => {
     const { scene, vm } = cards.find(c => c.scene.id === id)!
     return scene.copy(vm)
   }
   expect(copy('rapidFire').headline).toBe('You hit send 1,668 times.')
-  expect(copy('bigOne').headline).toBe('Your longest session: 18 minutes, in paper-kite.')
+  expect(copy('bigOne').headline).toBe('Your longest session: 30 minutes, in paper-kite.')
   expect(copy('topProjects').kicker).toBe('Active days')
   expect(copy('topProjects').details?.join(' ')).toContain('141 days')
   expect(copy('topProjects').details?.join(' ')).not.toContain('commits')

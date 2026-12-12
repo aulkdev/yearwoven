@@ -45,18 +45,34 @@ function weave() {
   draw(start)
 }
 
-loadFonts().then(weave).catch(() => {
+loadFonts().then(weave).catch(error => {
+  console.error(error instanceof Error ? error.name : 'Error')
   document.querySelector('#status')!.textContent = 'Could not load the story fonts. Reload to try again.'
 })
-dropzone(async (worker, book) => {
+dropzone(async (book, worker) => {
   const replay = await start(book)
   if (!replay) throw new Error('Empty story')
-  personal(worker, replay)
+  let personalised = false
+  if (worker) personal(worker, updated => {
+    personalised = true
+    replay(updated)
+  })
+  else {
+    document.querySelector<HTMLElement>('#customize')!.hidden = true
+    document.querySelector<HTMLElement>('#sample')!.hidden = false
+  }
   landing.hidden = true
   document.querySelector<HTMLElement>('#tools')!.hidden = false
   document.querySelector<HTMLCanvasElement>('main > canvas')!.focus()
+  const confirm = document.querySelector<HTMLDialogElement>('#restart')!
   document.querySelector<HTMLButtonElement>('#reset')!.onclick = () => {
-    worker.terminate()
+    if (!personalised) return reset()
+    confirm.returnValue = ''
+    confirm.showModal()
+  }
+  confirm.onclose = () => { if (confirm.returnValue === 'reset') reset() }
+  function reset() {
+    worker?.terminate()
     for (const field of document.querySelectorAll('textarea')) field.value = ''
     // Discard the viewer, its canvases and all closures holding the previous book.
     location.reload()

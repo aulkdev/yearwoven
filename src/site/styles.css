@@ -16,17 +16,22 @@ h1 {
 em { display: block; color: #ff9e4a; font-style: normal }
 .hero p { max-width: 46ch; margin: 20px 0 0; text-wrap: pretty }
 #art { width: 100%; height: auto; cursor: default }
-ol { display: flex; justify-content: space-between; list-style: none; padding: 0; color: #f3eee4 }
-li::before { content: "0" counter(list-item); margin-right: 10px; color: #ff9e4a }
+#landing > ol { display: flex; justify-content: space-between; list-style: none; padding: 0; color: #f3eee4 }
+#landing > ol li::before { content: "0" counter(list-item); margin-right: 10px; color: #ff9e4a }
 #dropzone {
-  padding: 32px 16px;
+  padding: 24px 16px 10px;
+  text-align: center;
   border: 1px dashed #aa7c52;
   border-radius: 20px;
   background: #1b1712;
 }
 #dropzone:is(.over, :focus-within) { border-color: #ff9e4a; background: #261e14 }
-#dropzone > div:not([hidden]) { display: flex; justify-content: center; align-items: center; gap: 20px; flex-wrap: wrap }
-#chooser span { font-size: 12px }
+#dropzone > :is(#chooser, #reading, #years):not([hidden]) { display: flex; justify-content: center; align-items: center; gap: 20px; flex-wrap: wrap }
+#dropzone.over { outline: 3px solid #ff9e4a }
+#chooser span { color: #f3eee4 }
+#demo { display: block; margin: 10px auto 16px; border: 0; text-decoration: underline; text-underline-offset: 4px }
+#years:not(:empty) { margin-top: 12px }
+.privacy svg { vertical-align: middle; color: #ffb56e }
 #year, textarea {
   border-radius: 10px;
   border: 1px solid #625a4f;
@@ -37,16 +42,23 @@ li::before { content: "0" counter(list-item); margin-right: 10px; color: #ff9e4a
   font: inherit;
 }
 #year { width: 90px }
+::placeholder { color: #b7afa4 }
 .primary { background: #ff9e4a; color: #0d0c0b; border-color: transparent; padding: 0 22px; font-weight: 650 }
 .primary:enabled:hover { background: #ffb56e; color: #0d0c0b }
-.privacy { text-align: center; margin: 16px auto 32px; font-weight: 600; text-wrap: balance }
+.privacy { text-align: center; margin: 16px auto 0; font-weight: 600; text-wrap: balance }
 .help { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; border-top: 1px solid #39342e; padding-top: 12px }
 summary { cursor: pointer; min-height: 44px; padding-block: 10px }
-a { color: inherit; text-underline-offset: 4px; display: inline-block; padding-block: 12px; min-height: 44px }
-a:hover, summary:is(:hover, :focus-visible), #feedback { color: #ffb56e }
+a { color: inherit; text-underline-offset: 4px; display: inline-block; padding-block: 10px; min-height: 44px }
+a:hover, summary:is(:hover, :focus-visible) { color: #ffb56e }
 footer { margin-top: 20px; color: #a49d92; font-size: 12px }
 footer a { text-decoration: none }
-[role=alert]:not(:empty) { margin-top: 12px; color: #ffac94 }
+[role=alert]:not(:empty), #feedback.error { margin-top: 12px; color: #ff9375 }
+[role=alert]:not(:empty)::before { content: '⚠ ' }
+textarea[aria-invalid=true] { outline: 2px solid #ff7654 }
+.help ol { padding-left: 24px; margin: 0 }
+.help li { margin-bottom: 6px }
+.help li::marker { color: #ff9e4a }
+#sample { margin-right: auto; color: #ffb56e }
 body:has(main:not([hidden])) { height: 100dvh; grid-template-rows: auto minmax(0, 1fr) }
 #tools:not([hidden]) {
   grid-row: 1;
@@ -62,28 +74,47 @@ body:has(main:not([hidden])) { height: 100dvh; grid-template-rows: auto minmax(0
 #customize { color: #ffb56e }
 main { height: 100%; container-type: size }
 main > canvas { height: 100% }
-#changes { flex: 1 1 360px; color: #ffce95; line-height: 1.45 }
+#changes {
+  flex: 1 1 360px;
+  padding: 10px 16px;
+  background: #28231b;
+  border: 1px solid #625a4f;
+  border-radius: 14px;
+  color: #f3eee4;
+  font-size: 14px;
+  line-height: 1.45;
+}
 #personal { width: min(94vw, 640px); max-height: 94dvh }
 #personal form { justify-content: space-between; margin: 0 }
 #personal h2 { margin: 0 }
 #personal p { text-wrap: pretty }
+#personal h3 { font: 700 18px "Bricolage Grotesque", sans-serif; margin: 18px 0 0 }
+#personal h3 + p { margin: 6px 0 }
 #personal label { cursor: auto }
+#personal summary { color: #ffb56e }
+#digest { max-height: 35dvh; overflow-y: auto }
+#digest > div { display: flex; align-items: center; gap: 8px; padding: 6px 3px }
+#digest label { flex: 1; display: block; font-size: 12px; color: #c9c1b6 }
+#digest textarea { display: block; margin-top: 4px; field-sizing: content; min-height: 60px }
+#digest button { padding: 0 8px; font-size: 12px }
+#problem { font-size: 14px }
+#personal form button { background: transparent; color: inherit; font-size: 22px; padding: 0 }
 textarea { width: 100%; resize: vertical; font-size: 13px; overflow-wrap: anywhere }
 #personal button { margin-top: 6px }
-#feedback { display: block; margin-top: 6px }
+#feedback { color: #f3eee4; display: block; margin-top: 6px }
 @media (max-width: 540px) { #hide { bottom: calc(100cqh - 130px) } }
 @media (max-width: 700px) {
   .hero { display: flex; flex-direction: column; align-items: start; margin-bottom: 12px }
   h1 { font-size: clamp(44px, 12vw, 68px) }
   .hero p { margin: 12px 0 }
   #art { width: min(100%, 300px); align-self: center }
-  ol { gap: 10px }
-  li { flex: 1 }
-  li::before { display: block }
+  #landing > ol { gap: 10px }
+  #landing > ol li { flex: 1 }
+  #landing > ol li::before { display: block }
   .help { grid-template-columns: 1fr; gap: 0 }
   #dropzone { padding: 16px 8px }
-  #dropzone > div:not([hidden]) { gap: 10px }
-  #chooser span { text-align: center }
-  #share { bottom: calc(100cqh - 77px) }
+  #dropzone > :is(#chooser, #reading, #years):not([hidden]) { gap: 10px }
+  #chooser span { text-wrap: balance }
+  nav label { bottom: calc(100cqh - 77px) }
   #personal { padding: 16px }
 }

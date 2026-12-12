@@ -1,5 +1,4 @@
-import type { SourceOpts } from './claude-code.js'
-import { firstLine, name, webEvents, type Row } from './web.js'
+import { firstLine, name, webEvents, type Row, type WebOptions } from './web.js'
 import { isRow, type ExportInput } from './zip.js'
 
 /*
@@ -17,7 +16,7 @@ function promptLine(row: Row) {
   }
 }
 
-function* messages(rows: unknown[], opts: SourceOpts) {
+function* messages(rows: unknown[], opts: WebOptions) {
   for (const row of rows) {
     const message: Row = isRow(row) ? row : {}
     const id = name(message.uuid)
@@ -32,7 +31,7 @@ function* messages(rows: unknown[], opts: SourceOpts) {
   }
 }
 
-export function claudeWebEvents(input: ExportInput, opts: SourceOpts) {
+export function claudeWebEvents(input: ExportInput, opts: WebOptions) {
   return webEvents('claude-web', input, opts, row => {
     const id = name(row.uuid)
     if (!id || !Array.isArray(row.chat_messages)) return

@@ -29,7 +29,8 @@ async function story(page: Page, count = 1) {
   await page.locator('[type=file]').setInputFiles(claude(count))
   await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'cover')
   await page.getByRole('button', { name: 'Make it personal' }).click()
-  await expect(page.locator('#digest')).toHaveValue(/sourdough/)
+  await expect(page.locator('#copy')).toBeEnabled()
+  await expect(page.locator('#digest textarea').first()).toHaveValue(/sourdough/)
 }
 async function apply(page: Page) {
   const answer = { schemaVersion: 1, topics: [{ label: 'Bread', category: 'Cooking', match: ['sourdough'], count: 99 }],
@@ -52,26 +53,44 @@ test('drop synthetic claude.ai zip → story plays, no network requests beyond p
     data.items.add(new File([new Uint8Array(bytes)], 'export.zip'))
     return data
   }, [...claude().buffer])
-  await page.locator('#dropzone').dispatchEvent('drop', { dataTransfer })
+  await page.locator('h1').dispatchEvent('dragover', { dataTransfer })
+  await expect(page.locator('#dropzone')).toHaveClass('over')
+  await page.locator('h1').dispatchEvent('drop', { dataTransfer })
   await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'cover')
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'showingUp')
-  expect(requests.filter(r => r !== url && !r.startsWith(url + 'assets/'))).toEqual([])
+  await page.locator('#reveal').click()
+  await expect(page.locator('#notice')).toContainText('details from your chats')
+  await page.getByText('Keep public').click()
+  const worker = page.workers()[0].url()
+  expect(worker).toMatch(/^blob:/)
+  expect(requests.filter(r => r !== url && r !== worker && !r.startsWith(url + 'assets/'))).toEqual([])
   expect(errors).toEqual([])
 })
 
 test('copy digest ≤ 30 KB; edited digest is what gets copied', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-write', 'clipboard-read'])
   await story(page, 600)
-  const original = await page.locator('#digest').inputValue()
-  expect(Buffer.byteLength(original)).toBeLessThanOrEqual(30_000)
-  const edited = '{"samples":["edited"]}'
-  await page.locator('#digest').fill(edited)
-  await page.getByText('Copy prompt + digest').click()
+  const excerpts = page.locator('#digest textarea')
+  await expect(excerpts.first()).toBeHidden()
+  await page.locator('#copy').click()
+  await expect(page.locator('#feedback')).toContainText('✓')
+  const original = await page.evaluate(() => navigator.clipboard.readText())
+  const raw = original.split('My digest\n')[1].trim()
+  expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(30_000)
+  const expected = JSON.parse(raw)
+  await page.locator('#review').click()
+  await excerpts.first().fill('edited')
+  await page.locator('#digest button').nth(1).click()
+  expected.samples[0].text = 'edited'
+  expected.samples.splice(1, 1)
+  await page.locator('#copy').click()
+  await expect(page.locator('#feedback')).toContainText('✓')
   const copied = await page.evaluate(() => navigator.clipboard.readText())
-  expect(copied).toContain(await readFile('ENRICHMENT.md', 'utf8'))
-  expect(copied.endsWith(edited)).toBe(true)
-  expect(copied).not.toContain('Help me bake')
+  const core = (await readFile('ENRICHMENT.md', 'utf8')).split('<!-- core:start -->')[1].split('<!-- core:end -->')[0].trim()
+  expect(copied).toContain(core)
+  expect(copied).not.toMatch(/apply|AGENT\.md|terminal|enrichment\.json|\bfiles?\b/i)
+  expect(JSON.parse(copied.split('My digest\n')[1])).toEqual(expected)
   const download = page.waitForEvent('download')
   await page.getByText('Download .txt').click()
   expect(await readFile(await (await download).path(), 'utf8')).toBe(copied)
@@ -80,12 +99,21 @@ test('copy digest ≤ 30 KB; edited digest is what gets copied', async ({ page, 
 test('paste fenced enrichment → eras scene appears', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await story(page)
-  await page.locator('#answer').fill('bad answer')
-  await page.getByText('Apply', { exact: true }).click()
-  await expect(page.locator('#personal [role=alert]')).toContainText('JSON')
-  await page.locator('#digest').fill('{"samples":[]}')
+  const errors: string[] = []
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  for (const [input, message] of [['bad answer', "doesn't look"], ['{"schemaVersion":1,"topics":[{}', 'cut off'],
+    ['a'.repeat(262145), 'too long']]) {
+    await page.locator('#answer').fill(input)
+    await page.locator('#apply').click()
+    await expect(page.locator('#problem')).toContainText(message)
+    await expect(page.locator('#problem')).not.toContainText(/schemaVersion|KB/)
+    await expect(page.locator('#answer')).toHaveAttribute('aria-invalid', 'true')
+  }
+  expect(errors).toEqual(['Error', 'Error', 'Error'])
+  await page.locator('#review').click()
+  await page.getByText('Remove', { exact: true }).click()
   await apply(page)
-  await expect(page.locator('#changes')).toContainText('counted')
+  await expect(page.locator('#changes')).toContainText(/✓ Your story is personalised: 1 era, top topics.*counted/)
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'showingUp')
   for (let i = 0; i < 4 && await page.locator('main canvas').getAttribute('data-scene') !== 'eras'; i++)
@@ -118,10 +146,14 @@ test('no localStorage or IndexedDB writes through apply and start over', async (
   await story(page)
   await apply(page)
   expect(await page.evaluate(() => localStorage.length)).toBe(0)
-  await page.getByText('Start over').click()
+  await page.locator('#reset').click()
+  await page.getByText('Keep story').click()
+  await expect(page.locator('main')).toBeVisible()
+  await page.locator('#reset').click()
+  await page.locator('#restart button[value=reset]').click()
   await expect(page.locator('#dropzone')).toBeVisible()
   await expect(page.locator('#answer')).toHaveValue('')
-  await expect(page.locator('#digest')).toHaveValue('')
+  await expect(page.locator('#digest')).toBeEmpty()
   expect(await page.evaluate(() => indexedDB.databases())).toEqual([])
   expect(writes).toEqual([])
 })
@@ -134,7 +166,8 @@ test('mobile viewport landing renders without overflow', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
 })
 
-test('merges Claude, ChatGPT and CLI stats, counting overlapping web messages once', async ({ page }) => {
+test('merges Claude, ChatGPT and CLI stats, counting overlapping web messages once', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-write', 'clipboard-read'])
   const builder = new StatsBuilder(year, 'UTC')
   const ts = Date.UTC(year, 1, 1, 12)
   builder.add({ source: 'codex', kind: 'prompt', sessionKey: 'cli', ts, phraseHits: { thanks: 1 } })
@@ -154,8 +187,10 @@ test('merges Claude, ChatGPT and CLI stats, counting overlapping web messages on
   await page.locator('#files').setInputFiles([claude(), gpt, claude(), file])
   await expect(page.locator('#caption')).toContainText('3 sessions')
   await page.locator('#customize').click()
-  await expect(page.locator('#digest')).toHaveValue(/draw a bird/)
-  const digest = JSON.parse(await page.locator('#digest').inputValue())
+  await page.locator('#copy').click()
+  await expect(page.locator('#feedback')).toContainText('✓')
+  const digest = JSON.parse((await page.evaluate(() => navigator.clipboard.readText())).split('My digest\n')[1])
+  expect(JSON.stringify(digest.samples)).toContain('draw a bird')
   expect(digest.samples).toHaveLength(2)
   expect(digest.available).toContain('thanks')
 })
@@ -173,11 +208,12 @@ test('cancel stops a worker and a new file can be selected after empty or invali
   await closed
   await input.setInputFiles(archive([{ wrong: true }]))
   await expect(page.locator('#status')).toContainText('Could not read')
+  await page.locator('#year').fill(String(year))
   await input.setInputFiles(claude(1, year - 1))
   await expect(page.locator('#status')).toContainText('No activity')
   await page.locator('#year').fill(String(year - 1))
   await input.setInputFiles(claude(1, year - 1))
-  await expect(page.locator('#caption')).toContainText('1 session')
+  await expect(page.locator('#caption')).toContainText('1 active day')
 })
 
 test('file limits are checked before a worker starts', async ({ page }) => {
@@ -193,4 +229,121 @@ test('file limits are checked before a worker starts', async ({ page }) => {
   await page.locator('#files').setInputFiles({ ...claude(), name: 'huge.zip' })
   await expect(page.locator('#status')).toContainText('2 GB')
   expect(workers).toEqual([])
+})
+
+test('worker inherits connect-src and never reaches the network', async ({ page, context }) => {
+  const requests: string[] = []
+  await context.route('https://example.com/**', route => {
+    requests.push(route.request().url())
+    return route.fulfill({ body: 'unexpected', headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.goto(url)
+  const started = page.waitForEvent('worker')
+  await page.locator('#files').setInputFiles(claude())
+  await expect(page.locator('#caption')).toContainText(String(year))
+  const result = await (await started).evaluate(async () => {
+    const blocked = new Promise<string>(resolve => {
+      self.addEventListener('securitypolicyviolation', event => resolve(event.effectiveDirective), { once: true })
+      setTimeout(() => resolve('missing violation'), 1500)
+    })
+    try { await fetch('https://example.com') } catch { return blocked }
+    return 'allowed'
+  })
+  expect.soft(result).toBe('connect-src')
+  expect(requests).toEqual([])
+})
+
+test('busiest year wins, with a choice of detected years on an empty selection', async ({ page }) => {
+  await page.goto(url)
+  const file = archive([{ uuid: 'years', chat_messages: [2022, 2022, 2024].map((y, i) => ({
+    uuid: String(i), sender: 'human', created_at: y + '-05-01T10:00:00Z', text: 'A new conversation ' + i,
+  })) }])
+  await page.locator('#files').setInputFiles(file)
+  await expect(page.locator('#caption')).toContainText('2022')
+  await page.locator('#reset').click()
+  await page.locator('#year').fill('2023')
+  await page.locator('#files').setInputFiles(file)
+  await expect(page.locator('#years button')).toHaveText(['2022', '2024'])
+  await page.getByRole('button', { name: '2024' }).click()
+  await expect(page.locator('#caption')).toContainText('2024')
+})
+
+test('sample works offline and share stays in the mobile navigation row', async ({ page, context }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto(url)
+  await page.evaluate(() => document.fonts.ready)
+  await context.setOffline(true)
+  await page.getByText('See an example year').click()
+  await expect(page.getByText('Sample data')).toBeVisible()
+  await expect(page.locator('#caption')).toContainText('2026')
+  const share = (await page.locator('#share').boundingBox())!
+  expect(share.y).toBe((await page.locator('#next').boundingBox())!.y)
+  expect(share.x + share.width).toBeLessThanOrEqual(360)
+})
+
+test('topic counting failures do not blame the reply or log its contents', async ({ page }) => {
+  await story(page)
+  const errors: string[] = []
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  await page.workers()[0].evaluate(() => {
+    const test = RegExp.prototype.test
+    RegExp.prototype.test = function (text) {
+      if (text.startsWith('Help me bake')) throw new RangeError(text)
+      return test.call(this, text)
+    }
+  })
+  const topics = [{ label: 'Bread', category: 'Cooking', match: ['sourdough'] }]
+  await page.locator('#answer').fill(JSON.stringify({ schemaVersion: 1, topics, eras: [], rapidFire: [] }))
+  await page.locator('#apply').click()
+  await expect(page.locator('#problem')).toContainText('fewer topics')
+  await expect(page.locator('#answer')).not.toHaveAttribute('aria-invalid', 'true')
+  expect(errors).toEqual(['RangeError'])
+})
+
+test('the cover keeps its controls before interaction, even offline', async ({ page, context }) => {
+  await page.clock.install()
+  await page.goto(url)
+  await page.evaluate(() => document.fonts.ready)
+  await context.setOffline(true)
+  await page.locator('#files').setInputFiles(claude())
+  await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'cover')
+  await page.clock.fastForward(5500)
+  await expect(page.locator('main')).not.toHaveClass('idle')
+  await page.clock.fastForward(3500)
+  await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'showingUp')
+  await page.clock.fastForward(4500)
+  await expect(page.locator('main')).toHaveClass('idle')
+})
+
+test('duplicate ready and late progress do not boot twice or repeat a pending digest', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        this.addEventListener('message', event => {
+          if (event.data.type === 'ready' && event.isTrusted)
+            this.dispatchEvent(new MessageEvent('message', { data: event.data }))
+        })
+      }
+      postMessage(message: { type: string }) {
+        if (message.type !== 'digest') return super.postMessage(message)
+        const root = document.documentElement
+        root.dataset.requests = String(Number(root.dataset.requests ?? 0) + 1)
+        this.dispatchEvent(new MessageEvent('message', { data: { type: 'progress', bytes: 1, total: 1 } }))
+        window.addEventListener('release', () => super.postMessage(message), { once: true })
+      }
+    }
+  })
+  await page.goto(url)
+  await page.locator('#files').setInputFiles(claude())
+  await page.locator('#customize').click()
+  await page.locator('#personal [aria-label=Close]').click()
+  await page.locator('#customize').click()
+  await expect(page.locator('html')).toHaveAttribute('data-requests', '1')
+  await expect(page.locator('#apply')).toBeDisabled()
+  await page.evaluate(() => window.dispatchEvent(new Event('release')))
+  await expect(page.locator('#copy')).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('main canvas')).toHaveAttribute('data-scene', 'showingUp')
 })

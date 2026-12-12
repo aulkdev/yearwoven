@@ -26,52 +26,81 @@
     </ol>
     <section id="dropzone" aria-label="Import exports">
       <div id="chooser">
-        <label>Year <input type="number" id="year" min="2000" max="9999" required autocomplete="off"></label>
+        <span>Drop your export zip here — no need to unzip — or</span>
         <button id="browse" class="primary">Choose files</button>
         <input hidden type="file" id="files" multiple accept=".zip,.json" autocomplete="off">
-        <span>One or more export zips<br>Optional CLI stats.json</span>
+        <label>Year <input type="number" id="year" min="2000" max="9999" placeholder="Auto" title="Leave blank for the busiest year" autocomplete="off"></label>
       </div>
       <div id="reading" hidden>
         <label>Weaving your year… <progress id="bytes"></progress></label>
         <button id="cancel">Cancel</button>
       </div>
       <div id="status" role="alert"></div>
+      <div id="years"></div>
+      <p class="privacy"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="7" width="10" height="8" rx="2"/><path d="M5 7V4a3 3 0 016 0v3"/></svg> Everything runs in your browser. Nothing is uploaded.</p>
+      <details>
+        <summary>How do I know?</summary>
+        No network requests after the page loads. Works offline. <a href="https://github.com/aulkdev/yearwoven">Open source on GitHub.</a>
+      </details>
     </section>
-    <p class="privacy">Everything runs in your browser. Nothing is uploaded.</p>
+    <button id="demo">See an example year</button>
     <div class="help">
       <details>
         <summary>How to export from claude.ai</summary>
-        <p>Open Settings in Claude and choose Privacy. Select Export data and confirm. Download the zip from the email Claude sends you. <a href="https://support.claude.com/en/articles/9450526-export-your-claude-data">Claude export guide</a></p>
+        <ol>
+          <li>Open Settings in Claude and choose Privacy.</li>
+          <li>Select Export data and confirm.</li>
+          <li>Download the zip from Claude’s email.</li>
+        </ol>
+        <a href="https://support.claude.com/en/articles/9450526-export-your-claude-data">Claude export guide</a>
       </details>
       <details>
         <summary>How to export from ChatGPT</summary>
-        <p>Open Settings in ChatGPT and choose Data Controls. Select Export Data and confirm. Download the zip from the notification OpenAI sends you. <a href="https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data">ChatGPT export guide</a></p>
+        <ol>
+          <li>Open Settings in ChatGPT and choose Data Controls.</li>
+          <li>Select Export Data and confirm.</li>
+          <li>Download the zip from OpenAI’s notification.</li>
+        </ol>
+        <a href="https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data">ChatGPT export guide</a>
       </details>
     </div>
-    <a href="https://github.com/aulkdev/yearwoven#readme">Use Claude Code or Codex? Paste one line into your agent</a>
+    <a href="https://github.com/aulkdev/yearwoven#readme">Use Claude Code or Codex? Paste one line into your agent</a> or drop your stats.json above.
+    <p>Made with yearwoven — make yours, or fork it.</p>
     <footer><a href="https://github.com/aulkdev/yearwoven">github.com/aulkdev/yearwoven</a> · MIT</footer>
   </div>
   <!-- viewer -->
   <div id="tools" hidden>
+    <span id="sample" hidden>Sample data</span>
     <div id="changes" role="status" hidden></div>
     <button id="customize">Make it personal</button>
     <button id="reset">Start over</button>
   </div>
   <dialog id="personal" aria-labelledby="personal-title">
     <form method="dialog"><h2 id="personal-title">Make it personal</h2><button aria-label="Close">×</button></form>
-    <p>Paste this into Claude or ChatGPT. It contains short excerpts of your chats — review it first.</p>
-    <label for="digest">Edit your digest</label>
-    <textarea id="digest" rows="6" autocomplete="off" spellcheck="false" disabled placeholder="Preparing excerpts…"></textarea>
+    <p>Your AI gives your year a title, eras and topics. Your chats stay with you until you paste them.</p>
+    <h3>1 Copy</h3>
+    <details>
+      <summary id="review">Preparing excerpts…</summary>
+      <p>Edit or remove excerpts before sharing. The digest also includes the year, months, services and available statistics.</p>
+      <div id="digest"></div>
+    </details>
     <div>
       <button id="copy" class="primary" disabled>Copy prompt + digest</button>
       <button id="save" disabled>Download .txt</button>
     </div>
     <span id="feedback" role="status"></span>
-    <label for="answer">Paste the AI’s answer here</label>
-    <textarea id="answer" rows="4" autocomplete="off" spellcheck="false" placeholder="JSON answer"></textarea>
+    <h3>2 Paste into Claude or ChatGPT</h3>
+    <p>Start a new chat. Wait for the full reply.</p>
+    <h3><label for="answer">3 Paste the reply here</label></h3>
+    <textarea id="answer" rows="4" autocomplete="off" spellcheck="false" placeholder="Paste the whole reply here" aria-describedby="problem"></textarea>
     <button id="apply" class="primary" disabled>Apply</button>
-    <div role="alert"></div>
+    <div id="problem" role="alert"></div>
     <p id="details"></p>
+  </dialog>
+  <dialog id="restart" aria-labelledby="restart-title">
+    <h2 id="restart-title">Start over?</h2>
+    <p>Your personalised story will be cleared.</p>
+    <form method="dialog"><button autofocus>Keep story</button><button value="reset">Start over</button></form>
   </dialog>
   <script type="module" src="./main.ts"></script>
 </body>
