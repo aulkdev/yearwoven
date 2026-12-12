@@ -4625,13 +4625,14 @@ async function buildDigest(events, profile, seed, options2 = {}) {
   for await (const event of events) {
     const date3 = new Date(event.ts);
     year ??= date3.getFullYear();
-    builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone);
-    builder.add(event);
+    if (!options2.stats) builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    builder?.add(event);
     if (event.kind !== "prompt" || date3.getFullYear() !== year) continue;
     if (event.title) samples.add(date3.getMonth() + 1, event.source, event.title);
     if (event.text) samples.add(date3.getMonth() + 1, event.source, event.text, event.project);
   }
-  const values = builder && statValues(derive(builder.result(), defaultPricing), true);
+  const stats = options2.stats ?? (builder && derive(builder.result(), defaultPricing));
+  const values = stats && statValues(stats, true);
   return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), profile, canonicalStatKeys.filter((key2) => values?.get(key2)));
 }
 function mergeDigests(files) {
@@ -4894,13 +4895,8 @@ import { dirname as dirname4, join as join3 } from "node:path";
 import { createHash as createHash3 } from "node:crypto";
 import { readFile as readFile2, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-function machineId() {
-  return createHash3("sha256").update(hostname()).digest("hex").slice(0, 8);
-}
-function createStatsFile(raw, tool) {
-  const machine = machineId();
-  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
-}
+
+// src/core/parse-stats.ts
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -4915,6 +4911,15 @@ function parseStatsFile(file) {
   if (!("machine" in file) || typeof file.machine !== "string" || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
     throw new Error("Incomplete yearwoven.stats file");
   return file;
+}
+
+// src/core/stats-file.ts
+function machineId() {
+  return createHash3("sha256").update(hostname()).digest("hex").slice(0, 8);
+}
+function createStatsFile(raw, tool) {
+  const machine = machineId();
+  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
 }
 async function writeStatsFile(path, f) {
   await writeFile(path, JSON.stringify(f) + "\n", { mode: 384 });

@@ -23,4 +23,5 @@ jobs:
       - run: pnpm test
       - run: pnpm check:private
       - run: pnpm build
+      - run: pnpm build:site
       - run: git diff --exit-code dist/

@@ -3,7 +3,7 @@ import { derive } from './derive.js'
 import { defaultPricing } from './pricing.js'
 import { StatsBuilder } from './stats-builder.js'
 import { canonicalStatKeys, statKeys, statValues } from './stat-values.js'
-import type { ActivityEvent, SourceId } from './types.js'
+import type { ActivityEvent, SourceId, Stats } from './types.js'
 
 export const DIGEST_LIMIT = { cli: 200_000, web: 30_000 }
 export interface Digest {
@@ -144,20 +144,21 @@ function sampler(seed: number, options?: ScrubOptions) {
 }
 
 export async function buildDigest(events: AsyncIterable<ActivityEvent>, profile: Digest['profile'], seed: number,
-  options: ScrubOptions & { year?: number } = {}): Promise<Digest> {
+  options: ScrubOptions & { year?: number; stats?: Stats } = {}): Promise<Digest> {
   const samples = sampler(seed, options)
   let year = options.year
   let builder: StatsBuilder | undefined
   for await (const event of events) {
     const date = new Date(event.ts)
     year ??= date.getFullYear()
-    builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
-    builder.add(event)
+    if (!options.stats) builder ??= new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone)
+    builder?.add(event)
     if (event.kind !== 'prompt' || date.getFullYear() !== year) continue
     if (event.title) samples.add(date.getMonth() + 1, event.source, event.title)
     if (event.text) samples.add(date.getMonth() + 1, event.source, event.text, event.project)
   }
-  const values = builder && statValues(derive(builder.result(), defaultPricing), true)
+  const stats = options.stats ?? (builder && derive(builder.result(), defaultPricing))
+  const values = stats && statValues(stats, true)
   return samples.finish(year ?? new Date().getFullYear(), profile, canonicalStatKeys.filter(key => values?.get(key)))
 }
 

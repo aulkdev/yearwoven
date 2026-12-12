@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'none'; worker-src 'self' blob:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yearwoven · Your AI year, woven.</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../viewer/styles.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="landing" role="main">
+    <strong><span aria-hidden="true">✳</span> yearwoven</strong>
+    <div class="hero">
+      <div>
+        <h1>Your AI year, <em>woven.</em></h1>
+        <p>Turn your Claude and ChatGPT conversations into a story you can watch and share.</p>
+      </div>
+      <canvas id="art" width="1080" height="680" aria-hidden="true"></canvas>
+    </div>
+    <ol>
+      <li>Export your data</li>
+      <li>Drop the zip here</li>
+      <li>Watch your year</li>
+    </ol>
+    <section id="dropzone" aria-label="Import exports">
+      <div id="chooser">
+        <label>Year <input type="number" id="year" min="2000" max="9999" required autocomplete="off"></label>
+        <button id="browse" class="primary">Choose files</button>
+        <input hidden type="file" id="files" multiple accept=".zip,.json" autocomplete="off">
+        <span>One or more export zips<br>Optional CLI stats.json</span>
+      </div>
+      <div id="reading" hidden>
+        <label>Weaving your year… <progress id="bytes"></progress></label>
+        <button id="cancel">Cancel</button>
+      </div>
+      <div id="status" role="alert"></div>
+    </section>
+    <p class="privacy">Everything runs in your browser. Nothing is uploaded.</p>
+    <div class="help">
+      <details>
+        <summary>How to export from claude.ai</summary>
+        <p>Open Settings in Claude and choose Privacy. Select Export data and confirm. Download the zip from the email Claude sends you. <a href="https://support.claude.com/en/articles/9450526-export-your-claude-data">Claude export guide</a></p>
+      </details>
+      <details>
+        <summary>How to export from ChatGPT</summary>
+        <p>Open Settings in ChatGPT and choose Data Controls. Select Export Data and confirm. Download the zip from the notification OpenAI sends you. <a href="https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data">ChatGPT export guide</a></p>
+      </details>
+    </div>
+    <a href="https://github.com/aulkdev/yearwoven#readme">Use Claude Code or Codex? Paste one line into your agent</a>
+    <footer><a href="https://github.com/aulkdev/yearwoven">github.com/aulkdev/yearwoven</a> · MIT</footer>
+  </div>
+  <!-- viewer -->
+  <div id="tools" hidden>
+    <div id="changes" role="status" hidden></div>
+    <button id="customize">Make it personal</button>
+    <button id="reset">Start over</button>
+  </div>
+  <dialog id="personal" aria-labelledby="personal-title">
+    <form method="dialog"><h2 id="personal-title">Make it personal</h2><button aria-label="Close">×</button></form>
+    <p>Paste this into Claude or ChatGPT. It contains short excerpts of your chats — review it first.</p>
+    <label for="digest">Edit your digest</label>
+    <textarea id="digest" rows="6" autocomplete="off" spellcheck="false" disabled placeholder="Preparing excerpts…"></textarea>
+    <div>
+      <button id="copy" class="primary" disabled>Copy prompt + digest</button>
+      <button id="save" disabled>Download .txt</button>
+    </div>
+    <span id="feedback" role="status"></span>
+    <label for="answer">Paste the AI’s answer here</label>
+    <textarea id="answer" rows="4" autocomplete="off" spellcheck="false" placeholder="JSON answer"></textarea>
+    <button id="apply" class="primary" disabled>Apply</button>
+    <div role="alert"></div>
+    <p id="details"></p>
+  </dialog>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

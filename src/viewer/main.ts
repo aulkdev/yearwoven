@@ -5,13 +5,13 @@ import { buildStory, loadYearbook, renderer } from './story.js'
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 
-async function start(book: ReturnType<typeof loadYearbook>) {
+export async function start(book: ReturnType<typeof loadYearbook>) {
   if (!book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
     element('status').textContent = 'No activity found for this year.'
     return
   }
   await loadFonts()
-  const canvas = document.querySelector('canvas')!
+  const canvas = document.querySelector<HTMLCanvasElement>('main > canvas')!
   const ctx = canvas.getContext('2d')!
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const options: ViewOptions = { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true }
@@ -94,8 +94,9 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     paint()
   }
 
+  const modalOpen = () => document.querySelector('dialog[open]') !== null
   function tick(now: number) {
-    const active = !motion.matches && !document.hidden && !notice.open && !filters.open && !images.open
+    const active = !motion.matches && !document.hidden && !modalOpen()
     if (active && !paused && pressedAt === undefined && (!next.disabled || elapsed < cards[index].scene.introMs)) {
       elapsed += Math.max(0, now - last)
       if (!next.disabled && elapsed >= cards[index].scene.holdMs) show(index + 1, true)
@@ -119,7 +120,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   next.onclick = () => show(index + 1)
   pause.onclick = toggle
   document.addEventListener('keydown', event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || filters.open || notice.open || images.open) return
+    if (event.altKey || event.ctrlKey || event.metaKey || modalOpen()) return
     if (event.key === 'Home') show(0)
     else if (event.key === 'End') show(cards.length - 1)
     else if (event.key === 'ArrowLeft') show(index - 1)
@@ -263,6 +264,16 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   progress()
   show(0)
   requestAnimationFrame(tick)
+
+  // Replay an enriched copy of this year without installing a second set of listeners.
+  return (updated: typeof book) => {
+    book = updated
+    paused = false
+    index = 0
+    options.hiddenTopics = []
+    refresh('public')
+    wake()
+  }
 }
 
 function fail(error: unknown, message: string) {
@@ -272,8 +283,10 @@ function fail(error: unknown, message: string) {
   element('status').textContent = message
 }
 
-try {
-  start(loadYearbook()).catch(error => fail(error, 'Could not display this yearbook. Reload the viewer and try again.'))
-} catch (error) {
-  fail(error, 'Could not open this yearbook. Check the file and try again.')
+if (document.getElementById('yearbook')) {
+  try {
+    start(loadYearbook()).catch(error => fail(error, 'Could not display this yearbook. Reload the viewer and try again.'))
+  } catch (error) {
+    fail(error, 'Could not open this yearbook. Check the file and try again.')
+  }
 }

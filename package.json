@@ -14,7 +14,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "pretest:e2e": "pnpm build",
+    "pretest:e2e": "pnpm build && pnpm build:site",
+    "build:site": "vite build --config vite.site.config.ts",
     "test:e2e": "playwright test",
     "build": "node scripts/build-cli.mjs && vite build --config vite.viewer.config.ts",
     "check:private": "node scripts/check-private.mjs"
