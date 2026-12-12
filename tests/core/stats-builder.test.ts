@@ -50,3 +50,16 @@ test('only sessions with prompts accrue active minutes, including events before 
   b.add({ ...prompt, ts: prompt.ts + 60 * 60000 })
   expect(b.result().days['2026-01-01'].minutes).toBe(60)
 })
+
+test('counts keyed prompts once per source and keeps all unkeyed prompts', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let i = 0; i < 2; i++) {
+    b.add({ ...prompt, messageKey: 'key' })
+    b.add(prompt)
+  }
+  b.add({ ...prompt, source: 'chatgpt', sessionKey: 'other', messageKey: 'key' })
+  const raw = b.result()
+  expect(raw.sessions.s.prompts).toBe(3)
+  expect(raw.days['2026-01-01'].prompts).toBe(4)
+  expect(raw.hours[0]).toBe(4)
+})

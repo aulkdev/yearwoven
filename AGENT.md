@@ -74,7 +74,7 @@ For counts alone, skip all digest commands here and transfer only stats. Use a d
 
 Ask “Would you like to include chats from claude.ai or ChatGPT?” If yes, walk them through Settings → Privacy (Claude) or Data controls (ChatGPT) → Export data. Have them download the ZIP from the email and tell you its local path. Leave it zipped.
 
-Run `collect --import <zip|json>` here with the actual path quoted. This collects local activity again and adds web activity to the same `stats.json`. Repeat `--import` for additional exports. A bare `conversations.json` works too.
+Run `collect --import <zip|json>` here with the actual path quoted. This collects local activity again and adds web activity to the same `stats.json`. Repeat `--import` for additional exports. Overlapping messages count once per run. When combining computers, **import web exports on one machine only**. Saved stats omit message keys, so merging cannot remove duplicate web activity. A bare `conversations.json` works too.
 
 ```sh
 npx -y github:aulkdev/yearwoven collect --import "export.zip" --out stats.json

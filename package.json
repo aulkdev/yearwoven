@@ -10,12 +10,6 @@
     "yearwoven": "dist/cli.mjs"
   },
   "files": ["dist"],
-  "imports": {
-    "#export-input": {
-      "node": "./src/cli/export-input.ts",
-      "default": "./src/core/sources/blob.ts"
-    }
-  },
   "packageManager": "pnpm@11.10.0",
   "scripts": {
     "typecheck": "tsc --noEmit",

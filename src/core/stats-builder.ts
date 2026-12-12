@@ -76,7 +76,7 @@ export class StatsBuilder {
       return
     }
 
-    if (e.kind === 'assistant' && e.messageKey !== undefined) {
+    if ((e.kind === 'assistant' || e.kind === 'prompt') && e.messageKey !== undefined) {
       const key = e.source + ':' + e.messageKey
       if (this.messages.has(key)) return
       this.messages.add(key)

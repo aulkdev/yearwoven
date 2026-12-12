@@ -1,9 +1,8 @@
 import { JSONParser, TokenType } from '@streamparser/json'
 import { Unzip, UnzipInflate, UnzipPassThrough, type UnzipDecoder } from 'fflate'
-import { exportInput } from '#export-input'
 
 export type WebKind = 'claude-web' | 'chatgpt'
-export type ExportInput = ReadableStream<Uint8Array> | string
+export type ExportInput = ReadableStream<Uint8Array> | Blob
 
 // fflate buffers compressed chunks for entries that haven't started. Consume
 // those bytes with a no-op decoder so even large attachments never inflate.
@@ -66,6 +65,53 @@ async function* extract(stream: ReadableStream<Uint8Array>) {
   if (zip) throw new Error('Missing or incomplete conversations.json in ZIP')
 }
 
+const quote = 0x22, backslash = 0x5c, comma = 0x2c
+const openArray = 0x5b, closeArray = 0x5d, openObject = 0x7b, closeObject = 0x7d
+const maxTotal = 4 * 1024 ** 3
+const maxRow = 64 * 1024 ** 2
+interface Limits { totalBytes?: number; rowBytes?: number }
+
+// Bound the input before either parser can buffer an oversized token.
+// Only unquoted commas at depth one separate rows in the root array.
+async function* jsonChunks(input: ExportInput, limits: Limits = {}) {
+  const totalLimit = Math.min(limits.totalBytes ?? maxTotal, maxTotal)
+  const rowLimit = Math.min(limits.rowBytes ?? maxRow, maxRow)
+  let total = 0, row = 0, depth = 0
+  let quoted = false, escaped = false
+  const bom = [0xef, 0xbb, 0xbf]
+  let matched = 0
+  for await (let chunk of extract('stream' in input ? input.stream() : input)) {
+    total += chunk.length
+    if (total > totalLimit) throw new Error(`conversations.json exceeds ${totalLimit} bytes`)
+    while (matched < bom.length && chunk.length) {
+      if (chunk[0] !== bom[matched]) {
+        if (matched) throw new Error('Invalid conversations JSON')
+        matched = bom.length
+        break
+      }
+      matched++
+      chunk = chunk.subarray(1)
+    }
+    if (!chunk.length) continue
+    for (let i = 0; i < chunk.length; i++) {
+      const byte = chunk[i]
+      if (!quoted && depth === 1 && (byte === comma || byte === closeArray)) {
+        row = 0
+      } else if (depth && ++row > rowLimit) {
+        throw new Error(`Conversation exceeds ${rowLimit} bytes`)
+      }
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (byte === backslash) escaped = true
+        else if (byte === quote) quoted = false
+      } else if (byte === quote) quoted = true
+      else if (byte === openArray || byte === openObject) depth++
+      else if (byte === closeArray || byte === closeObject) depth--
+    }
+    yield chunk
+  }
+}
+
 function arrayParser(emit: (value: unknown) => void) {
   const parser = new JSONParser({ paths: ['$.*'], keepStack: false, stringBufferSize: 64 * 1024 })
   parser.onValue = ({ value, parent }) => {
@@ -80,10 +126,11 @@ export function isRow(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export async function openExport(file: Blob | ExportInput) {
-  const chunks = extract(typeof file === 'string' || 'stream' in file ? exportInput(file) : file)
+export async function openExport(file: ExportInput, limits?: Limits) {
+  const chunks = jsonChunks(file, limits)
   // Replay the detection prefix for the caller, then pull only as requested.
   const prefix: Uint8Array[] = []
+  let prefixBytes = 0
   // Inspect container starts at array[i].key. A nested marker or a title
   // with the same spelling is not evidence, and messages may be very large.
   const parser = new JSONParser({ paths: [], keepStack: false, stringBufferSize: 8192 })
@@ -106,8 +153,10 @@ export async function openExport(file: Blob | ExportInput) {
     while (!kind) {
       const next = await chunks.next()
       if (next.done) throw new Error('Unrecognized web export')
-      prefix.push(next.value)
       parser.write(next.value)
+      prefixBytes += next.value.length
+      if (!kind && prefixBytes > maxRow) throw new Error('Unrecognized web export in first 64 MiB')
+      prefix.push(next.value)
     }
   } catch (error) {
     await chunks.return(undefined)
@@ -129,10 +178,9 @@ export async function openExport(file: Blob | ExportInput) {
 }
 
 export async function* conversationRows(input: ExportInput) {
-  const stream = typeof input === 'string' ? exportInput(input) : input
   const pending: unknown[] = []
   const parser = arrayParser(row => pending.push(row))
-  for await (const chunk of extract(stream)) {
+  for await (const chunk of jsonChunks(input)) {
     parser.write(chunk)
     yield* pending
     pending.length = 0

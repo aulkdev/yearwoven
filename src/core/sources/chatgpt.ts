@@ -6,9 +6,12 @@ import { isRow, type ExportInput } from './zip.js'
  * Synthetic export assumptions to verify with the owner's export.
  * Each id/conversation_id has an optional title and a mapping containing
  * every branch. Enumerate nodes directly so broken parent/children links
- * can't hide branches or cause cycles. Empty nodes are structural. Message
- * IDs deduplicate within a conversation. Times are Unix seconds. Only
- * string parts of user text and multimodal text can contribute samples.
+ * can't hide branches or cause cycles. Count each message ID once per
+ * conversation across edited and regenerated branches, so edited prompts
+ * with new IDs count separately. Skip structural nodes, user_editable_context
+ * (custom instructions) and messages marked visually hidden in metadata.
+ * Times are Unix seconds. Only string parts of user text and multimodal
+ * text can contribute samples.
  */
 function promptLine(content: unknown) {
   if (!isRow(content) || !Array.isArray(content.parts)) return
@@ -22,6 +25,8 @@ function* messages(mapping: Row, opts: SourceOpts) {
     const message: Row = isRow(node) && isRow(node.message) ? node.message : {}
     const role = isRow(message.author) && message.author.role
     if (role === 'system' || role === 'tool') continue
+    if (isRow(message.content) && message.content.content_type === 'user_editable_context') continue
+    if (isRow(message.metadata) && message.metadata.is_visually_hidden_from_conversation === true) continue
     const id = name(message.id)
     if (!id || (role !== 'user' && role !== 'assistant')) {
       opts.onWarn('Invalid chatgpt message')

@@ -3404,15 +3404,6 @@ var Unzip = /* @__PURE__ */ (function() {
   return Unzip2;
 })();
 
-// src/cli/export-input.ts
-import { createReadStream as createReadStream2 } from "node:fs";
-import { Readable } from "node:stream";
-function exportInput(file) {
-  if (typeof file !== "string") return file.stream();
-  const input = createReadStream2(file);
-  return Readable.toWeb(input, { strategy: { highWaterMark: 1 } });
-}
-
 // src/core/sources/zip.ts
 var Discard = class {
   static compression = 0;
@@ -3471,6 +3462,53 @@ async function* extract(stream) {
   }
   if (zip) throw new Error("Missing or incomplete conversations.json in ZIP");
 }
+var quote = 34;
+var backslash = 92;
+var comma = 44;
+var openArray = 91;
+var closeArray = 93;
+var openObject = 123;
+var closeObject = 125;
+var maxTotal = 4 * 1024 ** 3;
+var maxRow = 64 * 1024 ** 2;
+async function* jsonChunks(input, limits = {}) {
+  const totalLimit = Math.min(limits.totalBytes ?? maxTotal, maxTotal);
+  const rowLimit = Math.min(limits.rowBytes ?? maxRow, maxRow);
+  let total = 0, row = 0, depth = 0;
+  let quoted = false, escaped = false;
+  const bom = [239, 187, 191];
+  let matched = 0;
+  for await (let chunk of extract("stream" in input ? input.stream() : input)) {
+    total += chunk.length;
+    if (total > totalLimit) throw new Error(`conversations.json exceeds ${totalLimit} bytes`);
+    while (matched < bom.length && chunk.length) {
+      if (chunk[0] !== bom[matched]) {
+        if (matched) throw new Error("Invalid conversations JSON");
+        matched = bom.length;
+        break;
+      }
+      matched++;
+      chunk = chunk.subarray(1);
+    }
+    if (!chunk.length) continue;
+    for (let i2 = 0; i2 < chunk.length; i2++) {
+      const byte = chunk[i2];
+      if (!quoted && depth === 1 && (byte === comma || byte === closeArray)) {
+        row = 0;
+      } else if (depth && ++row > rowLimit) {
+        throw new Error(`Conversation exceeds ${rowLimit} bytes`);
+      }
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (byte === backslash) escaped = true;
+        else if (byte === quote) quoted = false;
+      } else if (byte === quote) quoted = true;
+      else if (byte === openArray || byte === openObject) depth++;
+      else if (byte === closeArray || byte === closeObject) depth--;
+    }
+    yield chunk;
+  }
+}
 function arrayParser(emit) {
   const parser = new JSONParser({ paths: ["$.*"], keepStack: false, stringBufferSize: 64 * 1024 });
   parser.onValue = ({ value, parent }) => {
@@ -3485,9 +3523,10 @@ function arrayParser(emit) {
 function isRow3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-async function openExport(file) {
-  const chunks = extract(typeof file === "string" || "stream" in file ? exportInput(file) : file);
+async function openExport(file, limits) {
+  const chunks = jsonChunks(file, limits);
   const prefix = [];
+  let prefixBytes = 0;
   const parser = new JSONParser({ paths: [], keepStack: false, stringBufferSize: 8192 });
   let depth = 0;
   let key2;
@@ -3510,8 +3549,10 @@ async function openExport(file) {
     while (!kind) {
       const next = await chunks.next();
       if (next.done) throw new Error("Unrecognized web export");
-      prefix.push(next.value);
       parser.write(next.value);
+      prefixBytes += next.value.length;
+      if (!kind && prefixBytes > maxRow) throw new Error("Unrecognized web export in first 64 MiB");
+      prefix.push(next.value);
     }
   } catch (error) {
     await chunks.return(void 0);
@@ -3534,10 +3575,9 @@ async function openExport(file) {
   return { kind, conversations };
 }
 async function* conversationRows(input) {
-  const stream = typeof input === "string" ? exportInput(input) : input;
   const pending = [];
   const parser = arrayParser((row) => pending.push(row));
-  for await (const chunk of extract(stream)) {
+  for await (const chunk of jsonChunks(input)) {
     parser.write(chunk);
     yield* pending;
     pending.length = 0;
@@ -3553,8 +3593,9 @@ function firstLine(value) {
   return typeof value === "string" ? value.split(/[\r\n\u2028\u2029]/, 1)[0].trim() || void 0 : void 0;
 }
 var encoder = new TextEncoder();
-async function sessionHash(source3, id) {
-  const digest2 = await crypto.subtle.digest("SHA-256", encoder.encode(source3 + ":" + id));
+var salt = crypto.randomUUID();
+async function hash(value) {
+  const digest2 = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest2, 0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 async function* webEvents(source3, input, opts, read) {
@@ -3577,12 +3618,12 @@ async function* webEvents(source3, input, opts, read) {
       }
       if (year !== opts.year || seen.has(id)) continue;
       seen.add(id);
-      sessionKey ??= await sessionHash(source3, conversation.id);
+      sessionKey ??= await hash(source3 + ":" + conversation.id);
       first = Math.min(first, ts);
       last = Math.max(last, ts);
-      const event = { source: source3, sessionKey, ts, kind };
+      const messageKey = await hash(JSON.stringify([salt, source3, conversation.id, id]));
+      const event = { source: source3, sessionKey, ts, kind, messageKey };
       if (kind === "assistant") {
-        event.messageKey = sessionKey + ":" + id;
         if (message.model) event.model = message.model;
       } else if (opts.includeText) {
         if (message.text) event.text = message.text;
@@ -3610,6 +3651,8 @@ function* messages(mapping, opts) {
     const message = isRow3(node) && isRow3(node.message) ? node.message : {};
     const role = isRow3(message.author) && message.author.role;
     if (role === "system" || role === "tool") continue;
+    if (isRow3(message.content) && message.content.content_type === "user_editable_context") continue;
+    if (isRow3(message.metadata) && message.metadata.is_visually_hidden_from_conversation === true) continue;
     const id = name3(message.id);
     if (!id || role !== "user" && role !== "assistant") {
       opts.onWarn("Invalid chatgpt message");
@@ -3662,8 +3705,17 @@ function claudeWebEvents(input, opts) {
   });
 }
 
+// src/cli/export-input.ts
+import { createReadStream as createReadStream2 } from "node:fs";
+import { Readable } from "node:stream";
+function exportInput(file) {
+  const input = createReadStream2(file);
+  return Readable.toWeb(input, { strategy: { highWaterMark: 1 } });
+}
+
 // src/cli/imports.ts
 async function* importEvents(files, options2) {
+  const seen = /* @__PURE__ */ new Set();
   const ranges = /* @__PURE__ */ new Map();
   for (const file of files) {
     let onCoverage2 = function({ from, to }) {
@@ -3684,6 +3736,8 @@ async function* importEvents(files, options2) {
     let prompts = 0;
     let dates = "no in-year messages";
     for await (const event of events(conversations, { ...opts, onCoverage: onCoverage2 })) {
+      if (seen.has(event.messageKey)) continue;
+      seen.add(event.messageKey);
       sessions.add(event.sessionKey);
       if (event.kind === "prompt") prompts++;
       yield event;
@@ -4067,7 +4121,7 @@ var StatsBuilder = class {
       project2.deleted += e.commit.deleted;
       return;
     }
-    if (e.kind === "assistant" && e.messageKey !== void 0) {
+    if ((e.kind === "assistant" || e.kind === "prompt") && e.messageKey !== void 0) {
       const key2 = e.source + ":" + e.messageKey;
       if (this.messages.has(key2)) return;
       this.messages.add(key2);

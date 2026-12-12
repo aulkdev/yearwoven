@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
 import { makeCodexFixture } from '../../fixtures/gen/codex.js'
 import { chatgptConversation, claudeConversation, exportZip } from '../../fixtures/gen/web-exports.js'
+import { importEvents } from '../../src/cli/imports.js'
 import { parseArgs } from '../../src/cli/args.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
 import { derive } from '../../src/core/derive.js'
@@ -339,4 +340,38 @@ test('apply counts local prompts, merges stats, reports drops privately and writ
   expect(bad.status).toBe(1)
   expect(bad.stderr).not.toContain('private-example')
   expect(await readFile(join(home, 'local/yearbook.json'), 'utf8')).toBe(json)
+})
+
+test('duplicate ZIPs and overlapping snapshots keep unique activity, samples and topics', async () => {
+  const row = claudeConversation()
+  await writeFile(join(home, 'new.zip'), exportZip([row]))
+  await writeFile(join(home, 'old.zip'), exportZip([{ ...row, chat_messages: row.chat_messages.slice(0, 2) }]))
+  await writeFile(join(home, 'plants.json'), JSON.stringify({
+    schemaVersion: 1, eras: [], rapidFire: [],
+    topics: [{ category: 'Hobbies', label: 'Plants', match: ['garden', 'flowers'] }],
+  }))
+  async function snapshot(...files: string[]) {
+    const imports = files.flatMap(file => ['--import', file])
+    const result = cli(...collect, ...imports, '--out', 'snapshot.json')
+    expect(result.status, result.stderr).toBe(0)
+    const { raw } = await readStatsFile(join(home, 'snapshot.json'))
+    expect(cli('digest', '--year', '2026', '--profile', 'web', ...imports, '--out', 'snapshot-digest.json').status).toBe(0)
+    expect(cli('apply', 'plants.json', ...imports, '--stats', 'snapshot.json', '--out', 'snapshot-book.json').stderr)
+      .toContain('Topic matches: 1')
+    return { raw, digest: await readFile(join(home, 'snapshot-digest.json'), 'utf8') }
+  }
+  const once = await snapshot('new.zip')
+  expect(derive(once.raw, defaultPricing).bySource['claude-web']).toMatchObject({ prompts: 2, sessions: 1 })
+  expect.soft(await snapshot('new.zip', 'new.zip')).toEqual(once)
+  expect(await snapshot('old.zip', 'new.zip')).toEqual(once)
+})
+
+test('importEvents filters repeated prompts and assistants before digest and topic consumers', async () => {
+  const path = join(home, 'duplicate.zip')
+  await writeFile(path, exportZip([chatgptConversation()]))
+  const kinds = []
+  for await (const event of importEvents([path, path], () => ({
+    year: 2026, includeText: true, labels: new Map(), onWarn() {}, onCoverage() {},
+  }))) kinds.push(event.kind)
+  expect(kinds).toEqual(['prompt', 'assistant', 'assistant'])
 })

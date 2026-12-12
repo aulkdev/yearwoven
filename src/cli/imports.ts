@@ -8,6 +8,7 @@ import { exportInput } from './export-input.js'
 export async function* importEvents(
   files: string[], options: (source: WebKind) => SourceOpts,
 ) {
+  const seen = new Set<string>()
   const ranges = new Map<WebKind, Coverage>()
   for (const file of files) {
     const { kind, conversations } = await openExport(exportInput(file))
@@ -27,6 +28,8 @@ export async function* importEvents(
       opts.onCoverage(coverage)
     }
     for await (const event of events(conversations, { ...opts, onCoverage })) {
+      if (seen.has(event.messageKey)) continue
+      seen.add(event.messageKey)
       sessions.add(event.sessionKey)
       if (event.kind === 'prompt') prompts++
       yield event
