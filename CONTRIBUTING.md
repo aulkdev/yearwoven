@@ -41,7 +41,7 @@ The CLI and viewer in `dist/` are committed so people can run yearwoven straight
 - [ ] In a Claude artifact, **Save as PNG** shows the save dialog (artifacts block downloads; native saving needs a documented API first).
 - [ ] On a physical touch device, check that a tap creates a ripple and that idle controls fade out and return on tap.
 
-`mini/mini.html` is 24,198 bytes. Keep it at or below 24,576 bytes because plain chats have to retype the template. Check with `wc -c mini/mini.html`.
+Keep `mini/mini.html` at or below 24,576 bytes because plain chats have to retype the template. Check with `wc -c mini/mini.html`.
 
 ## Regenerate the screenshots
 
