@@ -32,12 +32,20 @@ export function rapidLines(s: Stats, transcripts: boolean) {
   ].filter((line): line is string => typeof line === 'string')
 }
 
+const modelNames = new Map([
+  ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
+  ['claude-haiku', 'Claude Haiku'], ['claude-fable', 'Claude Fable'],
+  ['gpt-astra', 'GPT Astra'], ['gpt-sol', 'GPT Sol'], ['gpt', 'GPT'], ['o', 'OpenAI o'],
+])
+
+const clockHour = (hour: number) => number(hour).padStart(2, '0')
+
 export const copy = {
   cover: 'Your year with AI', showingUp: 'Showing up', rhythm: 'Your rhythm', eras: 'Your eras',
   built: 'What you built', explored: 'What you explored', bigOne: 'The big one', rapidFire: 'Rapid fire',
   crew: 'Your crew', fuel: 'Fuel', growth: 'How you grew', badges: 'Badges', title: 'Your title',
   summary: 'Your year in review',
-  fallback: '—', model: 'Other model', category: 'Other interests', mcp: 'MCP tool',
+  emoji: '✨', model: (family: string) => modelNames.get(family) ?? 'Other', category: 'Other interests', mcp: 'MCP tool',
   era: (i: number) => `Chapter ${number(i + 1)}`,
   localTopics: "Topics counted on this machine's data",
   since: (from: string) => `Transcript data since ${date.format(new Date(from))}`,
@@ -46,13 +54,16 @@ export const copy = {
   days: (n: number) => `${number(n)} active ${n === 1 ? 'day' : 'days'}`,
   streak: (n: number) => `${number(n)}-day streak`,
   hours: (n: number) => `About ${number(n)} active hours`,
-  peak: ([start, end]: number[]) => `${number(start)}:00–${number(end)}:00`,
+  peak: ([start, end]: number[]) => `${clockHour(start)}:00–${clockHour(end)}:00`,
   projects: (n: number) => `${number(n)} ${n === 1 ? 'project' : 'projects'}`,
   commits: (n: number) => `${number(n)} ${n === 1 ? 'commit' : 'commits'}`,
   biggest: (d: Stats['biggestDay']) => `${number(d.prompts)} prompts on ${date.format(new Date(d.date))}`,
-  session: (minutes: number) => minutes < 60
-    ? `You kept one session going for ${number(minutes)} minutes.`
-    : `You kept one session going for ${number(minutes / 60)} ${minutes === 60 ? 'hour' : 'hours'}.`,
+  session: (minutes: number) => {
+    const useHours = Math.round(minutes) >= 60
+    const amount = useHours ? Math.round(minutes / 60) : Math.round(minutes)
+    const unit = useHours ? 'hour' : 'minute'
+    return `You kept one session going for ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
+  },
   tokens: (n: number) => `${number(n)} tokens`,
   cost: ({ usd, asOf }: Stats['cost']) => {
     const price = new Intl.NumberFormat('en-US', {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
-import { guardPublic } from '../../src/core/public-guard.js'
+import { copy } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { derive } from '../../src/core/derive.js'
 
@@ -52,25 +52,24 @@ test('public excludes every planted string and project, reveal proves visibility
     expect(strings(publicVM).join('\n').toLowerCase()).not.toContain(label.toLowerCase())
 })
 
-test('guards nested slots, copy and fallback collisions without echoing rejected content', () => {
+test('guards nested enrichment while preserving a trusted fallback that overlaps a project', () => {
   const y = fixture()
   y.stats.models[0].name = 'mcp__private__get'
   y.stats.projects[0].label = 'Midnight'
   y.enrichment!.eras[0].label.public = 'PLANTED topic xyz'
   y.enrichment!.title = { text: 'Diagnosis', why: { public: email, reveal: 'ok' } }
   y.enrichment!.rapidFire[0] = { stat: 'prompts', line: { public: 'salary {stat}', reveal: 'ok' } }
+  y.stats.activeDays = 30
   y.stats.peakHours = [1, 4]
   const before = structuredClone(y)
   const scenes = buildViewModel(y, options)
   expect(y).toEqual(before)
-  for (const id of ['crew', 'eras', 'rapidFire', 'title']) {
+  for (const id of ['eras', 'rapidFire', 'title']) {
     const vm = scenes.find(s => s.id === id)!
     expect(vm.data.guarded).toEqual(expect.arrayContaining([expect.any(String)]))
   }
-  for (const value of strings(scenes)) {
-    expect(guardPublic(value, { projectLabels: y.stats.projects.map(p => p.label), extraTerms: [topic] }), value).toEqual({ ok: true })
-    expect(value).not.toContain('private')
-  }
+  expect(scenes.find(s => s.id === 'title')?.texts.title).toBe('The Midnight Tinkerer (bilingual edition)')
+  expect(JSON.stringify(scenes)).not.toMatch(/private|PLANTED topic|Diagnosis|@corp|salary/i)
 })
 
 test('MCP names are grouped without exposing server or raw tool names', () => {
@@ -146,7 +145,7 @@ test('rejects private input in each tiered slot with safe replacements and stabl
   y.stats.models[0].name = secret
   const scenes = buildViewModel(y, options)
   const scene = (id: string) => scenes.find(v => v.id === id)!
-  for (const id of ['title', 'summary', 'eras', 'explored', 'bigOne', 'growth', 'rapidFire', 'crew'])
+  for (const id of ['title', 'summary', 'eras', 'explored', 'bigOne', 'growth', 'rapidFire'])
     expect(scene(id).data.guarded, id).toEqual(expect.arrayContaining([expect.any(String)]))
   expect(scene('title').data.guarded).toEqual(['title', 'why', 'emoji'])
   expect(scene('title').texts.title).toContain('The ')
@@ -192,4 +191,66 @@ test('only reveal gets top three project facts and cost breakdowns, with hidden 
   expect(scene('explored', reveal).data.topics).toEqual([{ label: topic, count: 42 }])
   expect(scene('bigOne', reveal).data.longestSession).toHaveProperty('project', project)
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: [project] }))).not.toContain(project)
+})
+
+test('trusted copy, dates, source IDs, badges and categories survive collisions with private terms', () => {
+  const y = fixture('synthetic')
+  y.enrichment!.rapidFire = []
+  y.stats.coverage = y.meta.coverage = {
+    codex: { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-04-01' },
+  }
+  const labels = ['codex', 'claude', 'ai', 'year', 'tool', 'x', 'days', 'streak', 'web', '2026',
+    'transcript', ...y.stats.badges.map(b => b.id)]
+  y.stats.projects = labels.map(label => ({ ...y.stats.projects[0], label }))
+  y.enrichment!.topics[0].match = ['day', 'session']
+  const actual = buildViewModel(y, options)
+  expect(actual.find(v => v.id === 'crew')?.data.sources).toEqual(y.meta.sources.map(source => expect.objectContaining({ source })))
+  expect(actual.find(v => v.id === 'badges')?.data.badges).toEqual(
+    y.stats.badges.map(({ id, name }) => expect.objectContaining({ id, name })))
+  // Keep the project count constant for a full comparison.
+  y.stats.projects.forEach((p, i) => { p.label = 'unrelated-' + i })
+  y.enrichment!.topics[0].match = []
+  expect(actual).toEqual(buildViewModel(y, options))
+})
+
+test('project and keyword matches guard enrichment only, with stable slot ids and prose fallbacks', () => {
+  const y = fixture('synthetic')
+  y.stats.projects[0].label = 'codex'
+  y.enrichment!.topics[0].match = ['day', 'session', 'line']
+  const line = { public: 'We shipped codex all year', reveal: 'ok' }
+  y.enrichment!.bigOne = line
+  y.enrichment!.growth = { ...line, public: 'First session' }
+  y.enrichment!.title = { text: 'codexify', why: line }
+  const scenes = buildViewModel(y, options)
+  const scene = (id: string) => scenes.find(v => v.id === id)!
+  for (const id of ['bigOne', 'growth']) expect(scene(id).data.guarded).toEqual(['line'])
+  expect(scene('bigOne').texts.line).toBe(scene('bigOne').texts.biggest)
+  expect(scene('growth').texts.line).toBe(copy.growthLine(y.stats))
+  expect(scene('title').texts.title).toBe('codexify')
+  expect(scene('title').data.guarded).toEqual(['why'])
+})
+
+test('crew uses only fixed public family names and keeps raw names in visible Reveal rows', () => {
+  const y = fixture()
+  const model = y.stats.models[0]
+  y.stats.models = ['claude-opus', 'claude-sonnet', 'gpt-astra', 'gpt-sol', 'private-family']
+    .map((family, i) => ({ ...model, family, name: 'raw-model-' + i }))
+  y.stats.models.push({ ...model, name: 'another-version', family: 'claude-opus' })
+  const crew = (o: ViewOptions) => buildViewModel(y, o).find(v => v.id === 'crew')!.data.models
+  expect(strings(crew(options))).toEqual(['Claude Opus', 'Claude Sonnet', 'GPT Astra', 'GPT Sol', 'Other'])
+  const total = Object.values(model.tokens).reduce((sum, n) => sum + n, 0)
+  expect(crew(options)).toContainEqual({ name: 'Claude Opus', messages: 2 * model.messages, tokens: 2 * total })
+  expect(strings(crew(reveal))).toEqual(y.stats.models.map(m => m.name))
+  expect(strings(crew({ ...reveal, hiddenProjects: ['raw-model-0'] }))).not.toContain('raw-model-0')
+})
+
+test('peak wraps at midnight with padded hours', () => {
+  expect(copy.peak([21, 0])).toBe('21:00–00:00')
+})
+
+test('session chooses units and singular after rounding', () => {
+  expect(copy.session(90)).toContain('2 hours.')
+  expect(copy.session(59.97)).toContain('1 hour.')
+  expect(copy.session(60.01)).toContain('1 hour.')
+  expect(copy.session(119.99)).toContain('2 hours.')
 })

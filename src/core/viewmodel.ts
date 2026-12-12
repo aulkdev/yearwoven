@@ -1,7 +1,7 @@
 import { copy, fallbackTitle, number, rapidLines } from './copy.js'
 import { phraseKeys } from './phrases.js'
 import { guardPublic, mentions } from './public-guard.js'
-import type { Stats, Tiered, ToolCategory } from './types.js'
+import type { Stats, ToolCategory } from './types.js'
 import type { Yearbook } from './yearbook.js'
 
 export type ViewMode = 'public' | 'reveal'
@@ -84,6 +84,20 @@ function toolBars(s: Stats) {
   return bars.filter(bar => bar.count > 0).sort((a, b) => b.count - a.count)
 }
 
+function crewModels(s: Stats, reveal: boolean, visible: (name: string) => boolean) {
+  const rows = new Map<string, { name: string; messages: number; tokens: number }>()
+  for (const model of s.models) {
+    if (reveal && !visible(model.name)) continue
+    const name = reveal ? model.name : copy.model(model.family)
+    const row = rows.get(name) ?? { name, messages: 0, tokens: 0 }
+    const { input, output, cacheRead, cacheWrite } = model.tokens
+    row.messages += model.messages
+    row.tokens += input + output + cacheRead + cacheWrite
+    rows.set(name, row)
+  }
+  return [...rows.values()]
+}
+
 export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const { meta, stats: s, enrichment: e } = y
   const reveal = o.mode === 'reveal'
@@ -102,38 +116,26 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const transcript = transcriptCoverage(y)
   const full = transcript.available
   const values = statValues(s, full)
-  const tier = (line?: Tiered) => line && interpolate(line[o.mode], values)
   const scenes: SceneVM[] = []
 
-  // Only project explicitly selected fields. Walk a fresh copy at the exit so even
-  // nested labels, formatted text and the templates themselves must pass the guard.
-  function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false,
-    fallbacks: Record<string, string> = {}) {
-    const guarded: string[] = []
-    function check(text: string, slot: string) {
-      if (text.trim() && safe(text)) return text
-      const tag = safe(slot) ? slot : String(guarded.length)
-      guarded.push(safe(tag) ? tag : '')
-      const fallback = fallbacks[slot] ?? copy.fallback
-      if (safe(fallback)) return fallback
-      return safe(copy.fallback) ? copy.fallback : ''
-    }
-    function walk(value: unknown, path: string): unknown {
-      if (typeof value === 'string') return check(value, path)
-      if (Array.isArray(value)) return value.map((v, i) => walk(v, path + ':' + i))
-      if (value && typeof value === 'object')
-        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, path + ':' + k)]))
-      return value
-    }
-    const vm: SceneVM = {
-      id, mode: o.mode,
-      texts: Object.fromEntries(Object.entries({ heading: copy[id], ...texts }).map(([k, v]) => [k, check(v, k)])),
-      data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, walk(v, k)])),
-    }
-    if (usesTranscript && transcript.note) vm.coverageNote = check(transcript.note, 'coverageNote')
+  // Only fixed copy, identifiers, formatted dates and numbers go straight into add.
+  // Check enrichment at its point of use, recording rejected slots for this scene.
+  let guarded: string[] = []
+  function untrusted(slot: string, text: string, fallback: string) {
+    if (text.trim() && safe(text)) return text
+    guarded.push(slot)
+    return fallback
+  }
+
+  function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false) {
+    const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
+    if (usesTranscript && transcript.note) vm.coverageNote = transcript.note
     if (id === 'explored' && meta.machines > 1 && e?.topics.some(t => t.count !== undefined))
-      vm.coverageNote = check(copy.localTopics, 'coverageNote')
-    if (guarded.length) vm.data.guarded = guarded
+      vm.coverageNote = copy.localTopics
+    if (guarded.length) {
+      vm.data.guarded = guarded
+      guarded = []
+    }
     scenes.push(vm)
   }
 
@@ -146,7 +148,9 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const cost = o.showCost && s.cost.usd > 0
   const price: SceneVM['texts'] = {}
   if (cost) price.cost = copy.cost(s.cost)
-  const title = e?.title ? interpolate(e.title.text, values) : fallbackTitle(s)
+  const title = () => e?.title
+    ? untrusted('title', interpolate(e.title.text, values), fallbackTitle(s))
+    : fallbackTitle(s)
   const fingerprint = { year: meta.year, daily: s.daily, months: s.months }
 
   add('cover', { year, sessions }, { ...fingerprint, sessions: s.sessions })
@@ -160,9 +164,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   if (s.hours.some(Boolean))
     add('rhythm', { peak: copy.peak(s.peakHours) }, { hours: s.hours, peakHours: s.peakHours })
   if (e?.eras.length) {
-    const eras = e.eras.map(({ from, to, label }) => ({ from, to, label: tier(label) }))
-    add('eras', {}, { eras, daily: s.daily }, false,
-      Object.fromEntries(eras.map((_, i) => [`eras:${i}:label`, copy.era(i)])))
+    const eras = e.eras.map(({ from, to, label }, i) => ({
+      from, to, label: untrusted(`eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i)),
+    }))
+    add('eras', {}, { eras, daily: s.daily })
   }
 
   const cli = meta.sources.some(source => source === 'claude-code' || source === 'codex')
@@ -181,10 +186,11 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
   if (web.length) {
     const topics = (e?.topics ?? []).filter(t => !reveal || visible(t.label))
-      .map(t => ({ label: reveal ? t.label : t.category, count: t.count }))
+      .map((t, i) => ({
+        label: reveal ? t.label : untrusted(`topics:${i}:label`, t.category, copy.category), count: t.count,
+      }))
     const count = web.reduce((sum, source) => sum + s.bySource[source].sessions, 0)
-    add('explored', { sessions: copy.sessions(count) }, { sessions: count, topics }, false,
-      Object.fromEntries(topics.map((_, i) => [`topics:${i}:label`, copy.category])))
+    add('explored', { sessions: copy.sessions(count) }, { sessions: count, topics })
   }
 
   const big = s.biggestDay
@@ -193,35 +199,32 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const biggest = copy.biggest(big)
     add('bigOne', {
       biggest, ...(full && longest.minutes > 0 && { session: copy.session(longest.minutes) }),
-      ...(e?.bigOne && { line: interpolate(e.bigOne[o.mode], values) }),
+      ...(e?.bigOne && { line: untrusted('line', interpolate(e.bigOne[o.mode], values), biggest) }),
     }, {
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
       ...(full && longest.minutes > 0 && { longestSession: {
         minutes: longest.minutes, prompts: longest.prompts,
         ...(reveal && longest.project && visible(longest.project) && { project: longest.project }),
       } }),
-    }, full, { line: biggest })
+    }, full)
   }
 
   const templates = rapidLines(s, full)
   const facts = e?.rapidFire.slice(0, 6) ?? []
   const lines = Array.from({ length: Math.max(4, facts.length) }, (_, i) => {
     const fact = facts[i]
-    return fact ? interpolate(fact.line[o.mode], values, fact.stat) : templates[i % templates.length]
+    const fallback = templates[i % templates.length]
+    return fact ? untrusted('lines:' + i, interpolate(fact.line[o.mode], values, fact.stat), fallback) : fallback
   })
-  add('rapidFire', {}, { lines }, full,
-    Object.fromEntries(lines.map((_, i) => ['lines:' + i, templates[i % templates.length]])))
+  add('rapidFire', {}, { lines }, full)
 
-  const models = s.models.map(({ name, messages, tokens }) => ({
-    name, messages, tokens: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite,
-  }))
+  const models = crewModels(s, reveal, visible)
   const sources = meta.sources.map(source => {
     const { sessions, share, prompts } = s.bySource[source]
     return { source, sessions, share, prompts }
   })
   if (sources.length || models.length)
-    add('crew', {}, { sources, models }, false,
-      Object.fromEntries(models.map((_, i) => [`models:${i}:name`, copy.model])))
+    add('crew', {}, { sources, models })
   if (s.tokens.total) {
     add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
       tokens: s.tokens.total,
@@ -237,20 +240,23 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const comparison = ({ early, late }: typeof sessionMinutes) => ({ early, late })
   if (full && [sessionMinutes, autonomy, interruptsPerSession].some(m => m.early || m.late)) {
     const fallback = copy.growthLine(s)
-    add('growth', { line: tier(e?.growth) ?? fallback }, {
+    const line = e?.growth ? untrusted('line', interpolate(e.growth[o.mode], values), fallback) : fallback
+    add('growth', { line }, {
       sessionMinutes: comparison(sessionMinutes), autonomy: comparison(autonomy),
       interruptsPerSession: comparison(interruptsPerSession),
-    }, true, { line: fallback })
+    }, true)
   }
   const badges = s.badges.filter(b => full || !['longHaul', 'toolbox'].includes(b.id))
     .map(({ id, name, tier, value }) => ({ id, name, tier, value }))
   if (badges.length) add('badges', {}, { badges }, badges.some(b => ['longHaul', 'toolbox'].includes(b.id)))
   add('title', {
-    title, why: tier(e?.title?.why) ?? copy.why(s), ...(e?.title?.emoji && { emoji: e.title.emoji }),
-  }, { hours: s.hours, daily: s.daily }, false, { title: fallbackTitle(s), why: copy.why(s) })
-  add('summary', { year, title, days, streak, sessions, ...hours, ...price }, {
+    title: title(),
+    why: e?.title ? untrusted('why', interpolate(e.title.why[o.mode], values), copy.why(s)) : copy.why(s),
+    ...(e?.title?.emoji && { emoji: untrusted('emoji', e.title.emoji, copy.emoji) }),
+  }, { hours: s.hours, daily: s.daily })
+  add('summary', { year, title: title(), days, streak, sessions, ...hours, ...price }, {
     ...fingerprint, activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
     ...(cost && { costUsd: s.cost.usd }),
-  }, full, { title: fallbackTitle(s) })
+  }, full)
   return scenes
 }
