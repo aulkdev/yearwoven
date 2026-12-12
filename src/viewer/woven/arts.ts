@@ -1,3 +1,4 @@
+import { skyPainter } from './sky.js'
 import { board } from '../board.js'
 import type { SceneId } from '../../core/viewmodel.js'
 import { angle, grid, mark, month, type ArtFn } from './grid.js'
@@ -19,8 +20,11 @@ export function reservation(id: SceneId) {
   }
 }
 
-const fingerprint: ArtFn = ({ id, data }, size) => {
-  if (id === 'title') return sky(size, Number(data.sunHour ?? 12))
+const fingerprint: ArtFn = ({ id, data, texts }, size) => {
+  if (id === 'title') {
+    const paint = skyPainter(texts.title, Number(data.sunHour ?? 12))
+    return grid(size, reservation(id), (c, u, v) => paint(c, (u - .5) / .31, (.37 - v) / .31))
+  }
   const daily = (data.daily ?? []) as number[]
   const peak = Math.max(1, ...daily)
   const leap = daily.length === 366
@@ -52,25 +56,6 @@ const fingerprint: ArtFn = ({ id, data }, size) => {
       const distance = (r - inner) / depth
       if (distance > 0 && distance < 1)
         mark(c, c.sparkMonth, (.48 + activity * .52) * (1 - .6 * distance ** 2))
-    }
-  })
-}
-
-// A single horizon, with the arc and palette tied to the busiest window.
-function sky(size: number, hour: number) {
-  const night = hour < 5
-  const palette = night ? [8, 7, 6, 5] : hour < 9 ? [11, 0, 1, 2] : hour < 18 ? [5, 4, 3, 2] : [8, 10, 11, 0]
-  return grid(size, reservation('title'), (c, u, v) => {
-    const x = u - .5, y = .33 - v
-    const r = Math.hypot(x, y)
-    if (y >= 0 && r < .246) {
-      if (night && Math.hypot(x - .086, y - .074) < .22) return
-      const band = Math.floor(r * 40)
-      mark(c, palette[Math.min(3, Math.floor(y * 16))], (.36 + .64 * (1 - r / .246)) * (band % 2 ? .68 : 1))
-    } else if (y >= 0 && r < .41 && Math.abs(Math.sin(angle(x, -y) * Math.PI * 32)) < .29) {
-      mark(c, palette[2], (.41 - r) * 5)
-    } else if (y < 0 && y > -.045 && Math.abs(x) < .4) {
-      mark(c, palette[1], 1 - Math.abs(x) * 2.45)
     }
   })
 }

@@ -1,5 +1,5 @@
 import { copy, fallbackTitle, number, rapidKicker, rapidLines } from './copy.js'
-import { phraseKeys } from './phrases.js'
+import { statValues } from './stat-values.js'
 import { guardPublic, mentions } from './public-guard.js'
 import type { Stats, ToolCategory } from './types.js'
 import type { Yearbook } from './yearbook.js'
@@ -35,28 +35,6 @@ function transcriptCoverage({ meta, stats }: Yearbook) {
     if (c.transcriptFrom > since) since = c.transcriptFrom
   }
   return { available: true, note: since > `${meta.year}-01-31` ? copy.since(since) : undefined }
-}
-
-function statValues(s: Stats, transcripts: boolean) {
-  const values = new Map<string, number>([
-    ['prompts', s.prompts], ['sessions', s.sessions], ['activeDays', s.activeDays],
-    ['longestStreak.days', s.longestStreak.days], ['longestStreak', s.longestStreak.days],
-    ['biggestDay.prompts', s.biggestDay.prompts], ['biggestDay', s.biggestDay.prompts],
-    ['commits', s.commits.count], ['commits.count', s.commits.count], ['tokens.total', s.tokens.total],
-  ])
-  if (transcripts) {
-    values.set('interrupts', s.interrupts)
-    values.set('tools', s.toolCalls)
-    values.set('toolCalls', s.toolCalls)
-    values.set('activeHours', s.activeHours)
-    values.set('longestSession.minutes', s.longestSession.minutes)
-  }
-  for (const key of phraseKeys) {
-    const count = s.phrases[key]
-    values.set(key, count)
-    values.set('phrases.' + key, count)
-  }
-  return values
 }
 
 // An empty result goes through the same recorded fallback as a rejected public string.
@@ -331,9 +309,22 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     ['Badges', number(badges.length)],
     ...(cost ? [['API list prices', '≈ ' + copy.price(s.cost.usd)]] : []),
   ]
+  const textures: Record<string, number[]> = {
+    'Active days': s.daily,
+    'Longest streak': [s.longestStreak.days],
+    'Active hours': s.hours,
+    Sessions: sources.map(source => source.sessions),
+    'Top model': families.map(row => row.value),
+    Prompts: s.daily,
+    'Top month': s.months,
+    Commits: [s.commits.count],
+    'Top move': moves.map(row => row.value),
+    Badges: [badges.length],
+    ...(cost && { 'API list prices': Object.values(s.cost.bySource) }),
+  }
   const summaryGuarded: string[] = []
   add('summary', { year, title: title(summaryGuarded), days, streak, sessions, ...hours, ...price }, {
-    ...fingerprint, panels, sunHour: s.peakHours[0], activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
+    ...fingerprint, panels, textures, sunHour: s.peakHours[0], activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
     ...(cost && { costUsd: s.cost.usd }),
   }, full, summaryGuarded)
   return scenes

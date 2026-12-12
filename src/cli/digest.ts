@@ -1,0 +1,56 @@
+import { execFile } from 'node:child_process'
+import { mkdir, open } from 'node:fs/promises'
+import { homedir, userInfo } from 'node:os'
+import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
+import { buildDigest, type Digest } from '../core/digest.js'
+import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sources/claude-code.js'
+import { codexCwds, codexEvents } from '../core/sources/codex.js'
+import { resolveProjectRoots } from '../core/sources/git.js'
+import type { Args } from './args.js'
+import { outputDir } from './paths.js'
+
+async function identities() {
+  const redact = [userInfo().username]
+  for (const key of ['user.name', 'user.email']) {
+    try {
+      const { stdout } = await promisify(execFile)('git', ['config', '--get-all', key])
+      redact.push(...stdout.trim().split(/\r?\n/))
+    } catch (error) {
+      // Git exits 1 for an unset key. Don't print diagnostics containing identity values.
+      if (!(error instanceof Error && 'code' in error && error.code === 1))
+        console.error('Could not read Git ' + key + ' for redaction')
+    }
+  }
+  return redact
+}
+
+export async function saveDigest(file: Digest, out?: string) {
+  const path = out ?? join(outputDir(file.year), 'digest.json')
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const json = JSON.stringify(file) + '\n'
+  const handle = await open(path, 'w', 0o600)
+  try {
+    await handle.chmod(0o600)
+    await handle.writeFile(json)
+  } finally {
+    await handle.close()
+  }
+  console.error(`${path} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`)
+  console.error('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
+}
+
+export async function digest({ year, profile, out, claudeDir = join(homedir(), '.claude'),
+  codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
+  const labels = new Map<string, string>()
+  await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+  let warnings = 0
+  const opts: SourceOpts = { year, labels, includeText: true, onWarn: () => warnings++, onCoverage: () => {} }
+  async function* events() {
+    yield* claudeCodeEvents(claudeDir, opts)
+    yield* codexEvents(codexDir, opts)
+  }
+  const file = await buildDigest(events(), profile, year, { year, redact: await identities() })
+  if (warnings) console.error('Source warnings: ' + warnings)
+  await saveDigest(file, out)
+}

@@ -1,11 +1,845 @@
 #!/usr/bin/env node
 
+// src/cli/digest.ts
+import { execFile as execFile2 } from "node:child_process";
+import { mkdir as mkdir2, open } from "node:fs/promises";
+import { homedir as homedir5, userInfo } from "node:os";
+import { dirname as dirname5, join as join4 } from "node:path";
+import { promisify as promisify2 } from "node:util";
+
+// src/core/scrub.ts
+var marker = "\xABredacted\xBB";
+var patterns = [
+  /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
+  /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
+  /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
+  /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_.%+-]+@[\p{L}\p{N}_.-]+/gu,
+  /(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/])\/)[^\s<>"']+/gi,
+  /(["'])(?:[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|\/)[^"'\r\n]*\1/gi,
+  /eyJ[\w-]*\.[\w-]+\.[\w-]+/g,
+  /(?:sk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza|bearer\s+)[\w.+/=-]+|AKIA[0-9A-Z]{16}/gi,
+  /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi,
+  /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+  /\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g,
+  /[\w+/-]{32,}={0,2}/g
+];
+var assignment = /((?:password|token|secret|api[_ -]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,;]+)/gi;
+function createScrubber({ redact = [] } = {}) {
+  const terms = redact.filter(Boolean).sort((a, b) => b.length - a.length);
+  const checks = [...patterns, assignment];
+  if (terms.length) checks.push(new RegExp(terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi"));
+  return (text) => {
+    const ranges = [];
+    for (const pattern of checks) {
+      let match;
+      while (match = pattern.exec(text)) {
+        const start = match.index + (pattern === assignment ? match[1].length : 0);
+        ranges.push({ start, end: match.index + match[0].length });
+      }
+    }
+    let result = "", offset = 0;
+    for (const { start, end } of ranges.sort((a, b) => a.start - b.start)) {
+      if (start >= offset) result += text.slice(offset, start) + marker;
+      offset = Math.max(offset, end);
+    }
+    return result + text.slice(offset);
+  };
+}
+
+// src/core/phrases.ts
+var patterns2 = {
+  thanks: /\b(?:thanks|thank\s+you|ty)\b/gi,
+  please: /\b(?:please|pls)\b/gi,
+  sorry: /\bsorry\b/gi,
+  wait: /\bwait\b/gi,
+  perfect: /\bperfect\b/gi,
+  wtf: /\bwtf\b/gi,
+  lgtm: /\blgtm\b/gi,
+  again: /\bagain\b/gi
+};
+var phraseKeys = Object.keys(patterns2);
+function countPhrases(text) {
+  const prose = text.split("```").filter((_, i) => i % 2 === 0).join(" ");
+  const hits = {};
+  for (const key of phraseKeys) {
+    const count3 = prose.match(patterns2[key])?.length;
+    if (count3) hits[key] = count3;
+  }
+  return hits;
+}
+
+// src/core/stat-values.ts
+var basic = {
+  prompts: (s) => s.prompts,
+  sessions: (s) => s.sessions,
+  activeDays: (s) => s.activeDays,
+  "longestStreak.days": (s) => s.longestStreak.days,
+  longestStreak: (s) => s.longestStreak.days,
+  "biggestDay.prompts": (s) => s.biggestDay.prompts,
+  biggestDay: (s) => s.biggestDay.prompts,
+  commits: (s) => s.commits.count,
+  "commits.count": (s) => s.commits.count,
+  "tokens.total": (s) => s.tokens.total
+};
+for (const key of phraseKeys) basic[key] = basic["phrases." + key] = (s) => s.phrases[key];
+var transcript = {
+  interrupts: (s) => s.interrupts,
+  tools: (s) => s.toolCalls,
+  toolCalls: (s) => s.toolCalls,
+  activeHours: (s) => s.activeHours,
+  "longestSession.minutes": (s) => s.longestSession.minutes
+};
+var all = { ...basic, ...transcript };
+var statKeys = Object.keys(all);
+
+// src/core/digest.ts
+var DIGEST_LIMIT = { cli: 2e5, web: 3e4 };
+var encoder = new TextEncoder();
+var bytes = (value) => encoder.encode(JSON.stringify(value)).length;
+function sampler(seed, options2) {
+  const clean = createScrubber(options2);
+  const months = Array.from({ length: 12 }, () => ({ unique: /* @__PURE__ */ new Map(), count: 0 }));
+  const projects = /* @__PURE__ */ new Map();
+  function excerpt(raw) {
+    const line = raw.split(/[\r\n\u2028\u2029]/, 1)[0].trim();
+    if (line.length < 12) return "";
+    const text = clean(line).slice(0, 120).replace(/[\uD800-\uDBFF]$/, "").replace(/«[^»]*$/, "").trim();
+    return [...text].length >= 12 ? text : "";
+  }
+  function addProject(label, text) {
+    if (!projects.has(label)) projects.set(label, /* @__PURE__ */ new Set());
+    projects.get(label).add(text);
+  }
+  function add(month, source3, raw, label) {
+    const text = excerpt(raw);
+    if (!text) return;
+    const project2 = label && clean(label);
+    const group = months[month - 1];
+    group.count++;
+    if (project2) addProject(project2, text);
+    if (!group.unique.has(text))
+      group.unique.set(text, { month, source: source3, ...project2 && { project: project2 }, text });
+  }
+  function shuffle(items) {
+    for (let i = items.length - 1; i > 0; i--) {
+      seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+      const j = Math.floor(seed / 2 ** 32 * (i + 1));
+      const item = items[i];
+      items[i] = items[j];
+      items[j] = item;
+    }
+    return items;
+  }
+  function finish(year, profile) {
+    const digest2 = {
+      kind: "yearwoven.digest",
+      schemaVersion: 1,
+      year,
+      profile,
+      samples: [],
+      projects: [],
+      statKeys: [...statKeys]
+    };
+    let remaining = DIGEST_LIMIT[profile] - bytes(digest2) - 1;
+    let budget = remaining * 0.2;
+    for (const [label, texts] of shuffle([...projects])) {
+      const project2 = { label, samples: shuffle([...texts]).slice(0, 8) };
+      while (project2.samples.length && bytes(project2) + 1 > budget) project2.samples.pop();
+      if (!project2.samples.length) continue;
+      const size = bytes(project2) + 1;
+      digest2.projects.push(project2);
+      budget -= size;
+      remaining -= size;
+    }
+    const groups = months.map(({ unique, count: count3 }) => ({ pool: shuffle([...unique.values()]), count: count3, taken: 0 }));
+    const reserved = /* @__PURE__ */ new Map();
+    function reserve(index, visited) {
+      if (visited.has(index)) return false;
+      visited.add(index);
+      for (const sample of groups[index].pool) {
+        const owner = reserved.get(sample.text);
+        if (!owner || reserve(owner.month - 1, visited)) {
+          reserved.set(sample.text, sample);
+          return true;
+        }
+      }
+      return false;
+    }
+    groups.forEach((_, i) => reserve(i, /* @__PURE__ */ new Set()));
+    const seen = /* @__PURE__ */ new Set();
+    function take(sample) {
+      if (seen.has(sample.text)) return;
+      const size = bytes(sample) + 1;
+      if (size > remaining) return;
+      seen.add(sample.text);
+      digest2.samples.push(sample);
+      groups[sample.month - 1].taken++;
+      remaining -= size;
+    }
+    for (const sample of reserved.values()) take(sample);
+    const minimum = bytes({ month: 1, source: "codex", text: " ".repeat(12) });
+    while (remaining >= minimum) {
+      const group = groups.filter((m) => m.pool.length).sort((a, b) => a.taken / a.count - b.taken / b.count)[0];
+      if (!group) break;
+      take(group.pool.pop());
+    }
+    return digest2;
+  }
+  function project(label, raw) {
+    const text = excerpt(raw);
+    if (text) addProject(clean(label), text);
+  }
+  return { add, finish, project };
+}
+async function buildDigest(events, profile, seed, options2 = {}) {
+  const samples = sampler(seed, options2);
+  let year = options2.year;
+  for await (const event of events) {
+    const date = new Date(event.ts);
+    year ??= date.getFullYear();
+    if (event.kind === "prompt" && event.text && date.getFullYear() === year)
+      samples.add(date.getMonth() + 1, event.source, event.text, event.project);
+  }
+  return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), profile);
+}
+function mergeDigests(files) {
+  const year = files[0].year;
+  const samples = sampler(year);
+  for (const file of files) {
+    if (file.year !== year) throw new Error("Cannot merge different years");
+    for (const s of file.samples) samples.add(s.month, s.source, s.text, s.project);
+    for (const p of file.projects) for (const text of p.samples) samples.project(p.label, text);
+  }
+  return samples.finish(year, files.some((f) => f.profile === "web") ? "web" : "cli");
+}
+
+// src/core/sources/claude-code.ts
+import { createHash } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+
+// src/core/project-label.ts
+import { resolve, win32 } from "node:path";
+function projectLabel(cwd, home, seen) {
+  const path = resolve(cwd);
+  const known = seen.get(path);
+  if (known) return known;
+  const base = path === resolve(home) ? "home" : win32.basename(path) || "root";
+  const used = new Set(seen.values());
+  let label = base;
+  for (let i = 2; used.has(label); i++) label = base + "\xB7" + i;
+  seen.set(path, label);
+  return label;
+}
+
+// src/core/time.ts
+function localClock(timeZone) {
+  const format = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  });
+  return (ts) => {
+    const { year, month, day, hour, minute } = Object.fromEntries(
+      format.formatToParts(ts).map((part) => [part.type, part.value])
+    );
+    return { date: `${year}-${month}-${day}`, hour: Number(hour), minute: Number(minute) };
+  };
+}
+function calendar(year) {
+  const dates = [];
+  for (let ts = Date.UTC(year, 0); ts < Date.UTC(year + 1, 0); ts += 864e5)
+    dates.push(new Date(ts).toISOString().slice(0, 10));
+  return dates;
+}
+
+// src/core/sources/jsonl.ts
+import { createReadStream } from "node:fs";
+async function* lines(path) {
+  let pending = "";
+  for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield pending + chunk.slice(start, end);
+      pending = "";
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
+  }
+  if (pending) yield pending;
+}
+async function* readJsonl(path, onBad) {
+  let lineNo = 0;
+  for await (const line of lines(path)) {
+    lineNo++;
+    const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!text.trim()) continue;
+    let record2;
+    try {
+      record2 = JSON.parse(text);
+    } catch {
+      onBad(lineNo);
+      continue;
+    }
+    yield record2;
+  }
+}
+
+// src/core/sources/claude-code.ts
+var source = "claude-code";
+var isRow = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var count = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
+var name = (v) => typeof v === "string" && v.length ? v : void 0;
+async function* transcripts(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* transcripts(path);
+    else if (entry.name.endsWith(".jsonl") && (entry.isFile() || await isSource(path))) yield path;
+  }
+}
+async function isSource(path, directory = false) {
+  try {
+    const info = await stat(path);
+    return directory ? info.isDirectory() : info.isFile();
+  } catch (error) {
+    if (isRow(error) && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+async function* records(dir, warn) {
+  const projects = join(dir, "projects");
+  const history = join(dir, "history.jsonl");
+  if (await isSource(projects, true)) {
+    for await (const path of transcripts(projects)) {
+      for await (const row of readJsonl(path, (n) => warn("Invalid Claude Code transcript line " + n))) {
+        if (isRow(row) && (row.type === "user" || row.type === "assistant"))
+          yield { row, history: false, cwd: name(row.cwd) };
+      }
+    }
+  }
+  if (await isSource(history)) {
+    for await (const row of readJsonl(history, (n) => warn("Invalid Claude Code history line " + n))) {
+      if (isRow(row) && typeof row.display === "string")
+        yield { row, history: true, cwd: name(row.project) };
+    }
+  }
+}
+async function claudeCodeCwds(claudeDir) {
+  const paths = /* @__PURE__ */ new Set();
+  for await (const { cwd } of records(claudeDir, () => {
+  })) if (cwd) paths.add(cwd);
+  return [...paths];
+}
+function userText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const item of content) {
+    if (!isRow(item)) continue;
+    if (item.type === "tool_result") return "";
+    if (item.type === "text" && typeof item.text === "string") parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+function* assistantEvents(base, message, messages, tools) {
+  const messageKey = name(message.id);
+  if (messageKey && !messages.has(messageKey)) {
+    messages.add(messageKey);
+    const usage3 = message.usage;
+    const tokens = isRow(usage3) ? {
+      input: count(usage3.input_tokens),
+      output: count(usage3.output_tokens),
+      cacheWrite: count(usage3.cache_creation_input_tokens),
+      cacheRead: count(usage3.cache_read_input_tokens)
+    } : void 0;
+    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens };
+  }
+  if (!Array.isArray(message.content)) return;
+  for (const item of message.content) {
+    if (!isRow(item) || item.type !== "tool_use") continue;
+    const id = name(item.id);
+    if (!id || tools.has(id)) continue;
+    tools.add(id);
+    yield { ...base, kind: "tool", tool: name(item.name) ?? "other" };
+  }
+}
+function splitTokens(total, usage3) {
+  const model = isRow(usage3) ? usage3 : {};
+  const inputWeight = count(model.inputTokens);
+  const sum = inputWeight + count(model.outputTokens);
+  if (!sum) return { input: total, output: 0, cacheWrite: 0, cacheRead: 0 };
+  const input = Math.round(total * inputWeight / sum);
+  return {
+    input,
+    output: total - input,
+    cacheWrite: Math.round(total * count(model.cacheCreationInputTokens) / sum),
+    cacheRead: Math.round(total * count(model.cacheReadInputTokens) / sum)
+  };
+}
+async function* cacheEvents(dir, opts, transcriptDates, covered) {
+  const path = join(dir, "stats-cache.json");
+  if (!await isSource(path)) return;
+  let cache;
+  try {
+    cache = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    opts.onWarn("Cannot read Claude Code stats-cache.json");
+    return;
+  }
+  if (!isRow(cache)) return;
+  const usage3 = isRow(cache.modelUsage) ? cache.modelUsage : {};
+  const available = new Set(calendar(opts.year).filter((date) => !transcriptDates.has(date)));
+  function* days(rows) {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!isRow(row) || typeof row.date !== "string" || !available.has(row.date)) continue;
+      const ts = Date.parse(row.date + "T12:00:00");
+      const base = { source, ts, sessionKey: "cache:" + row.date };
+      yield { row, base, date: row.date };
+    }
+  }
+  for (const { row, base, date } of days(cache.dailyModelTokens)) {
+    if (!isRow(row.tokensByModel)) continue;
+    for (const [model, amount] of Object.entries(row.tokensByModel)) {
+      const total = count(amount);
+      if (!total) continue;
+      covered.add(date);
+      yield { ...base, kind: "assistant", model, tokens: splitTokens(total, usage3[model]) };
+    }
+  }
+  for (const { row, base, date } of days(cache.dailyActivity)) {
+    const calls = count(row.toolCallCount);
+    if (calls || count(row.sessionCount)) covered.add(date);
+    for (let i = 0; i < calls; i++) yield { ...base, kind: "tool", tool: "other" };
+  }
+}
+async function* claudeCodeEvents(claudeDir, opts) {
+  const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const home = basename(claudeDir) === ".claude" ? dirname(claudeDir) : homedir();
+  const transcriptSessions = /* @__PURE__ */ new Set();
+  const messages = /* @__PURE__ */ new Set();
+  const tools = /* @__PURE__ */ new Set();
+  const covered = /* @__PURE__ */ new Set();
+  const transcriptDates = /* @__PURE__ */ new Set();
+  for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
+    const id = name(row.sessionId);
+    if (!id || history && transcriptSessions.has(id)) continue;
+    if (!history) transcriptSessions.add(id);
+    if (typeof row.timestamp !== "string" && typeof row.timestamp !== "number") continue;
+    const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : row.timestamp;
+    if (new Date(ts).getFullYear() !== opts.year) continue;
+    const { date } = clock(ts);
+    const base = {
+      source,
+      ts,
+      sessionKey: createHash("sha256").update(source + ":" + id).digest("hex").slice(0, 16),
+      project: cwd ? projectLabel(cwd, home, opts.labels) : void 0
+    };
+    const message = !history && isRow(row.message) ? row.message : void 0;
+    if (!history && row.type === "assistant") {
+      if (!message) continue;
+      let emitted = false;
+      for (const event of assistantEvents(base, message, messages, tools)) {
+        emitted = true;
+        yield event;
+      }
+      if (!emitted) continue;
+    } else {
+      if (!history) {
+        if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) continue;
+        const origin = isRow(row.origin) ? row.origin.kind : void 0;
+        if (origin !== void 0 && origin !== "human") continue;
+      }
+      const text = userText(history ? row.display : message?.content);
+      const start = text.trimStart();
+      if (!start || /^<(command-name|local-command-stdout|task-notification|command-message)>/.test(start)) continue;
+      if (start.startsWith("[Request interrupted by user")) {
+        if (history) continue;
+        yield { ...base, kind: "interrupt" };
+      } else {
+        yield { ...base, kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
+      }
+    }
+    covered.add(date);
+    if (!history) transcriptDates.add(date);
+  }
+  yield* cacheEvents(claudeDir, opts, transcriptDates, covered);
+  if (covered.size) {
+    const sorted = [...covered].sort();
+    const transcriptFrom = sorted.find((date) => transcriptDates.has(date));
+    opts.onCoverage({ from: sorted[0], to: sorted[sorted.length - 1], ...transcriptFrom && { transcriptFrom } });
+  }
+}
+
+// src/core/sources/codex.ts
+import { createHash as createHash2 } from "node:crypto";
+import { readdir as readdir2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { basename as basename2, dirname as dirname2, join as join2 } from "node:path";
+var source2 = "codex";
+var interactiveClients = /* @__PURE__ */ new Set(["codex-tui", "codex_cli_rs", "codex_vscode"]);
+var isRow2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var name2 = (v) => typeof v === "string" && v.length ? v : void 0;
+var count2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
+async function* transcripts2(dir) {
+  const entries = await readdir2(dir, { withFileTypes: true }).catch((error) => {
+    if (isRow2(error) && error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    const path = join2(dir, entry.name);
+    if (entry.isDirectory()) yield* transcripts2(path);
+    else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield path;
+  }
+}
+async function* rollouts(dir, year) {
+  const sessions = join2(dir, "sessions");
+  for (let day = 25; day <= 31; day++)
+    yield* transcripts2(join2(sessions, String(year - 1), "12", String(day)));
+  yield* transcripts2(join2(sessions, String(year)));
+}
+async function codexCwds(codexDir, year = (/* @__PURE__ */ new Date()).getFullYear()) {
+  const paths = /* @__PURE__ */ new Set();
+  for await (const path of rollouts(codexDir, year)) {
+    for await (const row of readJsonl(path, () => {
+    })) {
+      if (!isRow2(row) || row.type !== "session_meta" || !isRow2(row.payload)) break;
+      const cwd = name2(row.payload.cwd);
+      if (cwd) paths.add(cwd);
+      break;
+    }
+  }
+  return [...paths];
+}
+function userText2(payload) {
+  if (payload.type === "user_message") return name2(payload.message);
+  const item = payload.item;
+  if (payload.type !== "item_completed" || !isRow2(item) || item.type !== "UserMessage") return;
+  if (!Array.isArray(item.content)) return;
+  const parts = [];
+  for (const part of item.content)
+    if (isRow2(part) && part.type === "text" && typeof part.text === "string") parts.push(part.text);
+  return parts.join("\n");
+}
+var injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i;
+function usageDelta(info, key, totals) {
+  if (!isRow2(info) || !isRow2(info.total_token_usage)) return;
+  const usage3 = info.total_token_usage;
+  const input = count2(usage3.input_tokens);
+  const cacheRead = Math.min(input, count2(usage3.cached_input_tokens));
+  const total = { input: input - cacheRead, cacheRead, output: count2(usage3.output_tokens), cacheWrite: 0 };
+  const prev = totals.get(key);
+  const delta = {
+    input: total.input - (prev?.input ?? 0),
+    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
+    output: total.output - (prev?.output ?? 0),
+    cacheWrite: 0
+  };
+  totals.set(key, total);
+  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return;
+  if (!delta.input && !delta.cacheRead && !delta.output) return;
+  return delta;
+}
+async function* fileEvents(path, home, opts, totals) {
+  let sessionKey;
+  let cwd;
+  let model;
+  let interactive = false;
+  let userTurn = true;
+  let spawned = false;
+  let replaying = false;
+  let reviewing = false;
+  for await (const row of readJsonl(path, (n) => opts.onWarn("Invalid Codex transcript line " + n))) {
+    if (!isRow2(row) || !isRow2(row.payload)) continue;
+    const payload = row.payload;
+    if (row.type === "session_meta") {
+      const id = name2(payload.id);
+      if (!id || sessionKey) continue;
+      sessionKey = createHash2("sha256").update(source2 + ":" + id).digest("hex").slice(0, 16);
+      cwd = name2(payload.cwd);
+      interactive = interactiveClients.has(name2(payload.originator) ?? "") && payload.source !== "exec";
+      spawned = "parent_thread_id" in payload || "agent_path" in payload || "subagent_history_start_ordinal" in payload;
+      continue;
+    }
+    if (!sessionKey) continue;
+    if (row.type === "event_msg" && payload.type === "task_started") {
+      const attribution = payload.turn_attribution;
+      const trigger = isRow2(attribution) ? attribution.turn_trigger : void 0;
+      userTurn = trigger === void 0 || trigger === "user";
+      replaying = spawned && !!name2(payload.root_turn_id) && payload.root_turn_id === payload.turn_id;
+      continue;
+    }
+    if (replaying) continue;
+    if (row.type === "turn_context") {
+      model = name2(payload.model);
+      continue;
+    }
+    if (row.type !== "event_msg" && row.type !== "response_item") continue;
+    const event = row.type === "event_msg";
+    if (event && (payload.type === "entered_review_mode" || payload.type === "exited_review_mode")) {
+      reviewing = payload.type === "entered_review_mode";
+      continue;
+    }
+    const tokens = event && payload.type === "token_count" ? usageDelta(payload.info, sessionKey, totals) : void 0;
+    if (typeof row.timestamp !== "string") continue;
+    const ts = Date.parse(row.timestamp);
+    if (new Date(ts).getFullYear() !== opts.year) continue;
+    let detail;
+    if (tokens) {
+      detail = { kind: "assistant", model, tokens };
+    } else if (!event && (payload.type === "function_call" || payload.type === "custom_tool_call")) {
+      detail = { kind: "tool", tool: name2(payload.name) ?? "other" };
+    } else if (!event && (payload.type === "web_search_call" || payload.type === "tool_search_call")) {
+      detail = { kind: "tool", tool: payload.type === "web_search_call" ? "web_search" : "tool_search" };
+    } else if (event && payload.type === "turn_aborted") {
+      detail = { kind: "interrupt" };
+    } else {
+      if (!event || !interactive || !userTurn || spawned || reviewing) continue;
+      const text = userText2(payload);
+      if (!text?.trim() || injected.test(text.trimStart())) continue;
+      detail = { kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
+    }
+    yield { source: source2, sessionKey, ts, project: cwd ? projectLabel(cwd, home, opts.labels) : void 0, ...detail };
+  }
+}
+async function* codexEvents(codexDir, opts) {
+  const home = basename2(codexDir) === ".codex" ? dirname2(codexDir) : homedir2();
+  const totals = /* @__PURE__ */ new Map();
+  let files = 0;
+  let first = Infinity;
+  let last = -Infinity;
+  for await (const path of rollouts(codexDir, opts.year)) {
+    for await (const event of fileEvents(path, home, opts, totals)) {
+      first = Math.min(first, event.ts);
+      last = Math.max(last, event.ts);
+      yield event;
+    }
+    if (++files % 250 === 0) opts.onProgress?.(files);
+  }
+  if (first <= last) {
+    const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const from = clock(first).date;
+    opts.onCoverage({ from, to: clock(last).date, transcriptFrom: from });
+  }
+}
+
+// src/core/sources/git.ts
+import { execFile } from "node:child_process";
+import { realpath } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import { basename as basename3, dirname as dirname3, resolve as resolve2 } from "node:path";
+import { promisify } from "node:util";
+var run = promisify(execFile);
+async function git(args, maxBuffer = 64 * 1024 * 1024) {
+  const { stdout } = await run("git", args, { maxBuffer });
+  return stdout.replace(/\r?\n$/, "");
+}
+function* commits(log, project) {
+  let event;
+  for (const line of log.split("\n")) {
+    const header = /^([a-f0-9]{40,64})\t(\d+)$/.exec(line);
+    if (header) {
+      if (event) yield event;
+      const key = header[1].slice(0, 12);
+      event = {
+        source: "claude-code",
+        kind: "commit",
+        sessionKey: "git:" + key,
+        ts: Number(header[2]) * 1e3,
+        project,
+        commit: { key, added: 0, deleted: 0 }
+      };
+      continue;
+    }
+    const counts = /^(\d+)\t(\d+)\t/.exec(line);
+    if (counts && event?.commit) {
+      event.commit.added += Number(counts[1]);
+      event.commit.deleted += Number(counts[2]);
+    }
+  }
+  if (event) yield event;
+}
+async function resolveProjectRoots(cwds, labels) {
+  const repos = /* @__PURE__ */ new Map();
+  let skipped = 0;
+  for (const cwd of new Set(cwds.map((path) => resolve2(path)))) {
+    try {
+      const revParse = (flag) => git(["-C", cwd, "rev-parse", "--path-format=absolute", flag]);
+      const common = await realpath(await revParse("--git-common-dir"));
+      let label = repos.get(common);
+      if (!label) {
+        let root = dirname3(common);
+        if (basename3(common) !== ".git") {
+          root = await revParse("--is-bare-repository") === "true" ? common : await revParse("--show-toplevel");
+        }
+        label = projectLabel(root, homedir3(), labels);
+        repos.set(common, label);
+      }
+      labels.set(cwd, label);
+    } catch {
+      skipped++;
+    }
+  }
+  return { repos, skipped };
+}
+async function* gitEvents(locations, emails, opts) {
+  const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations;
+  if (!roots.repos.size && !roots.skipped) return;
+  const authors = new Set(emails.map((email) => email.trim()).filter(Boolean));
+  try {
+    const email = (await git(["config", "--global", "user.email"])).trim();
+    if (email) authors.add(email);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      opts.onWarn("Git unavailable, skipping commits");
+      return;
+    }
+  }
+  if (!authors.size) {
+    opts.onWarn("No Git email configured, skipping commits");
+    return;
+  }
+  const start = Date.UTC(opts.year - 1, 11, 31);
+  const end = Date.UTC(opts.year + 1, 0, 2);
+  const args = [
+    "log",
+    "--branches",
+    "--no-merges",
+    "--since=" + (opts.year - 1) + "-01-01T00:00:00Z",
+    "--fixed-strings",
+    ...Array.from(authors, (email) => "--author=<" + email + ">"),
+    "--pretty=%H%x09%at",
+    "--numstat"
+  ];
+  let skipped = roots.skipped;
+  let oversized = 0;
+  for (const [common, label] of roots.repos) {
+    let log;
+    try {
+      log = await git(["--git-dir", common, ...args], opts.logMaxBuffer);
+    } catch (error) {
+      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
+      else skipped++;
+      continue;
+    }
+    for (const event of commits(log, label)) {
+      if (event.ts >= start && event.ts < end) yield event;
+    }
+  }
+  if (oversized) opts.onWarn(oversized + " repos skipped: git output too large");
+  if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
+}
+
+// src/cli/paths.ts
+import { mkdir } from "node:fs/promises";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname4, join as join3 } from "node:path";
+
+// src/core/stats-file.ts
+import { createHash as createHash3 } from "node:crypto";
+import { readFile as readFile2, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+function machineId() {
+  return createHash3("sha256").update(hostname()).digest("hex").slice(0, 8);
+}
+function createStatsFile(raw, tool) {
+  const machine = machineId();
+  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function hasAggregates(raw) {
+  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
+}
+function parseStatsFile(file) {
+  if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
+    throw new Error("Invalid stats file kind. Expected yearwoven.stats");
+  if (!("schemaVersion" in file) || file.schemaVersion !== 1)
+    throw new Error("Unsupported stats file schemaVersion. Expected 1");
+  if (!("machine" in file) || typeof file.machine !== "string" || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
+    throw new Error("Incomplete yearwoven.stats file");
+  return file;
+}
+async function writeStatsFile(path, f) {
+  await writeFile(path, JSON.stringify(f) + "\n", { mode: 384 });
+}
+
+// src/cli/paths.ts
+function outputDir(year) {
+  return join3(homedir4(), "yearwoven", String(year));
+}
+function collectPath(year, machine = machineId()) {
+  return join3(outputDir(year), `stats.${machine}.json`);
+}
+async function saveStats(raw, out, command) {
+  const file = createStatsFile(raw, "yearwoven");
+  const path = out ?? (command === "collect" ? collectPath(raw.year, file.machine) : join3(outputDir(raw.year), "stats.json"));
+  await mkdir(dirname4(path), { recursive: true, mode: 448 });
+  await writeStatsFile(path, file);
+  return path;
+}
+
+// src/cli/digest.ts
+async function identities() {
+  const redact = [userInfo().username];
+  for (const key of ["user.name", "user.email"]) {
+    try {
+      const { stdout } = await promisify2(execFile2)("git", ["config", "--get-all", key]);
+      redact.push(...stdout.trim().split(/\r?\n/));
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === 1))
+        console.error("Could not read Git " + key + " for redaction");
+    }
+  }
+  return redact;
+}
+async function saveDigest(file, out) {
+  const path = out ?? join4(outputDir(file.year), "digest.json");
+  await mkdir2(dirname5(path), { recursive: true, mode: 448 });
+  const json = JSON.stringify(file) + "\n";
+  const handle = await open(path, "w", 384);
+  try {
+    await handle.chmod(384);
+    await handle.writeFile(json);
+  } finally {
+    await handle.close();
+  }
+  console.error(`${path} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`);
+  console.error("Review this file before giving it to an AI \u2014 it contains short excerpts of your prompts.");
+}
+async function digest({
+  year,
+  profile,
+  out,
+  claudeDir = join4(homedir5(), ".claude"),
+  codexDir = join4(homedir5(), ".codex")
+}) {
+  const labels = /* @__PURE__ */ new Map();
+  await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+  let warnings = 0;
+  const opts = { year, labels, includeText: true, onWarn: () => warnings++, onCoverage: () => {
+  } };
+  async function* events() {
+    yield* claudeCodeEvents(claudeDir, opts);
+    yield* codexEvents(codexDir, opts);
+  }
+  const file = await buildDigest(events(), profile, year, { year, redact: await identities() });
+  if (warnings) console.error("Source warnings: " + warnings);
+  await saveDigest(file, out);
+}
+
 // src/cli/args.ts
 var usage = `Usage:
   yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]\u2026 [--import <zip|json>]\u2026 [--no-git]
-  yearwoven merge <stats\u2026> [--out <file>]
-  yearwoven digest [--profile cli|web] [--out <file>]
+  yearwoven merge <stats\u2026 | digests\u2026> [--out <file>]
+  yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply <enrichment.json> [--stats <file>] [--out <file>]
   yearwoven build [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file.
@@ -16,7 +850,7 @@ var buildDefaults = { host: "127.0.0.1", port: 4173 };
 var options = {
   collect: ["--year", "--out", "--claude-dir", "--codex-dir", "--git-email", "--import", "--no-git"],
   merge: ["--out"],
-  digest: ["--profile", "--out"],
+  digest: ["--profile", "--out", "--year", "--claude-dir", "--codex-dir"],
   apply: ["--stats", "--out"],
   build: ["--yearbook", "--stats", "--out", "--open", "--host", "--port"]
 };
@@ -51,29 +885,32 @@ function parseArgs(argv) {
     throw new UsageError("Unexpected file for " + command);
   const get = (flag) => flags.get(flag)?.[0];
   const out = get("--out");
+  const year = get("--year");
+  if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError("Expected a four-digit year");
+  const sources2 = {
+    year: year ? Number(year) : (/* @__PURE__ */ new Date()).getFullYear(),
+    claudeDir: get("--claude-dir"),
+    codexDir: get("--codex-dir")
+  };
   switch (command) {
     case "collect": {
-      const year = get("--year");
-      if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError("Expected a four-digit year");
       return {
         command,
         out,
-        year: year ? Number(year) : (/* @__PURE__ */ new Date()).getFullYear(),
+        ...sources2,
         thenBuild: !argv.length,
-        claudeDir: get("--claude-dir"),
-        codexDir: get("--codex-dir"),
         noGit: flags.has("--no-git"),
         gitEmails: flags.get("--git-email") ?? [],
         imports: flags.get("--import") ?? []
       };
     }
     case "merge":
-      if (!files.length) throw new UsageError("Expected at least one stats file");
+      if (!files.length) throw new UsageError("Expected at least one stats or digest file");
       return { command, out, files };
     case "digest": {
-      const profile = get("--profile");
-      if (profile && profile !== "cli" && profile !== "web") throw new UsageError("Expected profile cli or web");
-      return { command, out, profile };
+      const profile = get("--profile") ?? "cli";
+      if (profile !== "cli" && profile !== "web") throw new UsageError("Expected profile cli or web");
+      return { command, out, ...sources2, profile };
     }
     case "apply":
       if (files.length !== 1) throw new UsageError("Expected one enrichment file");
@@ -100,8 +937,8 @@ function parseArgs(argv) {
 }
 
 // src/cli/build.ts
-import { mkdir as mkdir2, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { mkdir as mkdir3, readFile as readFile4, writeFile as writeFile2 } from "node:fs/promises";
+import { join as join6 } from "node:path";
 
 // src/core/badges.ts
 function computeBadges(s) {
@@ -385,53 +1222,6 @@ function priceFor(model, t) {
 }
 function costUsd(tokens, p) {
   return (tokens.input * p.input + tokens.output * p.output + tokens.cacheWrite * p.cacheWrite + tokens.cacheRead * p.cacheRead) / 1e6;
-}
-
-// src/core/phrases.ts
-var patterns = {
-  thanks: /\b(?:thanks|thank\s+you|ty)\b/gi,
-  please: /\b(?:please|pls)\b/gi,
-  sorry: /\bsorry\b/gi,
-  wait: /\bwait\b/gi,
-  perfect: /\bperfect\b/gi,
-  wtf: /\bwtf\b/gi,
-  lgtm: /\blgtm\b/gi,
-  again: /\bagain\b/gi
-};
-var phraseKeys = Object.keys(patterns);
-function countPhrases(text) {
-  const prose = text.split("```").filter((_, i) => i % 2 === 0).join(" ");
-  const hits = {};
-  for (const key of phraseKeys) {
-    const count3 = prose.match(patterns[key])?.length;
-    if (count3) hits[key] = count3;
-  }
-  return hits;
-}
-
-// src/core/time.ts
-function localClock(timeZone) {
-  const format = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23"
-  });
-  return (ts) => {
-    const { year, month, day, hour, minute } = Object.fromEntries(
-      format.formatToParts(ts).map((part) => [part.type, part.value])
-    );
-    return { date: `${year}-${month}-${day}`, hour: Number(hour), minute: Number(minute) };
-  };
-}
-function calendar(year) {
-  const dates = [];
-  for (let ts = Date.UTC(year, 0); ts < Date.UTC(year + 1, 0); ts += 864e5)
-    dates.push(new Date(ts).toISOString().slice(0, 10));
-  return dates;
 }
 
 // src/core/stats-builder.ts
@@ -940,68 +1730,42 @@ function mergeStatsFiles(files) {
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`);
   return merged;
 }
-
-// src/core/stats-file.ts
-import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { hostname } from "node:os";
-function machineId() {
-  return createHash("sha256").update(hostname()).digest("hex").slice(0, 8);
-}
-function createStatsFile(raw, tool) {
-  const machine = machineId();
-  return { kind: "yearwoven.stats", schemaVersion: 1, tool, machine, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), raw };
-}
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function hasAggregates(raw) {
-  return isRecord(raw) && Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.projects) && isRecord(raw.models) && isRecord(raw.tokensBySource) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && typeof s.minutes === "number");
-}
-async function readStatsFile(path) {
-  const file = JSON.parse(await readFile(path, "utf8"));
-  if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
-    throw new Error("Invalid stats file kind. Expected yearwoven.stats");
-  if (!("schemaVersion" in file) || file.schemaVersion !== 1)
-    throw new Error("Unsupported stats file schemaVersion. Expected 1");
-  if (!("machine" in file) || typeof file.machine !== "string" || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
-    throw new Error("Incomplete yearwoven.stats file");
-  return file;
-}
-async function writeStatsFile(path, f) {
-  await writeFile(path, JSON.stringify(f) + "\n", { mode: 384 });
-}
-
-// src/cli/paths.ts
-import { mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-function outputDir(year) {
-  return join(homedir(), "yearwoven", String(year));
-}
-function collectPath(year, machine = machineId()) {
-  return join(outputDir(year), `stats.${machine}.json`);
-}
-async function saveStats(raw, out, command) {
-  const file = createStatsFile(raw, "yearwoven");
-  const path = out ?? (command === "collect" ? collectPath(raw.year, file.machine) : join(outputDir(raw.year), "stats.json"));
-  await mkdir(dirname(path), { recursive: true, mode: 448 });
-  await writeStatsFile(path, file);
-  return path;
+function merge(files) {
+  if (!files.length) throw new Error("Expected at least one file");
+  if (files.every((f) => f.kind === "yearwoven.digest")) return mergeDigests(files);
+  if (files.every((f) => f.kind === "yearwoven.stats")) return mergeStatsFiles(files);
+  throw new Error("Cannot merge stats and digests together");
 }
 
 // src/cli/merge.ts
-async function readStatsInput(path) {
+import { readFile as readFile3 } from "node:fs/promises";
+async function readInput(path) {
   try {
-    return await readStatsFile(path);
+    return JSON.parse(await readFile3(path, "utf8"));
   } catch (error) {
     if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${path}`, { cause: error });
     throw error;
   }
 }
-async function merge(args) {
-  const files = await Promise.all(args.files.map(readStatsInput));
-  const raw = mergeStatsFiles(files);
+async function readStatsInput(path) {
+  return parseStatsFile(await readInput(path));
+}
+function record(value) {
+  return !!value && typeof value === "object";
+}
+function isDigest(f) {
+  return record(f) && f.kind === "yearwoven.digest" && f.schemaVersion === 1 && Number.isInteger(f.year) && (f.profile === "cli" || f.profile === "web") && Array.isArray(f.statKeys) && f.statKeys.every((k) => typeof k === "string") && Array.isArray(f.samples) && f.samples.every((s) => record(s) && typeof s.month === "number" && Number.isInteger(s.month) && s.month >= 1 && s.month <= 12 && typeof s.source === "string" && ["claude-code", "codex", "claude-web", "chatgpt"].includes(s.source) && typeof s.text === "string" && (s.project === void 0 || typeof s.project === "string")) && Array.isArray(f.projects) && f.projects.every((p) => record(p) && typeof p.label === "string" && Array.isArray(p.samples) && p.samples.every((t) => typeof t === "string"));
+}
+async function readMergeInput(path) {
+  const file = await readInput(path);
+  if (!record(file) || file.kind !== "yearwoven.digest") return parseStatsFile(file);
+  if (!isDigest(file)) throw new Error("Invalid digest file " + path);
+  return file;
+}
+async function merge2(args) {
+  const files = await Promise.all(args.files.map(readMergeInput));
+  const raw = merge(files);
+  if ("kind" in raw) return saveDigest(raw, args.out);
   await saveStats(raw, args.out, "merge");
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
@@ -1013,10 +1777,10 @@ Warnings: ${raw.warnings.length}`);
 // src/cli/serve.ts
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { createReadStream as createReadStream2 } from "node:fs";
+import { realpath as realpath2, stat as stat2 } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, isAbsolute, join as join2, relative, sep } from "node:path";
+import { extname, isAbsolute, join as join5, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 var types = {
   ".html": "text/html; charset=utf-8",
@@ -1038,10 +1802,10 @@ async function sendFile(root, url, head, res) {
     const path = decodeURIComponent(url.split("?")[0]);
     if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").includes(".."))
       return missing();
-    const file = await realpath(join2(root, path === "/" ? "index.html" : path.slice(1)));
+    const file = await realpath2(join5(root, path === "/" ? "index.html" : path.slice(1)));
     const local = relative(root, file);
     if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return missing();
-    const info = await stat(file);
+    const info = await stat2(file);
     if (!info.isFile()) return missing();
     res.writeHead(200, {
       ...headers,
@@ -1049,7 +1813,7 @@ async function sendFile(root, url, head, res) {
       "Content-Length": info.size
     });
     if (head) res.end();
-    else await pipeline(createReadStream(file), res);
+    else await pipeline(createReadStream2(file), res);
   } catch (error) {
     if (!res.headersSent) missing();
     else res.destroy();
@@ -1057,7 +1821,7 @@ async function sendFile(root, url, head, res) {
   }
 }
 async function serve(out, host, port) {
-  const root = await realpath(out);
+  const root = await realpath2(out);
   const server = createServer((req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { ...headers, Allow: "GET, HEAD" }).end();
@@ -1108,7 +1872,7 @@ async function openStory(out, host, requested) {
 
 // src/cli/build.ts
 async function readYearbook(path) {
-  const text = await readFile2(path, "utf8");
+  const text = await readFile4(path, "utf8");
   let book;
   try {
     book = JSON.parse(text);
@@ -1148,7 +1912,7 @@ async function render(book) {
   const viewer = import.meta.url.endsWith("/build.ts") ? new URL("../../dist/viewer.html", import.meta.url) : new URL("./viewer.html", import.meta.url);
   let template;
   try {
-    template = await readFile2(viewer, "utf8");
+    template = await readFile4(viewer, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       throw new Error("Missing viewer.html. Please run pnpm build", { cause: error });
@@ -1160,523 +1924,24 @@ async function render(book) {
     throw new Error("Expected exactly one __YEARBOOK__ placeholder in viewer.html. Please run pnpm build");
   return html;
 }
-async function build({ stats, yearbook, out = "./yearwoven-out", open, host, port }) {
+async function build({ stats, yearbook, out = "./yearwoven-out", open: open2, host, port }) {
   const book = yearbook ? await readYearbook(yearbook) : await fromStats(stats);
   const html = await render(book);
-  const path = join3(out, "index.html");
-  await mkdir2(out, { recursive: true });
+  const path = join6(out, "index.html");
+  await mkdir3(out, { recursive: true });
   await writeFile2(path, html);
   console.error("Wrote " + path);
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
-  if (open) await openStory(out, host, port);
+  if (open2) await openStory(out, host, port);
 }
 
 // src/cli/collect.ts
-import { readFile as readFile4 } from "node:fs/promises";
-import { homedir as homedir5 } from "node:os";
-import { join as join6 } from "node:path";
-
-// src/core/sources/claude-code.ts
-import { createHash as createHash2 } from "node:crypto";
-import { readdir, readFile as readFile3, stat as stat2 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import { basename, dirname as dirname2, join as join4 } from "node:path";
-
-// src/core/project-label.ts
-import { resolve, win32 } from "node:path";
-function projectLabel(cwd, home, seen) {
-  const path = resolve(cwd);
-  const known = seen.get(path);
-  if (known) return known;
-  const base = path === resolve(home) ? "home" : win32.basename(path) || "root";
-  const used = new Set(seen.values());
-  let label = base;
-  for (let i = 2; used.has(label); i++) label = base + "\xB7" + i;
-  seen.set(path, label);
-  return label;
-}
-
-// src/core/sources/jsonl.ts
-import { createReadStream as createReadStream2 } from "node:fs";
-async function* lines(path) {
-  let pending = "";
-  for await (const chunk of createReadStream2(path, { encoding: "utf8" })) {
-    let start = 0;
-    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
-      yield pending + chunk.slice(start, end);
-      pending = "";
-      start = end + 1;
-    }
-    pending += chunk.slice(start);
-  }
-  if (pending) yield pending;
-}
-async function* readJsonl(path, onBad) {
-  let lineNo = 0;
-  for await (const line of lines(path)) {
-    lineNo++;
-    const text = line.endsWith("\r") ? line.slice(0, -1) : line;
-    if (!text.trim()) continue;
-    let record;
-    try {
-      record = JSON.parse(text);
-    } catch {
-      onBad(lineNo);
-      continue;
-    }
-    yield record;
-  }
-}
-
-// src/core/sources/claude-code.ts
-var source = "claude-code";
-var isRow = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var count = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
-var name = (v) => typeof v === "string" && v.length ? v : void 0;
-async function* transcripts(dir) {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join4(dir, entry.name);
-    if (entry.isDirectory()) yield* transcripts(path);
-    else if (entry.name.endsWith(".jsonl") && (entry.isFile() || await isSource(path))) yield path;
-  }
-}
-async function isSource(path, directory = false) {
-  try {
-    const info = await stat2(path);
-    return directory ? info.isDirectory() : info.isFile();
-  } catch (error) {
-    if (isRow(error) && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-async function* records(dir, warn) {
-  const projects = join4(dir, "projects");
-  const history = join4(dir, "history.jsonl");
-  if (await isSource(projects, true)) {
-    for await (const path of transcripts(projects)) {
-      for await (const row of readJsonl(path, (n) => warn("Invalid Claude Code transcript line " + n))) {
-        if (isRow(row) && (row.type === "user" || row.type === "assistant"))
-          yield { row, history: false, cwd: name(row.cwd) };
-      }
-    }
-  }
-  if (await isSource(history)) {
-    for await (const row of readJsonl(history, (n) => warn("Invalid Claude Code history line " + n))) {
-      if (isRow(row) && typeof row.display === "string")
-        yield { row, history: true, cwd: name(row.project) };
-    }
-  }
-}
-async function claudeCodeCwds(claudeDir) {
-  const paths = /* @__PURE__ */ new Set();
-  for await (const { cwd } of records(claudeDir, () => {
-  })) if (cwd) paths.add(cwd);
-  return [...paths];
-}
-function userText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const item of content) {
-    if (!isRow(item)) continue;
-    if (item.type === "tool_result") return "";
-    if (item.type === "text" && typeof item.text === "string") parts.push(item.text);
-  }
-  return parts.join("\n");
-}
-function* assistantEvents(base, message, messages, tools) {
-  const messageKey = name(message.id);
-  if (messageKey && !messages.has(messageKey)) {
-    messages.add(messageKey);
-    const usage3 = message.usage;
-    const tokens = isRow(usage3) ? {
-      input: count(usage3.input_tokens),
-      output: count(usage3.output_tokens),
-      cacheWrite: count(usage3.cache_creation_input_tokens),
-      cacheRead: count(usage3.cache_read_input_tokens)
-    } : void 0;
-    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens };
-  }
-  if (!Array.isArray(message.content)) return;
-  for (const item of message.content) {
-    if (!isRow(item) || item.type !== "tool_use") continue;
-    const id = name(item.id);
-    if (!id || tools.has(id)) continue;
-    tools.add(id);
-    yield { ...base, kind: "tool", tool: name(item.name) ?? "other" };
-  }
-}
-function splitTokens(total, usage3) {
-  const model = isRow(usage3) ? usage3 : {};
-  const inputWeight = count(model.inputTokens);
-  const sum = inputWeight + count(model.outputTokens);
-  if (!sum) return { input: total, output: 0, cacheWrite: 0, cacheRead: 0 };
-  const input = Math.round(total * inputWeight / sum);
-  return {
-    input,
-    output: total - input,
-    cacheWrite: Math.round(total * count(model.cacheCreationInputTokens) / sum),
-    cacheRead: Math.round(total * count(model.cacheReadInputTokens) / sum)
-  };
-}
-async function* cacheEvents(dir, opts, transcriptDates, covered) {
-  const path = join4(dir, "stats-cache.json");
-  if (!await isSource(path)) return;
-  let cache;
-  try {
-    cache = JSON.parse(await readFile3(path, "utf8"));
-  } catch {
-    opts.onWarn("Cannot read Claude Code stats-cache.json");
-    return;
-  }
-  if (!isRow(cache)) return;
-  const usage3 = isRow(cache.modelUsage) ? cache.modelUsage : {};
-  const available = new Set(calendar(opts.year).filter((date) => !transcriptDates.has(date)));
-  function* days(rows) {
-    if (!Array.isArray(rows)) return;
-    for (const row of rows) {
-      if (!isRow(row) || typeof row.date !== "string" || !available.has(row.date)) continue;
-      const ts = Date.parse(row.date + "T12:00:00");
-      const base = { source, ts, sessionKey: "cache:" + row.date };
-      yield { row, base, date: row.date };
-    }
-  }
-  for (const { row, base, date } of days(cache.dailyModelTokens)) {
-    if (!isRow(row.tokensByModel)) continue;
-    for (const [model, amount] of Object.entries(row.tokensByModel)) {
-      const total = count(amount);
-      if (!total) continue;
-      covered.add(date);
-      yield { ...base, kind: "assistant", model, tokens: splitTokens(total, usage3[model]) };
-    }
-  }
-  for (const { row, base, date } of days(cache.dailyActivity)) {
-    const calls = count(row.toolCallCount);
-    if (calls || count(row.sessionCount)) covered.add(date);
-    for (let i = 0; i < calls; i++) yield { ...base, kind: "tool", tool: "other" };
-  }
-}
-async function* claudeCodeEvents(claudeDir, opts) {
-  const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const home = basename(claudeDir) === ".claude" ? dirname2(claudeDir) : homedir2();
-  const transcriptSessions = /* @__PURE__ */ new Set();
-  const messages = /* @__PURE__ */ new Set();
-  const tools = /* @__PURE__ */ new Set();
-  const covered = /* @__PURE__ */ new Set();
-  const transcriptDates = /* @__PURE__ */ new Set();
-  for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
-    const id = name(row.sessionId);
-    if (!id || history && transcriptSessions.has(id)) continue;
-    if (!history) transcriptSessions.add(id);
-    if (typeof row.timestamp !== "string" && typeof row.timestamp !== "number") continue;
-    const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : row.timestamp;
-    if (new Date(ts).getFullYear() !== opts.year) continue;
-    const { date } = clock(ts);
-    const base = {
-      source,
-      ts,
-      sessionKey: createHash2("sha256").update(source + ":" + id).digest("hex").slice(0, 16),
-      project: cwd ? projectLabel(cwd, home, opts.labels) : void 0
-    };
-    const message = !history && isRow(row.message) ? row.message : void 0;
-    if (!history && row.type === "assistant") {
-      if (!message) continue;
-      let emitted = false;
-      for (const event of assistantEvents(base, message, messages, tools)) {
-        emitted = true;
-        yield event;
-      }
-      if (!emitted) continue;
-    } else {
-      if (!history) {
-        if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) continue;
-        const origin = isRow(row.origin) ? row.origin.kind : void 0;
-        if (origin !== void 0 && origin !== "human") continue;
-      }
-      const text = userText(history ? row.display : message?.content);
-      const start = text.trimStart();
-      if (!start || /^<(command-name|local-command-stdout|task-notification|command-message)>/.test(start)) continue;
-      if (start.startsWith("[Request interrupted by user")) {
-        if (history) continue;
-        yield { ...base, kind: "interrupt" };
-      } else {
-        yield { ...base, kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
-      }
-    }
-    covered.add(date);
-    if (!history) transcriptDates.add(date);
-  }
-  yield* cacheEvents(claudeDir, opts, transcriptDates, covered);
-  if (covered.size) {
-    const sorted = [...covered].sort();
-    const transcriptFrom = sorted.find((date) => transcriptDates.has(date));
-    opts.onCoverage({ from: sorted[0], to: sorted[sorted.length - 1], ...transcriptFrom && { transcriptFrom } });
-  }
-}
-
-// src/core/sources/codex.ts
-import { createHash as createHash3 } from "node:crypto";
-import { readdir as readdir2 } from "node:fs/promises";
-import { homedir as homedir3 } from "node:os";
-import { basename as basename2, dirname as dirname3, join as join5 } from "node:path";
-var source2 = "codex";
-var interactiveClients = /* @__PURE__ */ new Set(["codex-tui", "codex_cli_rs", "codex_vscode"]);
-var isRow2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var name2 = (v) => typeof v === "string" && v.length ? v : void 0;
-var count2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
-async function* transcripts2(dir) {
-  const entries = await readdir2(dir, { withFileTypes: true }).catch((error) => {
-    if (isRow2(error) && error.code === "ENOENT") return [];
-    throw error;
-  });
-  for (const entry of entries) {
-    const path = join5(dir, entry.name);
-    if (entry.isDirectory()) yield* transcripts2(path);
-    else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield path;
-  }
-}
-async function* rollouts(dir, year) {
-  const sessions = join5(dir, "sessions");
-  for (let day = 25; day <= 31; day++)
-    yield* transcripts2(join5(sessions, String(year - 1), "12", String(day)));
-  yield* transcripts2(join5(sessions, String(year)));
-}
-async function codexCwds(codexDir, year = (/* @__PURE__ */ new Date()).getFullYear()) {
-  const paths = /* @__PURE__ */ new Set();
-  for await (const path of rollouts(codexDir, year)) {
-    for await (const row of readJsonl(path, () => {
-    })) {
-      if (!isRow2(row) || row.type !== "session_meta" || !isRow2(row.payload)) break;
-      const cwd = name2(row.payload.cwd);
-      if (cwd) paths.add(cwd);
-      break;
-    }
-  }
-  return [...paths];
-}
-function userText2(payload) {
-  if (payload.type === "user_message") return name2(payload.message);
-  const item = payload.item;
-  if (payload.type !== "item_completed" || !isRow2(item) || item.type !== "UserMessage") return;
-  if (!Array.isArray(item.content)) return;
-  const parts = [];
-  for (const part of item.content)
-    if (isRow2(part) && part.type === "text" && typeof part.text === "string") parts.push(part.text);
-  return parts.join("\n");
-}
-var injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i;
-function usageDelta(info, key, totals) {
-  if (!isRow2(info) || !isRow2(info.total_token_usage)) return;
-  const usage3 = info.total_token_usage;
-  const input = count2(usage3.input_tokens);
-  const cacheRead = Math.min(input, count2(usage3.cached_input_tokens));
-  const total = { input: input - cacheRead, cacheRead, output: count2(usage3.output_tokens), cacheWrite: 0 };
-  const prev = totals.get(key);
-  const delta = {
-    input: total.input - (prev?.input ?? 0),
-    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
-    output: total.output - (prev?.output ?? 0),
-    cacheWrite: 0
-  };
-  totals.set(key, total);
-  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return;
-  if (!delta.input && !delta.cacheRead && !delta.output) return;
-  return delta;
-}
-async function* fileEvents(path, home, opts, totals) {
-  let sessionKey;
-  let cwd;
-  let model;
-  let interactive = false;
-  let userTurn = true;
-  let spawned = false;
-  let replaying = false;
-  let reviewing = false;
-  for await (const row of readJsonl(path, (n) => opts.onWarn("Invalid Codex transcript line " + n))) {
-    if (!isRow2(row) || !isRow2(row.payload)) continue;
-    const payload = row.payload;
-    if (row.type === "session_meta") {
-      const id = name2(payload.id);
-      if (!id || sessionKey) continue;
-      sessionKey = createHash3("sha256").update(source2 + ":" + id).digest("hex").slice(0, 16);
-      cwd = name2(payload.cwd);
-      interactive = interactiveClients.has(name2(payload.originator) ?? "") && payload.source !== "exec";
-      spawned = "parent_thread_id" in payload || "agent_path" in payload || "subagent_history_start_ordinal" in payload;
-      continue;
-    }
-    if (!sessionKey) continue;
-    if (row.type === "event_msg" && payload.type === "task_started") {
-      const attribution = payload.turn_attribution;
-      const trigger = isRow2(attribution) ? attribution.turn_trigger : void 0;
-      userTurn = trigger === void 0 || trigger === "user";
-      replaying = spawned && !!name2(payload.root_turn_id) && payload.root_turn_id === payload.turn_id;
-      continue;
-    }
-    if (replaying) continue;
-    if (row.type === "turn_context") {
-      model = name2(payload.model);
-      continue;
-    }
-    if (row.type !== "event_msg" && row.type !== "response_item") continue;
-    const event = row.type === "event_msg";
-    if (event && (payload.type === "entered_review_mode" || payload.type === "exited_review_mode")) {
-      reviewing = payload.type === "entered_review_mode";
-      continue;
-    }
-    const tokens = event && payload.type === "token_count" ? usageDelta(payload.info, sessionKey, totals) : void 0;
-    if (typeof row.timestamp !== "string") continue;
-    const ts = Date.parse(row.timestamp);
-    if (new Date(ts).getFullYear() !== opts.year) continue;
-    let detail;
-    if (tokens) {
-      detail = { kind: "assistant", model, tokens };
-    } else if (!event && (payload.type === "function_call" || payload.type === "custom_tool_call")) {
-      detail = { kind: "tool", tool: name2(payload.name) ?? "other" };
-    } else if (!event && (payload.type === "web_search_call" || payload.type === "tool_search_call")) {
-      detail = { kind: "tool", tool: payload.type === "web_search_call" ? "web_search" : "tool_search" };
-    } else if (event && payload.type === "turn_aborted") {
-      detail = { kind: "interrupt" };
-    } else {
-      if (!event || !interactive || !userTurn || spawned || reviewing) continue;
-      const text = userText2(payload);
-      if (!text?.trim() || injected.test(text.trimStart())) continue;
-      detail = { kind: "prompt", phraseHits: countPhrases(text), ...opts.includeText ? { text } : {} };
-    }
-    yield { source: source2, sessionKey, ts, project: cwd ? projectLabel(cwd, home, opts.labels) : void 0, ...detail };
-  }
-}
-async function* codexEvents(codexDir, opts) {
-  const home = basename2(codexDir) === ".codex" ? dirname3(codexDir) : homedir3();
-  const totals = /* @__PURE__ */ new Map();
-  let files = 0;
-  let first = Infinity;
-  let last = -Infinity;
-  for await (const path of rollouts(codexDir, opts.year)) {
-    for await (const event of fileEvents(path, home, opts, totals)) {
-      first = Math.min(first, event.ts);
-      last = Math.max(last, event.ts);
-      yield event;
-    }
-    if (++files % 250 === 0) opts.onProgress?.(files);
-  }
-  if (first <= last) {
-    const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
-    const from = clock(first).date;
-    opts.onCoverage({ from, to: clock(last).date, transcriptFrom: from });
-  }
-}
-
-// src/core/sources/git.ts
-import { execFile } from "node:child_process";
-import { realpath as realpath2 } from "node:fs/promises";
-import { homedir as homedir4 } from "node:os";
-import { basename as basename3, dirname as dirname4, resolve as resolve2 } from "node:path";
-import { promisify } from "node:util";
-var run = promisify(execFile);
-async function git(args, maxBuffer = 64 * 1024 * 1024) {
-  const { stdout } = await run("git", args, { maxBuffer });
-  return stdout.replace(/\r?\n$/, "");
-}
-function* commits(log, project) {
-  let event;
-  for (const line of log.split("\n")) {
-    const header = /^([a-f0-9]{40,64})\t(\d+)$/.exec(line);
-    if (header) {
-      if (event) yield event;
-      const key = header[1].slice(0, 12);
-      event = {
-        source: "claude-code",
-        kind: "commit",
-        sessionKey: "git:" + key,
-        ts: Number(header[2]) * 1e3,
-        project,
-        commit: { key, added: 0, deleted: 0 }
-      };
-      continue;
-    }
-    const counts = /^(\d+)\t(\d+)\t/.exec(line);
-    if (counts && event?.commit) {
-      event.commit.added += Number(counts[1]);
-      event.commit.deleted += Number(counts[2]);
-    }
-  }
-  if (event) yield event;
-}
-async function resolveProjectRoots(cwds, labels) {
-  const repos = /* @__PURE__ */ new Map();
-  let skipped = 0;
-  for (const cwd of new Set(cwds.map((path) => resolve2(path)))) {
-    try {
-      const revParse = (flag) => git(["-C", cwd, "rev-parse", "--path-format=absolute", flag]);
-      const common = await realpath2(await revParse("--git-common-dir"));
-      let label = repos.get(common);
-      if (!label) {
-        let root = dirname4(common);
-        if (basename3(common) !== ".git") {
-          root = await revParse("--is-bare-repository") === "true" ? common : await revParse("--show-toplevel");
-        }
-        label = projectLabel(root, homedir4(), labels);
-        repos.set(common, label);
-      }
-      labels.set(cwd, label);
-    } catch {
-      skipped++;
-    }
-  }
-  return { repos, skipped };
-}
-async function* gitEvents(locations, emails, opts) {
-  const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations;
-  if (!roots.repos.size && !roots.skipped) return;
-  const authors = new Set(emails.map((email) => email.trim()).filter(Boolean));
-  try {
-    const email = (await git(["config", "--global", "user.email"])).trim();
-    if (email) authors.add(email);
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      opts.onWarn("Git unavailable, skipping commits");
-      return;
-    }
-  }
-  if (!authors.size) {
-    opts.onWarn("No Git email configured, skipping commits");
-    return;
-  }
-  const start = Date.UTC(opts.year - 1, 11, 31);
-  const end = Date.UTC(opts.year + 1, 0, 2);
-  const args = [
-    "log",
-    "--branches",
-    "--no-merges",
-    "--since=" + (opts.year - 1) + "-01-01T00:00:00Z",
-    "--fixed-strings",
-    ...Array.from(authors, (email) => "--author=<" + email + ">"),
-    "--pretty=%H%x09%at",
-    "--numstat"
-  ];
-  let skipped = roots.skipped;
-  let oversized = 0;
-  for (const [common, label] of roots.repos) {
-    let log;
-    try {
-      log = await git(["--git-dir", common, ...args], opts.logMaxBuffer);
-    } catch (error) {
-      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
-      else skipped++;
-      continue;
-    }
-    for (const event of commits(log, label)) {
-      if (event.ts >= start && event.ts < end) yield event;
-    }
-  }
-  if (oversized) opts.onWarn(oversized + " repos skipped: git output too large");
-  if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
-}
-
-// src/cli/collect.ts
+import { readFile as readFile5 } from "node:fs/promises";
+import { homedir as homedir6 } from "node:os";
+import { join as join7 } from "node:path";
 async function needsCleanupTip(dir, builder) {
   try {
-    const settings = JSON.parse(await readFile4(join6(dir, "settings.json"), "utf8"));
+    const settings = JSON.parse(await readFile5(join7(dir, "settings.json"), "utf8"));
     return !(settings && typeof settings === "object" && "cleanupPeriodDays" in settings && typeof settings.cleanupPeriodDays === "number" && settings.cleanupPeriodDays > 365);
   } catch (error) {
     if (error.code !== "ENOENT") builder.warn("Could not read Claude Code settings");
@@ -1685,8 +1950,8 @@ async function needsCleanupTip(dir, builder) {
 }
 async function collect(args) {
   const { year } = args;
-  const claudeDir = args.claudeDir ?? join6(homedir5(), ".claude");
-  const codexDir = args.codexDir ?? join6(homedir5(), ".codex");
+  const claudeDir = args.claudeDir ?? join7(homedir6(), ".claude");
+  const codexDir = args.codexDir ?? join7(homedir6(), ".codex");
   const builder = new StatsBuilder(year, Intl.DateTimeFormat().resolvedOptions().timeZone);
   const labels = /* @__PURE__ */ new Map();
   const roots = args.noGit ? void 0 : await resolveProjectRoots([
@@ -1711,8 +1976,8 @@ async function collect(args) {
   const sources2 = Object.entries(raw.coverage);
   console.error("Sources: " + sources2.length);
   for (const [source3, dates] of sources2) {
-    const transcript = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
-    console.error(`${source3}: ${dates.from} to ${dates.to}${transcript}`);
+    const transcript2 = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
+    console.error(`${source3}: ${dates.from} to ${dates.to}${transcript2}`);
   }
   const { sessions, agentRuns } = countSessions(raw);
   console.error("Sessions: " + sessions);
@@ -1742,8 +2007,11 @@ async function main(argv) {
     case "build":
       await build(args);
       return 0;
+    case "digest":
+      await digest(args);
+      return 0;
     case "merge":
-      await merge(args);
+      await merge2(args);
       return 0;
     default:
       console.error(`yearwoven ${args.command}: not implemented yet`);

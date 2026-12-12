@@ -113,6 +113,7 @@ export const HOLD_READ_MS = 6000
 export const RAPID_READ_MS = 3500
 
 export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: View) {
+  if (vm.coverageNote) view = { ...view, bottom: view.noteY - 38 }
   const copy = scene.copy(vm)
   if (vm.id === 'rapidFire' && view.exporting) copy.kicker = vm.texts.heading
   const plan = scene.art === 'board' ? boardPlan(vm, view) : compose(vm, arts[scene.art](vm, 1080), view, copy)
@@ -223,7 +224,7 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
   }
   ctx.textAlign = 'center'
   ctx.font = labelFont(tall ? 30 : 24)
-  if (vm.coverageNote) add(vm.coverageNote, w / 2, footer - 34, TEXT, .65, w - 128)
+  if (vm.coverageNote) add(vm.coverageNote, w / 2, plan.view.noteY, TEXT, .65, w - 128)
   ctx.textAlign = 'left'
   add('make yours · ', 64, footer)
   add('yearwoven', 64 + ctx.measureText('make yours · ').width, footer, TEXT, 1)

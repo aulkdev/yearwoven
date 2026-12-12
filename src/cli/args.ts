@@ -1,8 +1,8 @@
 export const usage = `Usage:
   yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--import <zip|json>]… [--no-git]
-  yearwoven merge <stats…> [--out <file>]
-  yearwoven digest [--profile cli|web] [--out <file>]
+  yearwoven merge <stats… | digests…> [--out <file>]
+  yearwoven digest [--profile cli|web] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply <enrichment.json> [--stats <file>] [--out <file>]
   yearwoven build [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file.
@@ -15,7 +15,7 @@ export const buildDefaults = { host: '127.0.0.1', port: 4173 }
 const options = {
   collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--import', '--no-git'],
   merge: ['--out'],
-  digest: ['--profile', '--out'],
+  digest: ['--profile', '--out', '--year', '--claude-dir', '--codex-dir'],
   apply: ['--stats', '--out'],
   build: ['--yearbook', '--stats', '--out', '--open', '--host', '--port'],
 }
@@ -53,23 +53,26 @@ export function parseArgs(argv: string[]) {
     throw new UsageError('Unexpected file for ' + command)
   const get = (flag: string) => flags.get(flag)?.[0]
   const out = get('--out')
+  const year = get('--year')
+  if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError('Expected a four-digit year')
+  const sources = {
+    year: year ? Number(year) : new Date().getFullYear(),
+    claudeDir: get('--claude-dir'), codexDir: get('--codex-dir'),
+  }
   switch (command) {
     case 'collect': {
-      const year = get('--year')
-      if (year && !/^[1-9]\d{3}$/.test(year)) throw new UsageError('Expected a four-digit year')
       return {
-        command, out, year: year ? Number(year) : new Date().getFullYear(), thenBuild: !argv.length,
-        claudeDir: get('--claude-dir'), codexDir: get('--codex-dir'), noGit: flags.has('--no-git'),
+        command, out, ...sources, thenBuild: !argv.length, noGit: flags.has('--no-git'),
         gitEmails: flags.get('--git-email') ?? [], imports: flags.get('--import') ?? [],
       } as const
     }
     case 'merge':
-      if (!files.length) throw new UsageError('Expected at least one stats file')
+      if (!files.length) throw new UsageError('Expected at least one stats or digest file')
       return { command, out, files } as const
     case 'digest': {
-      const profile = get('--profile')
-      if (profile && profile !== 'cli' && profile !== 'web') throw new UsageError('Expected profile cli or web')
-      return { command, out, profile } as const
+      const profile = get('--profile') ?? 'cli'
+      if (profile !== 'cli' && profile !== 'web') throw new UsageError('Expected profile cli or web')
+      return { command, out, ...sources, profile } as const
     }
     case 'apply':
       if (files.length !== 1) throw new UsageError('Expected one enrichment file')

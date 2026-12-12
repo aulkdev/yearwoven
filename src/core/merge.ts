@@ -1,3 +1,4 @@
+import { mergeDigests, type Digest } from './digest.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
 import type { Coverage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -111,4 +112,14 @@ export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine
 export function mergeRaw(a: RawAggregates, b: RawAggregates): RawAggregates {
   // Only file envelopes have machine IDs. Use positional labels for bare raws.
   return mergeStatsFiles([{ raw: a, machine: 'machine A' }, { raw: b, machine: 'machine B' }])
+}
+
+export function merge(files: readonly Digest[]): Digest
+export function merge(files: readonly StatsFile[]): RawAggregates
+export function merge(files: readonly (StatsFile | Digest)[]): RawAggregates | Digest
+export function merge(files: readonly (StatsFile | Digest)[]) {
+  if (!files.length) throw new Error('Expected at least one file')
+  if (files.every(f => f.kind === 'yearwoven.digest')) return mergeDigests(files)
+  if (files.every(f => f.kind === 'yearwoven.stats')) return mergeStatsFiles(files)
+  throw new Error('Cannot merge stats and digests together')
 }

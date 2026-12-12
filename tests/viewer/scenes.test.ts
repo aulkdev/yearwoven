@@ -223,3 +223,38 @@ test('public Built gives the scope of activity and growth pairs share precision'
   expect(growth.scene.copy(growth.vm).labels?.filter(l => l.size).map(l => l.text))
     .toEqual(['2.0', '4.1', '0.95', '0.95', '0.61', '0.62'])
 })
+
+test('each bento texture follows its own metric and both skies follow the persona', () => {
+  function textures(book: Yearbook) {
+    const cards = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    const summary = cards.at(-1)!
+    const { grid, frames } = planCard(summary, viewport(1080, 1080))
+    const names = ['hero', ...(summary.vm.data.panels as string[][]).map(p => p[0])]
+    return new Map(frames!.map(({ x, y, w, h }, i) => [names[i], grid.cells
+      .filter(c => c.on && c.x >= x && c.x < x + w && c.y >= y && c.y < y + h)
+      .map(c => [c.x, c.y, c.ink, c.density])]))
+  }
+  const baseline = textures(yearbook)
+  const book = structuredClone(yearbook)
+  const s = book.stats
+  s.daily.fill(0)
+  s.longestStreak.days = 90
+  s.hours.fill(0)
+  s.months.fill(0)
+  s.months[4] = 100
+  s.models[0].messages += 10000
+  s.toolCategories.edit += 10000
+  s.badges.pop()
+  s.cost.bySource.codex += 10000
+  const changed = textures(book)
+  for (const [label, cells] of baseline) {
+    expect(cells.length, label).toBeGreaterThan(0)
+    if (label !== 'hero') expect(changed.get(label), label).not.toEqual(cells)
+  }
+  const skies = new Set<string>()
+  for (const name of ['Dawn', 'Daylight', 'Twilight', 'Midnight']) {
+    book.enrichment!.title = { text: 'The ' + name + ' Weaver', why: { public: 'A weaver', reveal: 'A weaver' } }
+    skies.add(JSON.stringify(textures(book).get('hero')))
+  }
+  expect(skies.size).toBe(4)
+})

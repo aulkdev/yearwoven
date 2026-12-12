@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
@@ -143,7 +143,6 @@ test('unknown flag → usage + exit 2', () => {
 
 test('future commands and repeatable imports report their specific usage errors', () => {
   for (const args of [
-    ['digest', '--profile', 'web', '--out', 'd'], ['digest', '--profile', 'cli'],
     ['apply', 'e', '--stats', 's', '--out', 'y'],
   ]) {
     expect(cli(...args)).toEqual({ status: 2, stderr: 'yearwoven ' + args[0] + ': not implemented yet\n' })
@@ -205,4 +204,31 @@ test('Claude Code and Codex worktree sessions share the main project with Git', 
   expect(Object.keys(raw.projects)).toEqual(['main-project'])
   expect(raw.projects['main-project'].commitKeys).toHaveLength(2)
   expect(Object.values(raw.sessions).map(s => s.project)).toEqual(['main-project', 'main-project'])
+})
+
+test('digest uses human prompts, local identity redaction, default path and kind-aware merge', async () => {
+  await writeFile(join(home, 'gitconfig'), '[user]\n name = Please check\n email = test@example.com\n')
+  const args = ['digest', '--year', '2026', '--claude-dir', claude.dir, '--codex-dir', codex.dir]
+  const path = join(home, 'yearwoven/2026/digest.json')
+  const result = cli(...args, '--profile', 'web')
+  expect(result.status).toBe(0)
+  const json = await readFile(path, 'utf8')
+  const digest = JSON.parse(json)
+  expect(digest).toMatchObject({ kind: 'yearwoven.digest', profile: 'web', year: 2026 })
+  expect(json).toContain('«redacted» this')
+  expect(json).not.toMatch(/private|Please check|task-notification|command-message|Please delegate|Please read summary|Please process notification/)
+  expect(result.stderr).toContain(path)
+  expect(result.stderr).toContain(Buffer.byteLength(json) + ' bytes')
+  expect(result.stderr).toContain(digest.samples.length + ' samples')
+  expect(result.stderr).toContain('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
+  expect(cli(...args, '--out', 'another.json').status).toBe(0)
+  expect(cli('merge', path, 'another.json', '--out', 'combined.json').status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'combined.json'), 'utf8')).profile).toBe('web')
+  await writeFile(join(home, 'bad-digest.json'), JSON.stringify({ ...digest, samples: [{ source: 'private' }] }))
+  expect(cli('merge', 'bad-digest.json').status).toBe(1)
+  expect(cli(...collect, '--claude-dir', claude.dir, '--codex-dir', codex.dir, '--out', 'counts.json').status).toBe(0)
+  expect(cli('merge', 'counts.json', path).stderr).toContain('Cannot merge stats and digests')
+  await writeFile(join(home, 'extra.json'), JSON.stringify({ ...digest, statKeys: ['private'], extra: 'private' }))
+  expect(cli('merge', 'extra.json', '--out', 'clean.json').status).toBe(0)
+  expect(await readFile(join(home, 'clean.json'), 'utf8')).not.toContain('private')
 })

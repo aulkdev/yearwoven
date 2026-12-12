@@ -37,7 +37,10 @@ function hasAggregates(raw: unknown): boolean {
 }
 
 export async function readStatsFile(path: string): Promise<StatsFile> {
-  const file: unknown = JSON.parse(await readFile(path, 'utf8'))
+  return parseStatsFile(JSON.parse(await readFile(path, 'utf8')))
+}
+
+export function parseStatsFile(file: unknown): StatsFile {
   if (!file || typeof file !== 'object' || !('kind' in file) || file.kind !== 'yearwoven.stats')
     throw new Error('Invalid stats file kind. Expected yearwoven.stats')
   if (!('schemaVersion' in file) || file.schemaVersion !== 1)

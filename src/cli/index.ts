@@ -1,3 +1,4 @@
+import { digest } from './digest.js'
 import { buildDefaults, parseArgs, usage, UsageError } from './args.js'
 import { build } from './build.js'
 import { collect } from './collect.js'
@@ -20,6 +21,9 @@ async function main(argv: string[]) {
     }
     case 'build':
       await build(args)
+      return 0
+    case 'digest':
+      await digest(args)
       return 0
     case 'merge':
       await merge(args)

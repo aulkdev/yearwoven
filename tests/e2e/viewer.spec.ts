@@ -386,3 +386,31 @@ test('square pixels are identical across viewport sizes', async ({ page }) => {
   }
   expect(await hashes(1440, 900)).toEqual(await hashes(390, 844))
 })
+
+test('transcript note clears the footer by 24 pixels in every layout', async ({ page }) => {
+  await openStory(page)
+  await squares(page, 'public')
+  const gaps = await page.evaluate(() => {
+    const { buildStory, loadYearbook, renderer } = window.squareTest
+    const book = loadYearbook()
+    book.meta.coverage['claude-code']!.transcriptFrom = '2026-09-01'
+    const card = buildStory(book, { mode: 'public', showCost: true, hiddenTopics: [], hiddenProjects: [] }).at(-1)!
+    return [[360, 800], [1440, 900], [1080, 1080], [844, 390]].map(([w, h]) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')!
+      let note = NaN, footer = NaN
+      const paint = ctx.fillText.bind(ctx)
+      ctx.fillText = (text, x, y, width) => {
+        const metrics = ctx.measureText(text)
+        if (text.startsWith('Transcript data since')) note = y + metrics.actualBoundingBoxDescent
+        if (text.startsWith('make yours')) footer = y - metrics.actualBoundingBoxAscent
+        paint(text, x, y, width)
+      }
+      renderer(card, w, true, h, w === h ? undefined : Math.min(w, h))(ctx, Infinity, null)
+      return (footer - note) * Math.min(w, h) / 1080
+    })
+  })
+  for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(24)
+})

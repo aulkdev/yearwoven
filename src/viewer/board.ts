@@ -1,3 +1,4 @@
+import { skyPainter } from './woven/sky.js'
 import { copy, number, personaParts } from '../core/copy.js'
 import type { Group, Rank, SceneVM } from '../core/viewmodel.js'
 import { viewport, type Label, type Plan, type View } from './layout.js'
@@ -202,20 +203,16 @@ function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) 
   labels.push({ text: persona, x: cx, y: cy + hero.h * .08, size: Math.min(96, hero.h * .34),
     width: limit, bold: true })
   board.area = { x: cx - limit / 2, y: cy - hero.h * .24, w: limit, h: hero.h * .45 }
-  const hour = Number(vm.data.sunHour)
-  const radius = Math.min(hero.w * (horizontal ? .14 : .34), hero.h * (horizontal ? .65 : .39))
+  const paintSky = skyPainter(persona, Number(vm.data.sunHour))
+  const span = Math.min(hero.w * (horizontal ? .17 : .4), hero.h * (horizontal ? .75 : .46))
   const sunX = hero.x + hero.w * (horizontal ? .18 : .5)
-  const horizon = hero.y + hero.h * (horizontal ? .8 : .48)
-  const palette = hour < 5 ? [8, 7, 6, 5] : hour < 9 ? [11, 0, 1, 2] : hour < 18 ? [5, 4, 3, 2] : [8, 10, 11, 0]
+  const horizon = hero.y + hero.h * (horizontal ? .5 : .25) + span / 2
   paint.push(c => {
-    const x = (c.x - sunX) / radius, y = (horizon - c.y) / radius
-    const r = Math.hypot(x, y)
-    if (y >= 0 && r < 1 && !(hour < 5 && Math.hypot(x - .35, y - .3) < .88))
-      mark(c, palette[Math.floor(4 * y)], (1 - .6 * r) * (Math.floor(r * 8) % 2 ? .72 : 1))
-    else if (y < 0 && y > -.13 && Math.abs(x) < 1.12) mark(c, palette[1], 1 - Math.abs(x) * .8)
+    paintSky(c, (c.x - sunX) / span, (horizon - c.y) / span)
     if (c.on) c.delay = 0
   })
 
+  const textures = vm.data.textures as Record<string, number[]>
   panels.forEach(([label, text], i) => {
     const slot = wide ? i + (i < 2 ? 2 : 4) : i + cols
     const x = 64 + slot % cols * cw, y = top + Math.floor(slot / cols) * rh
@@ -224,21 +221,36 @@ function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) 
     const h = rh - gap
     const delay = (i + 1) * 80
     frames.push({ x, y, w: width, h, delay })
-    const size = Math.min(h * .31, tall ? 96 : 78)
+    const compact = h < 180
+    const size = Math.min(h * (compact ? .26 : .31), tall ? 96 : 78)
     const ink = (i * 3 + Math.floor(i / 4) + 2) % 12
     labels.push(
-      { text, x: x + 24, y: y + h * .53, size, delay, width: width - 48, bold: true, align: 'left' },
-      { text: label, x: x + 24, y: y + h * .82, size: tall ? 36 : 24, delay, ink, align: 'left', width: width - 44 },
+      { text, x: x + 24, y: y + h * (compact ? .59 : .56), size, delay, width: width - 48, bold: true, align: 'left' },
+      { text: label, x: x + 24, y: y + h * (compact ? .84 : .82), size: tall ? 36 : 24, delay, ink, align: 'left', width: width - 44 },
     )
+    const values = textures[label]
+    const count = Math.min(values.length, Math.max(1, Math.floor((width - 40) / 11)))
+    const bins = Array<number>(count).fill(0)
+    values.forEach((value, j) => { bins[Math.floor(j * count / values.length)] += value })
+    const peak = Math.max(1, ...bins)
+    // Compress long runs so that even a short streak is visible.
+    const run = label === 'Longest streak' ? Math.log1p(peak) / Math.log1p((vm.data.daily as number[]).length)
+      : label === 'Badges' ? peak / 12 : peak / (peak + 100)
+    // Start at the top edge, away from the text mask. Shallow panels
+    // use density to keep every nonzero bin visible in a single row.
+    const strip = Math.max(17, Math.min(h * .24, h * .50 - size / 2 - 40))
     paint.push(c => {
-      const u = (c.x - x - 20) / (width - 40), v = (c.y - y) / h
-      if (u < 0 || u > 1 || v < .06 || v > .34) return
-      const wave = Math.sin(u * (i + 3) + i) * .07
-      const d = Math.abs(v - .18 - wave)
-      if (d < .11) {
-        mark(c, (ink + Math.floor(u * 3)) % 12, 1 - d * 8)
-        c.delay = delay
-      }
+      const u = (c.x - x - 20) / (width - 40), v = (c.y - y - 10) / strip
+      if (u < 0 || u >= 1 || v < 0 || v > 1) return
+      const bin = Math.floor(u * count)
+      const strength = bins[bin] / peak
+      if (!strength) return
+      if (count === 1) {
+        if (u > run) return
+      } else if (label !== 'Active days' && v > Math.max(17 / strip, strength)) return
+      mark(c, label === 'Top month' ? bin : (ink + Math.floor(u * 3)) % 12,
+        strength * (1 - .25 * v) * (count === 1 ? 1 - .55 * u : 1))
+      c.delay = delay
     })
   })
 }
