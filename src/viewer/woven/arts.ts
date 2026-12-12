@@ -169,9 +169,9 @@ const bars: ArtFn = ({ id, data }, size) => {
     const col = (u - .07) / .86 * columns
     const i = Math.floor(col)
     const height = values[i] / max
-    const y = (id === 'growth' ? .77 : .8) - v
+    const y = (id === 'growth' ? .71 : .8) - v
     const edge = Math.abs(col - i - .5) / .4
-    const depth = y / (height * .34)
+    const depth = y / (height * (id === 'growth' ? .29 : .34))
     if (edge < 1 && depth >= 0 && depth < 1)
       mark(c, barInk(i, columns), (1 - .7 * edge ** 2) * (1 - .8 * depth ** 2))
   })
@@ -180,7 +180,7 @@ const bars: ArtFn = ({ id, data }, size) => {
 // Lay out project clouds in the lower half of the card.
 function slots(count: number) {
   if (!count) return []
-  const cols = Math.min(count, Math.ceil(Math.sqrt(count * 1.8)))
+  const cols = Math.min(count, Math.ceil(Math.sqrt(count)))
   const rows = Math.ceil(count / cols)
   const w = .88 / cols, h = .46 / rows
   return Array.from({ length: count }, (_, i) => {
@@ -211,7 +211,7 @@ export function medalSlots(count: number) {
     const across = Math.min(cols, count - row * cols)
     return {
       x: .5 + (i % cols + .5 - across / 2) * w,
-      y: (start + row * spacing) / 42, r, labelOffset,
+      y: (start + row * spacing) / 42, r, labelOffset, labelWidth: w * 1080 - 12,
     }
   })
 }
@@ -240,8 +240,8 @@ const constellation: ArtFn = ({ data, mode }, size) => {
   const count = projects?.length ?? Number(data.projectCount ?? 0)
   const clouds = slots(Math.min(count, 72 * 18)).map(({ x, y, r }, i) => {
     const key = hash(projects?.[i].label ?? String(i))
-    const phase = (key % 360) * Math.PI / 180
-    return { x: x + .24 * r * Math.cos(phase), y: y + .24 * r * Math.sin(phase), r, key }
+    const offset = projects ? .12 * r * Math.cos(key % 360 * Math.PI / 180) : 0
+    return { x: x + offset, y, r, key }
   })
   const result = grid(size, reservation('built'), (c, u, v) => {
     for (const cloud of clouds) {

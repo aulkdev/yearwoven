@@ -83,7 +83,6 @@ nav button, nav label { pointer-events: auto }
 @media (prefers-reduced-motion: no-preference) {
   header, nav, #progress, #estimate { transition: opacity .25s }
   .idle :is(header, nav, #progress, #estimate):not(:has(:focus-visible)) { opacity: 0 }
-  .idle :is(header, nav):not(:has(:focus-visible)) * { pointer-events: none }
 }
 @media (max-width: 540px) {
   :root { font-size: 12px }

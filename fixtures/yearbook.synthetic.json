@@ -710,7 +710,7 @@
         "stat": "prompts",
         "line": {
           "public": "You hit send {stat} times.",
-          "reveal": "You shared your {stat} prompts with a teammate"
+          "reveal": "You hit send {stat} times."
         }
       },
       {

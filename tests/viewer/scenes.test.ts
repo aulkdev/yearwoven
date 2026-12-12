@@ -88,7 +88,8 @@ test('chart labels, edition and evidence follow the synthetic yearbook', () => {
   const crew = fallback.scene.copy(fallback.vm)
   expect(crew.headline).toEqual(['Claude Code 60%', 'Codex 40%'])
   expect(crew.labels?.map(l => l.ink)).toEqual(crew.inks)
-  expect(cardCopy('bigOne').headline).toBe('You opened the year with 8 prompts on Jan 1')
+  expect(cardCopy('bigOne').headline).toBe('Your longest session: 18 minutes.')
+  expect(cardCopy('bigOne').details).toContain('You opened the year with 8 prompts on Jan 1')
   expect(cardCopy('fuel').headline).toEqual(['32M tokens'])
   expect(cardCopy('title').kicker).toContain('Claude + Codex edition')
   expect(cardCopy('title').details).toEqual(['Your busiest stretch was 05:00–08:00.'])
@@ -141,6 +142,13 @@ test('renderSquare resets a non-square canvas and draws the settled summary with
   const canvas = { width: 400, height: 800, getContext: () => ctx }
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) })
   try {
+    const masks: number[] = []
+    for (const t of [0, 80, 81]) {
+      card.scene.draw(ctx as unknown as CanvasRenderingContext2D, card.vm, t, 1080, zones => masks.push(zones.length))
+    }
+    // Footer only, then the hero, then the first stat panel.
+    expect(masks).toEqual([3, 5, 7])
+    painted.length = 0
     renderSquare(card.scene, card.vm, canvas as unknown as HTMLCanvasElement)
     expect([canvas.width, canvas.height]).toEqual([1080, 1080])
     expect(painted).toEqual(expect.arrayContaining(['The Dawn Patrol Engineer', 'Top model', 'Active days', 'yearwoven']))
@@ -162,4 +170,45 @@ test('bento glyphs start in panel order and finish within the shared intro', () 
   expect(panels.filter(c => Number(c.delay) >= 400).every(c => c.ch === ' ')).toBe(true)
   animator.frame(scene.introMs, null)
   expect(panels.every(c => c.ch !== ' ')).toBe(true)
+})
+
+test('Reveal uses accurate project units, measured sessions and factual rapid copy', () => {
+  const cards = buildStory(yearbook, { mode: 'reveal', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  const copy = (id: string) => {
+    const { scene, vm } = cards.find(c => c.scene.id === id)!
+    return scene.copy(vm)
+  }
+  expect(copy('rapidFire').headline).toBe('You hit send 1,668 times.')
+  expect(copy('bigOne').headline).toBe('Your longest session: 18 minutes, in paper-kite.')
+  expect(copy('topProjects').kicker).toBe('Active days')
+  expect(copy('topProjects').details?.join(' ')).toContain('141 days')
+  expect(copy('topProjects').details?.join(' ')).not.toContain('commits')
+  expect(copy('topTopics').headline).toBe('Your top topic')
+  expect(copy('topTopics').details).toContain('Typography · 42 sessions')
+  expect(copy('growth').labels?.map(l => l.text)).toEqual(expect.arrayContaining(['3.4', '6.8']))
+})
+
+test('two topics retain the runner-up and three use the ranked board', () => {
+  const book = structuredClone(yearbook)
+  const topics = book.enrichment!.topics
+  const scene = () => buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false })
+    .find(c => c.scene.id === 'topTopics')!
+  topics.push({ category: 'Databases', label: 'Indexes', match: [], count: 1 })
+  const pair = planCard(scene(), viewport(1080, 1080))
+  expect(pair.copy.headline).toBe('Your top topic')
+  expect(pair.labels.map(l => l.text)).toEqual(['Frontend', '42 sessions', '02   Databases · 1 session'])
+  topics.push({ category: 'Testing', label: 'Coverage', match: [], count: 3 })
+  const ranked = planCard(scene(), viewport(1080, 1080))
+  expect(ranked.copy.headline).toBe('Your top topics')
+  expect(ranked.labels.map(l => l.text)).toContain('03')
+})
+
+test('cost-off gives the remaining space to the top move across shapes', () => {
+  const card = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false }).at(-1)!
+  for (const [w, h] of [[1440, 900], [390, 844], [1080, 1080]]) {
+    const { frames, labels } = planCard(card, viewport(w, h))
+    const panel = (name: string) => frames!.find(f => f.delay === labels.find(l => l.text === name)!.delay)!
+    expect(panel('Top move').w).toBeGreaterThan(panel('Badges').w)
+    expect(panel('Badges').w).toBeCloseTo(panel('Active days').w)
+  }
 })

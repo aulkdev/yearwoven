@@ -96,8 +96,11 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
   const square = await log()
   expect(square).toContain('Your AI felt very appreciated.')
   expect(square).toContain('Top model')
-  for (const text of ['make yours · yearwoven', 'Your AI felt very appreciated.', 'Claude Code 60%', 'Tools/prompt',
-    'Most-used move: editing files · 417 times', '≈ $104 of compute at API list prices', '05:00–08:00'])
+  expect(square).toContain('RAPID FIRE')
+  expect(square).not.toContain('OF 04')
+  expect(output).toContain('OF 04')
+  for (const text of ['make yours · \nyearwoven', 'Your AI felt very appreciated.', 'PROMPTS BY SOURCE', 'Claude Code 60%', 'MESSAGES BY MODEL FAMILY', 'Tool calls',
+    '250 active days', 'About 157 hours', 'Full Calendar', '42 sessions', 'Interruptions', '≈ $104 of compute at API list prices', '05:00–08:00'])
     expect(output).toContain(text)
   expect(output).not.toMatch(/lower-bound|as of|Reveal on/i)
   for (const term of ['acme-secret-client', 'PLANTED_TOPIC_XYZ', 'jane\u0040corp.com'])
@@ -124,7 +127,9 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
   await page.keyboard.press('Escape')
   await log()
   await walk(page, true)
-  expect(await log()).not.toMatch(/acme-secret-client|PLANTED_TOPIC_XYZ|compute at API list prices/)
+  const filtered = await log()
+  expect(filtered).toContain('3 projects')
+  expect(filtered).not.toMatch(/4 projects|acme-secret-client|PLANTED_TOPIC_XYZ|compute at API list prices/)
 })
 
 test('no network requests after load', async ({ page }) => {
@@ -270,6 +275,11 @@ test('text has 40px clearance from ink across modes and cost settings', async ({
   })
   await openStory(page)
   await walk(page)
+  await squares(page, 'public')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.keyboard.press('Home')
+  await walk(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
   await expect(page.locator('#estimate')).toContainText('Lower-bound estimate · API prices as of 2026-12-12')
   await page.locator('#cost').uncheck()
   await expect(page.locator('#estimate')).toBeHidden()
@@ -285,7 +295,7 @@ test('text has 40px clearance from ink across modes and cost settings', async ({
 })
 
 test('full-screen backing store tracks DPR and resizes without changing cards', async ({ browser }) => {
-  const page = await browser.newPage({ deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  const page = await browser.newPage({ deviceScaleFactor: 3, reducedMotion: 'reduce' })
   await openStory(page)
   await page.keyboard.press('ArrowRight')
   for (const [width, height] of [[1440, 900], [390, 844]]) {
@@ -296,6 +306,12 @@ test('full-screen backing store tracks DPR and resizes without changing cards', 
     expect(await canvas.boundingBox()).toEqual({ x: 0, y: 0, width, height })
     await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
   }
+  await page.setViewportSize({ width: 2560, height: 1440 })
+  await expect.poll(() => page.locator('canvas').evaluate(el => {
+    const canvas = el as HTMLCanvasElement
+    const pixels = canvas.width * canvas.height
+    return pixels > 8_380_000 && pixels <= 8_388_608
+  })).toBe(true)
   await page.close()
 })
 
@@ -312,10 +328,12 @@ test('autoplay gives the cover and each rapid fact their reading time, and contr
   await expect(canvas).toHaveAttribute('data-scene', 'cover')
   await page.clock.fastForward(700)
   await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
+  await expect(page.locator('#caption')).toHaveAttribute('aria-live', 'off')
   for (let i = 1; i < order.indexOf('rapidFire'); i++) await page.keyboard.press('ArrowRight')
+  await expect(page.locator('#caption')).toHaveAttribute('aria-live', 'polite')
   for (let i = 1; i <= 4; i++) {
     await page.clock.fastForward(3800)
-    await expect(canvas).toHaveAttribute('aria-label', new RegExp('0' + i + ' of 04'))
+    await expect(page.locator('#caption')).toContainText(new RegExp('0' + i + ' of 04'))
     await page.clock.fastForward(300)
   }
   await expect(canvas).toHaveAttribute('data-scene', 'topModels')
@@ -328,10 +346,57 @@ test('touch overlay stays visible until first tap and reduced motion keeps it vi
   await page.clock.fastForward(3500)
   await expect(page.locator('main')).not.toHaveClass('idle')
   await page.touchscreen.tap(345, 420)
+  const next = await page.locator('#next').boundingBox()
   await page.clock.fastForward(2800)
   await expect(page.locator('main')).toHaveClass('idle')
+  await page.touchscreen.tap(next!.x + 20, next!.y + 20)
+  await expect(page.locator('main')).not.toHaveClass('idle')
+  await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'showingUp')
+  await expect(page.locator('#pause')).toHaveText('Play')
+  await page.touchscreen.tap(next!.x + 20, next!.y + 20)
+  await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'rhythm')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.clock.fastForward(3500)
   await expect(page.locator('nav')).toHaveCSS('opacity', '1')
   await page.close()
+})
+
+test('summary taps stay put, explicit Replay keeps pause, Home and End jump', async ({ browser }) => {
+  const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } })
+  await openStory(page)
+  const canvas = page.locator('canvas')
+  await page.keyboard.press('End')
+  await expect(canvas).toHaveAttribute('data-scene', 'summary')
+  for (const x of [190, 350]) {
+    await page.touchscreen.tap(x, 410)
+    await expect(canvas).toHaveAttribute('data-scene', 'summary')
+  }
+  await page.getByText('Replay').tap()
+  await expect(canvas).toHaveAttribute('data-scene', 'cover')
+  await expect(page.locator('#pause')).toHaveText('Play')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Home')
+  await expect(canvas).toHaveAttribute('data-scene', 'cover')
+  await page.close()
+})
+
+test('square pixels are identical across viewport sizes', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openStory(page)
+  await squares(page, 'public')
+  async function hashes(width: number, height: number) {
+    await page.setViewportSize({ width, height })
+    return page.evaluate(async () => {
+      const { buildStory, loadYearbook, renderSquare } = window.squareTest
+      const cards = buildStory(loadYearbook(), { mode: 'public', showCost: true, hiddenTopics: [], hiddenProjects: [] })
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+      return Promise.all(cards.map(async ({ scene, vm }) => {
+        renderSquare(scene, vm, canvas)
+        const pixels = ctx.getImageData(0, 0, 1080, 1080)
+        return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.data)))
+      }))
+    })
+  }
+  expect(await hashes(1440, 900)).toEqual(await hashes(390, 844))
 })

@@ -43,8 +43,10 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   }
 
   function resize() {
-    const width = Math.round(canvas.clientWidth * devicePixelRatio)
-    const height = Math.round(canvas.clientHeight * devicePixelRatio)
+    const pixels = canvas.clientWidth * canvas.clientHeight
+    const ratio = Math.min(2, devicePixelRatio, Math.sqrt(8_388_608 / pixels))
+    const width = Math.max(1, Math.floor(canvas.clientWidth * ratio))
+    const height = Math.max(1, Math.floor(canvas.clientHeight * ratio))
     if (canvas.width !== width) canvas.width = width
     if (canvas.height !== height) canvas.height = height
     pointer = null
@@ -58,7 +60,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     segments[index].style.transform = `scaleX(${fraction})`
   }
 
-  function show(i: number) {
+  function show(i: number, automatic = false) {
     if (i < 0 || i >= cards.length) return
     index = i
     const card = cards[i]
@@ -72,8 +74,10 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     const headline = [copy.headline].flat().join(' · ')
     const subtitle = copy.details?.filter(Boolean).join(' · ') || (card.vm.id === 'badges'
       ? copy.labels?.filter(l => !l.size).map(l => l.text).join(' · ') : '')
-    canvas.setAttribute('aria-label', [label, headline, subtitle, card.vm.coverageNote].filter(Boolean).join('. '))
-    element('caption').textContent = canvas.getAttribute('aria-label')
+    const caption = element('caption')
+    caption.setAttribute('aria-live', automatic ? 'off' : 'polite')
+    caption.textContent = [label, headline, subtitle, card.vm.coverageNote].filter(Boolean)
+      .map(part => part!.replace(/\.$/, '')).join('. ')
     element('estimate').hidden = !card.vm.texts.cost
     element('position').textContent = `${i + 1} / ${cards.length}`
     previous.disabled = !i
@@ -91,7 +95,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     const active = !motion.matches && !document.hidden && !notice.open && !filters.open
     if (active && !paused && pressedAt === undefined && (!next.disabled || elapsed < cards[index].scene.introMs)) {
       elapsed += Math.max(0, now - last)
-      if (!next.disabled && elapsed >= cards[index].scene.holdMs) show(index + 1)
+      if (!next.disabled && elapsed >= cards[index].scene.holdMs) show(index + 1, true)
       else paint(now)
     } else if (active && (pointer || now < coolingUntil)) paint(now)
     last = now
@@ -100,7 +104,6 @@ async function start(book: ReturnType<typeof loadYearbook>) {
 
   function toggle() {
     if (next.disabled) {
-      paused = false
       show(0)
     } else if (!motion.matches) {
       paused = !paused
@@ -113,10 +116,12 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   pause.onclick = toggle
   document.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || filters.open || notice.open) return
-    if (event.key === 'ArrowLeft') show(index - 1)
+    if (event.key === 'Home') show(0)
+    else if (event.key === 'End') show(cards.length - 1)
+    else if (event.key === 'ArrowLeft') show(index - 1)
     else if (event.key === 'ArrowRight') show(index + 1)
     else if (event.key === ' ' && !document.activeElement?.matches('button,input')) show(index + 1)
-    else if (event.key.toLowerCase() === 'p') toggle()
+    else if (!next.disabled && event.key.toLowerCase() === 'p') toggle()
     else return
     canvas.focus({ preventScroll: true })
     event.preventDefault()
@@ -137,12 +142,12 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     const x = event.offsetX / canvas.clientWidth
     if (x < 1 / 3) show(index - 1)
     else if (x > 2 / 3) show(index + 1)
-    else toggle()
+    else if (!next.disabled) toggle()
   }
   canvas.onpointermove = event => {
     if (motion.matches || event.pointerType === 'touch') return
     const scale = 1080 / Math.min(canvas.clientWidth, canvas.clientHeight)
-    // Match the prototype's falloff at 540 CSS pixels across display sizes.
+    // The animator uses two design units per CSS pixel at the reference size.
     pointer = { x: event.offsetX * scale, y: event.offsetY * scale, scale: 2 / scale }
   }
   canvas.onpointerleave = () => {
@@ -159,7 +164,21 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     fade = window.setTimeout(() => shell.classList.add('idle'), 2500)
   }
   document.addEventListener('pointermove', wake)
-  document.addEventListener('pointerdown', () => { tapped = true; wake() })
+  // Keep the controls hit-testable while faded. Touch can synthesize a click
+  // on the newly visible button even if pointerdown was cancelled.
+  let wakeOnly = false
+  document.addEventListener('pointerdown', event => {
+    wakeOnly = shell.classList.contains('idle') && event.target instanceof Element &&
+      !!event.target.closest('header:not(:has(:focus-visible)), nav:not(:has(:focus-visible))')
+    tapped = true
+    wake()
+  })
+  document.addEventListener('click', event => {
+    if (!wakeOnly || !event.detail) return
+    wakeOnly = false
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
   document.addEventListener('focusin', wake)
   document.addEventListener('keydown', wake)
   motion.onchange = () => { wake(); show(index) }

@@ -18,14 +18,14 @@
       </div>
     </header>
     <div id="progress" aria-hidden="true"></div>
-    <canvas width="1080" height="1080" role="img" tabindex="-1"></canvas>
+    <canvas width="1080" height="1080" role="img" aria-labelledby="caption" tabindex="-1"></canvas>
     <span id="chip" hidden>Reveal on · names visible</span>
     <div id="caption" aria-live="polite"></div>
     <nav aria-label="Story controls">
       <button id="previous" aria-label="Previous card" title="Previous (←)">←</button>
       <button id="pause" title="Pause or resume (P)">Pause</button>
       <button id="next" aria-label="Next card" title="Next (→)">→</button>
-      <output id="position"></output>
+      <span id="position"></span>
       <button id="hide" hidden>Hide items…</button>
       <label><input id="cost" type="checkbox" checked> Show cost</label>
     </nav>

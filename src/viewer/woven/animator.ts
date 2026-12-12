@@ -20,6 +20,7 @@ function random(seed: number) {
 export class WovenAnimator {
   private readonly arrivalMs: number
   private readonly base: Uint8Array
+  private readonly brightUntil: Float64Array
   private readonly sparks: Uint8Array
   private readonly next: () => number
   private readonly canvas: GlyphCanvas
@@ -34,6 +35,7 @@ export class WovenAnimator {
     const lastStart = cells.reduce((max, c) => Math.max(max, c.delay ?? 0), 0)
     this.arrivalMs = INTRO_MS - lastStart - 180
     this.base = new Uint8Array(cells.length)
+    this.brightUntil = new Float64Array(cells.length)
     this.sparks = new Uint8Array(cells.length)
     this.next = random(opts.seed ^ 0x51f15e)
     const glyph = random(opts.seed)
@@ -58,6 +60,7 @@ export class WovenAnimator {
   settled() { return this.complete }
 
   settle() {
+    this.brightUntil.fill(0)
     this.lastMs = undefined
     this.complete = true
     const cells = this.grid.cells
@@ -79,11 +82,12 @@ export class WovenAnimator {
     const sweep = this.intro === 'settled' ? 1 : Math.min(1, tMs / INTRO_MS)
     this.complete = sweep === 1
     const { cells, cols, cellW } = this.grid
+    const radius = frozen ? 320 : 160
     const scale = this.origin?.scale ?? 1080 / (cols * cellW)
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i]
       const d = this.origin ? Math.hypot(c.x - this.origin.x, c.y - this.origin.y) * scale : Infinity
-      const target = pointer && d < 160 ? (1 - d / 160) ** 1.5 : 0
+      const target = pointer && d < radius ? (1 - d / radius) ** 1.5 : 0
       if (frozen && !target && !c.heat && !c.spark) continue
       c.heat += (target - c.heat) * (target > c.heat ? .18 : .06)
       if (c.heat < .001) c.heat = 0
@@ -120,7 +124,12 @@ export class WovenAnimator {
         const wave = Math.sin(hoverMs * .007 - d * .055)
         const pulse = wave * c.heat
         c.ch = RAMP[Math.max(1, Math.min(9, Math.round(base + pulse * 6 + c.heat * .75)))]
-        c.color = colours[c.ink].lighten(Math.max(0, pulse) * .45)
+        if (frozen && wave > .5) this.brightUntil[i] = hoverMs + 300
+        if (hoverMs < this.brightUntil[i]) {
+          c.color = MONTHS[c.ink] ?? TEXT
+          c.alpha = 1
+          c.ch = RAMP[Math.max(7, RAMP.indexOf(c.ch))]
+        } else c.color = colours[c.ink].lighten(Math.max(0, pulse) * .45)
       } else if (!frozen && t > 3.5 && this.next() < .0008) {
         c.ch = noise[Math.floor(this.next() * noise.length)]
       } else {

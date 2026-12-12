@@ -6,7 +6,8 @@ export const bigOne = defineScene({
     const { line, biggest, session } = vm.texts
     const longest = vm.data.longestSession as { project?: string } | undefined
     return {
-      headline: biggest, details: [line && line !== biggest ? line : '', session, longest?.project ?? ''],
+      headline: session && longest?.project ? session.slice(0, -1) + ', in ' + longest.project + '.' : session || biggest,
+      details: [session ? biggest : '', line && line !== biggest ? line : ''],
     }
   },
 })

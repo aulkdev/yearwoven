@@ -33,7 +33,8 @@ for (const source of sources) {
 
 function enrichment(planted: boolean): Enrichment {
   const label = planted ? 'PLANTED_TOPIC_XYZ' : 'Typography'
-  const contact = planted ? 'jane' + '@corp.com' : 'a teammate'
+  const prompts = 'You hit send {stat} times.'
+  const reveal = planted ? 'You shared your {stat} prompts with jane' + '@corp.com' : prompts
   return {
     schemaVersion: 1,
     topics: [{ category: 'Frontend', label, match: ['kerning'], count: 42 }],
@@ -43,7 +44,7 @@ function enrichment(planted: boolean): Enrichment {
       { from: '2026-09-01', to: '2026-12-31', label: { public: 'Shipping', reveal: 'Launch season' } },
     ],
     rapidFire: [
-      { stat: 'prompts', line: { public: 'You hit send {stat} times.', reveal: 'You shared your {stat} prompts with ' + contact } },
+      { stat: 'prompts', line: { public: prompts, reveal } },
       { stat: 'thanks', line: { public: '{stat} thank-yous.', reveal: '{stat} thank-yous for the little things.' } },
       { stat: 'activeDays', line: { public: '{stat} days together.', reveal: '{stat} days of design.' } },
       { stat: 'sessions', line: { public: '{stat} fresh starts.', reveal: '{stat} new conversations.' } },

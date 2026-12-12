@@ -25,13 +25,13 @@ export function rapidLines(s: Stats, transcripts: boolean) {
     { stat: 'thanks', line: s.phrases.thanks && `You said thanks ${number(s.phrases.thanks)} times.` },
     { stat: 'interrupts', line: transcripts && s.interrupts && `${number(s.interrupts)} changes of course.` },
     { stat: 'toolCalls', line: transcripts && s.toolCalls && `${number(s.toolCalls)} tool calls.` },
-    { stat: 'prompts', line: `${number(s.prompts)} prompts sent.` },
-    { stat: 'sessions', line: `${number(s.sessions)} conversations started.` },
-    { stat: 'longestStreak', line: `A ${number(s.longestStreak.days)}-day streak.` },
-    { stat: 'months', line: `${months} ${months === 1 ? 'month' : 'months'} with activity.` },
-    { stat: 'hours', line: `You sent prompts in ${s.hours.filter(Boolean).length} of the 24 hours.` },
-    { stat: 'commits', line: copy.commits(s.commits.count) },
-    { stat: 'average', line: `${number(s.prompts / Math.max(1, s.activeDays))} prompts per active day.` },
+    { stat: 'prompts', line: s.prompts && `${number(s.prompts)} prompts sent.` },
+    { stat: 'sessions', line: s.sessions && `${number(s.sessions)} conversations started.` },
+    { stat: 'longestStreak', line: s.longestStreak.days && `A ${number(s.longestStreak.days)}-day streak.` },
+    { stat: 'months', line: months && `${months} ${months === 1 ? 'month' : 'months'} with activity.` },
+    { stat: 'hours', line: s.hours.some(Boolean) && `You sent prompts in ${s.hours.filter(Boolean).length} of the 24 hours.` },
+    { stat: 'commits', line: s.commits.count && copy.commits(s.commits.count) },
+    { stat: 'average', line: s.prompts && s.activeDays && `${number(s.prompts / s.activeDays)} prompts per active day.` },
   ]
   return lines.filter((item): item is { stat: string; line: string } => typeof item.line === 'string')
 }
@@ -87,7 +87,7 @@ export const copy = {
   sessions: (n: number) => `${number(n)} ${n === 1 ? 'session' : 'sessions'}`,
   days: (n: number) => `${number(n)} active ${n === 1 ? 'day' : 'days'}`,
   streak: (n: number) => `${number(n)}-day streak`,
-  hours: (n: number) => `About ${number(n)} active hours`,
+  hours: (n: number) => n < .5 ? 'Under an hour' : `About ${number(Math.round(n))} ${Math.round(n) === 1 ? 'hour' : 'hours'}`,
   peak: ([start, end]: number[]) => `${clockHour(start)}:00–${clockHour(end)}:00`,
   move: (category: string, count: number) =>
     `Most-used move: ${moves.get(category) ?? 'other tools'} · ${number(count)} ${count === 1 ? 'time' : 'times'}`,
@@ -102,7 +102,7 @@ export const copy = {
     const useHours = Math.round(minutes) >= 60
     const amount = useHours ? Math.round(minutes / 60) : Math.round(minutes)
     const unit = useHours ? 'hour' : 'minute'
-    return `You kept one session going for ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
+    return `Your longest session: ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
   },
   tokens: (n: number) => `${number(n)} tokens`,
   cost: ({ usd }: Stats['cost']): string => `≈ ${copy.price(usd)} of compute at API list prices`,

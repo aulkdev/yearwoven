@@ -18,7 +18,7 @@ function timeline(vm: SceneVM, view: View, { labels, paint, area }: Board) {
   const peak = Math.max(.001, ...eras.map(e => e.rate))
   const left = 80, span = w - 160
   const top = area.y + area.h + 30
-  const step = (bottom - top - 75) / eras.length
+  const step = (bottom - top - 136) / eras.length
   const size = tall ? 38 : 28
   for (const [i, era] of eras.entries()) {
     const x = left + span * era.start
@@ -26,23 +26,30 @@ function timeline(vm: SceneVM, view: View, { labels, paint, area }: Board) {
     const y = top + step * i
     const ink = Math.min(11, Math.floor(12 * era.start))
     const strength = era.rate / peak
-    const depth = Math.max(18, (step - 112) * strength)
+    const depth = Math.max(16, Math.min(115, step - size * 1.32 - 86) * strength)
+    const bandTop = y + size * 1.1 + 8
     labels.push(
       { text: era.label, size: size * 1.32, x: left, y: y + size / 2, align: 'left', bold: true, width: span - size * 14 },
       { text: era.range, size, x: w - left, y: y + size / 2, align: 'right', ink },
       { text: number(era.rate) + ' prompts/day', size: size - 4, width: size * 8.3, x: w - left - size * 5.3, y: y + size / 2, align: 'right' },
     )
     paint.push(c => {
-      const d = (c.y - (y + step * .5 + 28)) / depth
+      const d = (c.y - bandTop) / (depth + 36) - .5
       if (c.x >= x && c.x < x + width && Math.abs(d) <= .5)
-        mark(c, ink, (.2 + .8 * strength) * (1 - 2 * d * d))
+        mark(c, ink, (.2 + .8 * strength) * (1 - 2 * d * d), c.y < bandTop + 36 ? .14 : 1)
     })
   }
   for (const [ink, text] of [...'JFMAMJJASOND'].entries())
     labels.push({ text, ink, size, x: left + (ink + .5) * span / 12, y: bottom - 20 })
+  const months = vm.data.months as number[]
+  const max = Math.max(1, ...months)
   paint.push(c => {
-    if (Math.abs(c.y - bottom + 80) < 8 && c.x >= left && c.x < w - left)
-      mark(c, Math.floor((c.x - left) * 12 / span), .55)
+    const u = (c.x - left) * 12 / span
+    const month = Math.floor(u)
+    const strength = months[month] / max
+    const height = bottom - 78 - c.y
+    if (strength && u - month < .93 && height >= 0 && height < 64 * strength)
+      mark(c, month, strength * (1 - height / 92))
   })
 }
 
@@ -50,35 +57,67 @@ export function groups(vm: SceneVM): Group[] {
   return vm.data.groups as Group[] ?? [{ label: '', rows: vm.data.rows as Rank[] }]
 }
 
-export function score(row: Rank) {
-  return row.commits === undefined ? number(row.value) : number(row.value) + 'd · ' + copy.commits(row.commits)
+export function score(row: Rank, id: SceneVM['id']) {
+  if (id === 'topTopics') return copy.sessions(row.value)
+  if (id !== 'topProjects') return number(row.value)
+  const days = number(row.value) + (row.value === 1 ? ' day' : ' days')
+  return row.commits ? days + ' · ' + copy.commits(row.commits) : days
 }
 
-function rankings(vm: SceneVM, view: View, { labels, area, paint }: Board) {
+function topicHero(rows: Rank[], view: View, { area, labels, paint }: Board) {
+  const x = view.w / 2
+  const top = area.y + area.h
+  const height = view.bottom - top
+  const radius = Math.min(height * .18, 175)
+  const cy = top + height * .23
+  paint.push(c => {
+    const d = Math.hypot(c.x - x, c.y - cy) / radius
+    if (d < 1) mark(c, 2, d > .76 ? d : 1 - d)
+  })
+  const width = view.w - 160
+  labels.push(
+    { text: rows[0].label, size: Math.min(height * .24, 200), x, y: top + height * .57, bold: true, width },
+    { text: score(rows[0], 'topTopics'), size: view.tall ? 58 : 40, ink: 2, x, y: top + height * .75 },
+  )
+  if (rows[1]) labels.push({ text: '02   ' + rows[1].label + ' · ' + score(rows[1], 'topTopics'),
+    size: view.tall ? 46 : 32, x, y: top + height * .9, width, delay: 360 })
+}
+
+function rankings(vm: SceneVM, view: View, board: Board) {
+  const { labels, area, paint } = board
   const { w, bottom, tall } = view
   const list = groups(vm)
+  if (vm.id === 'topTopics' && list[0].rows.length < 3)
+    return topicHero(list[0].rows, view, board)
   const stack = tall && list.length > 1
   const columns = stack ? 1 : list.length
   const width = (w - 128) / columns
   let top = area.y + area.h + 10
   if (vm.id === 'topModels') {
     const shares = vm.data.shares as Rank[]
-    const step = tall ? 80 : 50
+    const step = tall ? 112 : 56
+    const heading = (text: string) => {
+      labels.push({ text, x: 92, y: top + step * .5, size: tall ? 36 : 24, align: 'left' })
+      top += step
+    }
+    if (shares.length) heading('PROMPTS BY SOURCE')
     for (const [i, { label, value }] of shares.entries()) {
       const y = top + step * (i + .5)
       const ink = Math.floor(i * 12 / shares.length)
-      labels.push({ text: label, x: 92, y, size: tall ? 52 : 38, width: w * .35, ink, bold: true, align: 'left' })
+      labels.push({ text: label, x: 92, y, size: tall ? 60 : 42, width: w * .35, ink, bold: true, align: 'left' })
       paint.push(c => {
         const d = (c.x - w * .48) / ((w * .52 - 90) * value)
         if (d >= 0 && d < 1 && Math.abs(c.y - y) < step * .32) mark(c, ink, 1 - d * .7)
       })
     }
-    top += step * shares.length + 36
+    top += step * shares.length + 12
+    heading('MESSAGES BY MODEL FAMILY')
   }
   if (vm.id === 'topProjects') {
     const extra = Number(vm.data.projectCount) - list[0].rows.length
-    const detail = [vm.texts.projects, copy.commits(Number(vm.data.commits)), extra ? '+' + extra + ' more' : '']
-    labels.push({ text: detail.filter(Boolean).join(' · '), size: tall ? 36 : 26, x: w / 2, y: top + 25 })
+    const commits = Number(vm.data.commits)
+    const detail = [vm.texts.projects, commits && copy.commits(commits), extra ? '+' + extra + ' more' : '', vm.texts.activity]
+    labels.push({ text: detail.filter(Boolean).join(' · '), size: tall ? 36 : 26, x: w / 2, y: top + 25, width: w - 144 })
     top += 60
   }
 
@@ -88,17 +127,21 @@ function rankings(vm: SceneVM, view: View, { labels, area, paint }: Board) {
     const start = top + (stack ? height * col : 0)
     const header = label ? (tall ? 78 : 58) : 0
     if (label) labels.push({ text: label.toUpperCase(), x: x + width / 2, y: start + header / 2, size: tall ? 36 : 24 })
-    const step = Math.min((height - header) / rows.length, tall ? 310 : 235)
-    const inset = (height - header - step * rows.length) / 2
+    const cap = vm.id === 'topModels' ? (tall ? 390 : 226) : (tall ? 310 : 235)
+    const step = Math.min((height - header) / rows.length, cap)
+    const inset = vm.id === 'topModels' || label ? 0 : (height - header - step * rows.length) / 2
     rows.forEach((row, i) => {
       const y = start + header + inset + step * (i + .5)
       const delay = i * 360
       const ink = [2, 12, 1, 5, 7][i]
-      const inline = step < 173 && columns === 1
-      const medal = Math.min(step * .32, width * .09, 60)
+      const inline = columns === 1 && (step < 173 || width > 1100 || vm.id === 'yourTop')
       const compact = columns > 1 || inline && width < 1100
-      const baseline = inline ? y : y - Math.min(52, step * .24)
-      const size = rows.length === 1 && columns === 1 && step >= 210 ? 78 : tall ? 52 : compact ? 35 : 46
+      const baseline = inline ? y : y - step * .30
+      const large = columns === 1 && step >= 210 && (rows.length === 1 || tall && vm.id === 'topModels')
+      const size = large ? 78 : tall ? 52 : compact ? 35 : 46
+      // Leave both labels their 40-unit clearance in stacked rows.
+      const radius = inline ? step * .32 : Math.max(20, (step - size - 88) / 2)
+      const medal = Math.min(radius, width * .09, tall && !inline ? 84 : 60)
       const origin = x + 24
       const rankWidth = tall ? 64 : 43
       const valueWidth = vm.id === 'topProjects' ? width * (inline ? .275 : .43) : compact ? width * .33 : width * .24
@@ -108,22 +151,26 @@ function rankings(vm: SceneVM, view: View, { labels, area, paint }: Board) {
         { text: String(i + 1).padStart(2, '0'), x: origin, y: baseline, size: tall ? 34 : 24, delay, align: 'left' },
         { text: row.label, x: nameX, y: baseline, size, bold: true, delay, align: 'left',
           width: nameW },
-        { text: score(row), x: x + width - 24, y: baseline, size, bold: true, delay, align: 'right', width: valueWidth - 6 },
+        { text: score(row, vm.id), x: x + width - 24, y: baseline, size, bold: true, delay, align: 'right', width: valueWidth - 6 },
       )
-      const cy = inline ? y : baseline + Math.min(step * .51, 108)
+      const cy = inline ? y : baseline + size * .5 + 40 + medal
       const medalX = origin + medal + (inline ? rankWidth + 40 : 0)
       const bar = inline ? nameX + nameW + 44 : origin + medal * 2 + 20
-      const scoreSpace = vm.id === 'topProjects' ? width * .275 + 40 : 150
+      const scoreSpace = vm.id === 'topProjects' || vm.id === 'topTopics' ? valueWidth + 40 : 165
       const end = x + width - 24 - (inline ? scoreSpace : 0)
       const length = Math.max(0, end - bar) * row.value / (rows[0].value || 1)
+      const barTop = inline ? cy - medal * .64 : baseline + size * .5 + 8
       paint.push(c => {
         const dy = c.y - cy
         const r = Math.hypot(c.x - medalX, dy) / medal
         const d = (c.x - bar) / length
         if (i < 3 && r <= 1) mark(c, ink, r < .5 ? 1 - r : r, i === 1 ? .7 : 1)
-        else if (d >= 0 && d < 1 && Math.abs(dy) < medal * .64)
-          mark(c, (col * 4 + i * 2) % 12, (1 - .6 * d) * (1 - .7 * Math.abs(dy) / medal))
+        else if (d >= 0 && d < 1 && dy < medal * .64 && c.y > barTop)
+          mark(c, (col * 4 + i * 2) % 12, (1 - .6 * d) * (1 - .7 * Math.min(1, Math.abs(dy) / medal)))
         else return
+        // The soft leading rows can sit close to the label. Full-strength
+        // glyphs still respect the measured 40-unit text reservation.
+        if (!inline && c.y < baseline + size * .5 + 40) c.opacity = c.alpha = .14
         c.delay = delay
       })
     })
@@ -132,7 +179,12 @@ function rankings(vm: SceneVM, view: View, { labels, area, paint }: Board) {
 
 function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) {
   const { labels, frames, paint } = board
-  const panels = vm.data.panels as string[][]
+  const panels = [...vm.data.panels as string[][]]
+  // The final panel fills the row. Give the extra room to the longer move name.
+  if (!vm.texts.cost) {
+    const move = panels.findIndex(([label]) => label === 'Top move')
+    panels.push(...panels.splice(move >= 0 ? move : 3, 1))
+  }
   const cols = wide ? 4 : tall ? 2 : 3
   const gap = 16
   const cw = (w - 128 + gap) / cols

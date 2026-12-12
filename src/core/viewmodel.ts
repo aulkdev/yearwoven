@@ -198,25 +198,27 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
         label: untrusted(guarded, `eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i)),
       }]
     })
-    if (eras.length) add('eras', {}, { eras, daily: s.daily }, false, guarded)
+    if (eras.length) add('eras', {}, { eras, months: s.months }, false, guarded)
   }
 
   const cli = meta.sources.some(source => source === 'claude-code' || source === 'codex')
-  const projects = s.projects.filter(p => p.commits > 0 || (cli && (p.cliSessions ?? p.sessions) > 0))
-  const shown = reveal ? projects.filter(p => visible(p.label)) : []
+  const projects = s.projects.filter(p => visible(p.label) && (p.commits > 0 || (cli && (p.cliSessions ?? p.sessions) > 0)))
+  const commits = projects.reduce((total, p) => total + (p.commits || 0), 0)
+  const busiest = projects.reduce((peak, p) => Math.max(peak, p.activeDays), 0)
+  const activity = reveal ? 'Busiest project: ' + copy.days(busiest) : days
   const bars = full ? toolBars(s) : []
   if (projects.length) {
     add('built', {
-      projects: copy.projects(projects.length), ...(s.commits.count && { commits: copy.commits(s.commits.count) }),
+      projects: copy.projects(projects.length), activity, ...(commits && { commits: copy.commits(commits) }),
     }, {
-      projectCount: projects.length, commits: s.commits.count, categories: bars,
-      ...(reveal && { projects: shown.slice(0, 3).map(({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted }) =>
+      projectCount: projects.length, commits, categories: bars,
+      ...(reveal && { projects: projects.slice(0, 3).map(({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted }) =>
         ({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted })) }),
     }, bars.length > 0)
   }
-  if (shown.length) add('topProjects', { projects: copy.projects(projects.length) }, {
-    rows: ranked(shown.map(p => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
-    projectCount: projects.length, commits: s.commits.count,
+  if (reveal && projects.length) add('topProjects', { projects: copy.projects(projects.length), activity }, {
+    rows: ranked(projects.map(p => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
+    projectCount: projects.length, commits,
   })
   const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
   if (web.length || e?.topics.length) {
@@ -256,21 +258,23 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const templates = rapidLines(s, full)
   const facts = e?.rapidFire.slice(0, 6) ?? []
   // Keep the burst distinct from Showing up, The big one and Fuel.
-  const used = new Set(['activeDays', 'biggestDay', 'tokens.total'])
+  const used = new Set(['activeDays', 'biggestDay', 'tokens.total', 'longestSession.minutes'])
   if (web.length === meta.sources.length && !e?.topics.length) used.add('sessions')
   const kickers: string[] = []
-  const lines = Array.from({ length: Math.max(4, facts.length) }, (_, i) => {
+  const lines: string[] = []
+  for (let i = 0; i < Math.max(4, facts.length); i++) {
     const fact = facts[i]
     const stat = fact?.stat.replace(/^phrases\./, '').replace(/\.(days|prompts|count)$/, '')
       .replace(/^tools$/, 'toolCalls')
     const line = fact ? untrusted(rapidGuarded, 'lines:' + i, interpolate(fact.line[o.mode], values, fact.stat), '') : ''
-    // Seven year-wide templates cover six slots even with sessions excluded.
-    const selected = line && !used.has(stat) ? { stat, line } : templates.find(t => !used.has(t.stat))!
+    const selected = line && values.get(fact.stat) && !used.has(stat)
+      ? { stat, line } : templates.find(t => !used.has(t.stat))
+    if (!selected) continue
     used.add(selected.stat)
     kickers.push(rapidKicker(selected.stat))
-    return selected.line
-  })
-  add('rapidFire', {}, { lines, kickers }, full, rapidGuarded)
+    lines.push(selected.line.replace(/\.{2,}$/, '.'))
+  }
+  if (lines.length) add('rapidFire', {}, { lines, kickers }, full, rapidGuarded)
 
   const models = crewModels(s, reveal, visible)
   const sources = meta.sources.map(source => {
@@ -290,13 +294,13 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
       tokens: s.tokens.total,
       ...(cost && { costUsd: s.cost.usd, asOf: s.cost.asOf }),
       ...(cost && reveal && {
-        byProject: shown.map(p => ({ label: p.label, costUsd: p.costUsd })),
+        byProject: projects.map(p => ({ label: p.label, costUsd: p.costUsd })),
         byModel: Object.entries(s.cost.byModel).filter(([name]) => visible(name)).map(([name, costUsd]) => ({ name, costUsd })),
         unpriced: s.cost.unpriced.filter(visible),
       }),
     })
   }
-  const moves = ranked(bars.map(b => ({ label: copy.moveLabel(b.label), value: b.count })))
+  const moves = ranked(bars.filter(b => b.label !== 'other').map(b => ({ label: copy.moveLabel(b.label), value: b.count })))
   if (moves.length) add('topMoves', {}, { rows: moves }, true)
   const { sessionMinutes, autonomy, interruptsPerSession } = s.growth
   const comparison = ({ early, late }: typeof sessionMinutes) => ({ early, late })
@@ -320,7 +324,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   }, { hours: s.hours, daily: s.daily }, false, titleGuarded)
   const panels = [
     ['Active days', number(s.activeDays)], ['Longest streak', number(s.longestStreak.days) + (s.longestStreak.days === 1 ? ' day' : ' days')],
-    full && s.activeHours ? ['Active hours', '≈ ' + number(s.activeHours)] : ['Sessions', number(s.sessions)],
+    full && s.activeHours ? ['Active hours', s.activeHours < .5 ? '< 1' : '≈ ' + number(Math.round(s.activeHours))] : ['Sessions', number(s.sessions)],
     families.length ? ['Top model', families[0].label] : ['Prompts', number(s.prompts)],
     groups[0].rows.length ? ['Top month', groups[0].rows[0].label] : ['Commits', number(s.commits.count)],
     ...(moves.length ? [['Top move', moves[0].label]] : []),

@@ -76,8 +76,9 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy, area: Rect, small: number
   // Each project and its value stays on one row, leaving room for the remainder count.
   const singleRow = vm.id === 'built' || vm.id === 'fuel' || vm.id === 'crew'
   const details = (copy.details ?? []).filter(Boolean)
-    .flatMap(line => singleRow ? [line] : wrap(ctx, line, width)).slice(0, Math.floor((height - 110) / step))
-    .map(line => truncate(ctx, line, width))
+    .flatMap(line => singleRow ? [line] : wrap(ctx, line.replace(/([A-Z][a-z]{2}) (\d+)$/, '$1\u00a0$2'), width))
+    .slice(0, Math.floor((height - 110) / step))
+    .map(line => truncate(ctx, line.replaceAll('\u00a0', ' '), width))
   const room = height - 52 - (details.length ? 18 + details.length * step : 0)
   const variable = headlineWidth(75)
   let size = 24
@@ -113,8 +114,9 @@ export const RAPID_READ_MS = 3500
 
 export function prepare(scene: Pick<Scene, 'art' | 'copy'>, vm: SceneVM, view: View) {
   const copy = scene.copy(vm)
+  if (vm.id === 'rapidFire' && view.exporting) copy.kicker = vm.texts.heading
   const plan = scene.art === 'board' ? boardPlan(vm, view) : compose(vm, arts[scene.art](vm, 1080), view, copy)
-  return { ...plan, copy, view }
+  return { ...plan, copy, view, board: scene.art === 'board' }
 }
 
 export function defineScene(spec: Omit<Scene, 'draw' | 'holdMs' | 'introMs'>): Scene {
@@ -137,7 +139,7 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
   ctx.save()
   ctx.scale(scale, scale)
   ctx.textBaseline = 'middle'
-  const box = layouts.get(plan) ?? layout(ctx, vm, plan.frames ? { ...copy, details: [] } : copy, plan.area, small)
+  const box = layouts.get(plan) ?? layout(ctx, vm, plan.board ? { ...copy, details: [] } : copy, plan.area, small)
   layouts.set(plan, box)
   const { step } = box
   const progress = ease(ms)
@@ -146,13 +148,15 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
   let y = box.y + (box.height - box.size * box.lines.length - 42 -
     (box.details.length ? 18 + box.details.length * step : 0)) / 2
 
+  if (vm.id === 'rapidFire') y = box.y + 6
+
   // Measure the exact same runs we paint, including the moving width axis,
   // count-up, chart labels and footer. Keep sparks out of the padding too.
   const runs: { text: string; x: number; y: number; font: string; color: string; alpha: number;
     align: CanvasTextAlign; stretch: CanvasFontStretch; width?: number }[] = []
   const zones: Bounds[] = []
   function add(text: string, x: number, y: number, color = TEXT, alpha = .6, width?: number) {
-    if (!text) return
+    if (!text || !alpha) return
     const m = ctx.measureText(text)
     const squeeze = width && m.width > width ? width / m.width : 1
     zones.push({
@@ -172,10 +176,34 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
 
     ctx.font = headline(box.size)
     if (!variable) ctx.fontStretch = progress < .25 ? 'normal' : progress < .75 ? 'semi-condensed' : 'condensed'
+    // Anchor the first visible ink, even when a short fact fits a larger font.
+    if (vm.id === 'rapidFire' && box.lines.length)
+      y += 14 + ctx.measureText(box.lines[0]).actualBoundingBoxAscent - box.size * .49
     for (const [i, line] of box.lines.entries()) {
       const value = copy.count ? countUp(line, progress) : line
-      const ink = copy.inks?.[i] ?? (/\d/.test(line) || i === box.lines.length - 1 && vm.id === 'title' ? copy.accent : undefined)
-      add(value, x, y + box.size * .49 + (1 - progress) * 10, ink === undefined ? TEXT : MONTHS[ink], 1, box.width)
+      const ink = copy.inks?.[i]
+      const baseline = y + box.size * .49 + (1 - progress) * 10
+      const titleEnd = vm.id === 'title' && i === box.lines.length - 1
+      const accent = copy.accent
+      const match = titleEnd ? value.match(/\S+$/) : vm.id === 'rapidFire'
+        ? value.match(/\d+(?:,\d{3})*(?:\.\d+)?[KMB]?/) : null
+      if (accent === undefined || !match || ink !== undefined) {
+        add(value, x, baseline, ink === undefined ? TEXT : MONTHS[ink], 1, box.width)
+      } else {
+        const start = match.index!
+        const parts = [value.slice(0, start), match[0], value.slice(start + match[0].length)]
+        const widths = parts.map(part => ctx.measureText(part).width)
+        const total = widths.reduce((a, b) => a + b)
+        const scale = Math.min(1, box.width / total)
+        let left = x - total * scale / 2
+        ctx.textAlign = 'left'
+        parts.forEach((part, j) => {
+          const width = widths[j] * scale
+          add(part, left, baseline, j === 1 ? MONTHS[accent] : TEXT, 1, width)
+          left += width
+        })
+        ctx.textAlign = align
+      }
       y += box.size
     }
 
@@ -190,15 +218,14 @@ function typeset(ctx: Context, vm: SceneVM, ms: number, plan: ReturnType<typeof 
     const alpha = Math.min(1, Math.max(0, (ms - (label.delay ?? 0)) / 250))
     ctx.textAlign = label.align ?? 'center'
     ctx.font = label.bold ? headline(label.size) : labelFont(label.size)
-    const text = label.width && !label.bold ? truncate(ctx, label.text, label.width) : label.text
-    add(text, label.x, label.y, label.ink === undefined ? TEXT : MONTHS[label.ink],
+    add(label.text, label.x, label.y, label.ink === undefined ? TEXT : MONTHS[label.ink],
       alpha * (label.bold || label.ink !== undefined ? 1 : .75), label.width)
   }
   ctx.textAlign = 'center'
   ctx.font = labelFont(tall ? 30 : 24)
   if (vm.coverageNote) add(vm.coverageNote, w / 2, footer - 34, TEXT, .65, w - 128)
   ctx.textAlign = 'left'
-  add('make yours · yearwoven', 64, footer)
+  add('make yours · ', 64, footer)
   add('yearwoven', 64 + ctx.measureText('make yours · ').width, footer, TEXT, 1)
   ctx.textAlign = 'right'
   add('github.com/aulkdev/yearwoven', w - 64, footer, TEXT, .52)

@@ -11,7 +11,7 @@ export function viewport(width: number, height: number, cssShort?: number, revea
   const top = Math.max(64, (reveal && px && w / px <= 540 ? 136 : 86) * px)
   const footer = h - Math.max(78, 91 * px)
   const bottom = footer - 60
-  return { w, h, top, bottom, footer, scale, wide: w / h >= 1.32, tall: h / w >= 1.32 }
+  return { w, h, top, bottom, footer, scale, exporting: cssShort === undefined, wide: w / h >= 1.32, tall: h / w >= 1.32 }
 }
 
 export type View = ReturnType<typeof viewport>

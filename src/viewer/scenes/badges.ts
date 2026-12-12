@@ -13,9 +13,9 @@ export const badges = defineScene({
     const badges = vm.data.badges as { id: string; name: string }[]
     return {
       headline: badges.length + (badges.length === 1 ? ' badge' : ' badges'), count: true, kicker: 'You earned',
-      labels: medalSlots(badges.length).flatMap(({ x, y, r, labelOffset }, i) => [
+      labels: medalSlots(badges.length).flatMap(({ x, y, r, labelOffset, labelWidth }, i) => [
         { text: symbols.get(badges[i].id) ?? String(i + 1), x, y, ink: i, size: r < .08 ? 24 : r * 435 },
-        { text: badges[i].name, x, y: y + labelOffset, width: 215 },
+        { text: badges[i].name, x, y: y + labelOffset, width: labelWidth },
       ]),
     }
   },

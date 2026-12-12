@@ -226,3 +226,21 @@ test('late cells finish their arrival and cooling keeps the last wave origin', (
   expect(c.color).not.toBe(MONTHS[c.ink])
   expect(c.heat).toBeCloseTo(.18 * .5 ** 1.5 * .94)
 })
+
+test('paused ripple reaches twice as far and holds full palette ink for 300 ms', () => {
+  const grid = year()
+  const a = animate(grid)
+  const c = on(grid)[0]
+  c.opacity = .4
+  const pointer = { x: c.x + 200, y: c.y }
+  const crest = (200 * .055 + Math.PI / 2) / .007
+  a.frame(2600, null)
+  a.frame(2600, pointer, crest)
+  expect(c.heat).toBeGreaterThan(.03)
+  expect(c.color).toBe(MONTHS[c.ink])
+  expect(c.alpha).toBe(1)
+  a.frame(2600, null, crest + 275)
+  expect(c.alpha).toBe(1)
+  a.frame(2600, null, crest + 310)
+  expect(c.alpha).toBe(.4)
+})

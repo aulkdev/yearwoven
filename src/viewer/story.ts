@@ -112,7 +112,7 @@ export function renderer(card: Card, width: number, reducedMotion: boolean, heig
   const plan = planCard(card, view)
   const animator = new WovenAnimator(plan.grid, scene.intro, { reducedMotion, seed: 7919 })
   return (ctx: CanvasRenderingContext2D, ms: number, pointer: { x: number; y: number; scale?: number } | null, hoverMs = ms) => {
-    const time = scene.id === 'rapidFire' ? Math.min(INTRO_MS, ms * INTRO_MS / scene.introMs) : ms
+    const time = scene.introMs === INTRO_MS ? ms : Math.min(INTRO_MS, ms * INTRO_MS / scene.introMs)
     animator.frame(time, pointer, hoverMs)
     scene.draw(ctx, vm, reducedMotion ? Infinity : time, width, zones => animator.draw(ctx, zones), plan)
   }

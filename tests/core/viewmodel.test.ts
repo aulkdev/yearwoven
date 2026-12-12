@@ -95,7 +95,7 @@ test('cost toggle covers both modes and breakdowns, numbers and long sessions us
       expect(copy).not.toMatch(/estimate/i)
     }
     expect(strings(scenes).join(' ')).toContain('41M')
-    expect(strings(scenes).join(' ')).toContain('kept one session going for 27 hours')
+    expect(strings(scenes).join(' ')).toContain('Your longest session: 27 hours')
     expect(JSON.stringify(buildViewModel(y, { ...mode, showCost: false }))).not.toMatch(/cost|usd|\$|4812|list prices/i)
   }
 })
@@ -294,4 +294,26 @@ test('rankings order measured activity, aggregate families and guard both topic 
   expect(JSON.stringify(rows('topTopics'))).not.toContain(project)
   delete y.enrichment
   expect(rows('topTopics')).toBeUndefined()
+})
+
+test('project totals and ranked moves reflect only eligible rows', () => {
+  const y = fixture('synthetic')
+  for (const mode of [options, reveal]) {
+    const scenes = buildViewModel(y, { ...mode, hiddenProjects: ['paper-kite'] })
+    expect(scenes.find(v => v.id === 'built')?.texts.projects).toBe('3 projects')
+    if (mode === reveal) expect(scenes.find(v => v.id === 'topProjects')?.data.projectCount).toBe(3)
+    expect(strings(scenes.find(v => v.id === 'topMoves'))).not.toContain('other tools')
+    expect(scenes.at(-1)?.data.panels).toContainEqual(['Active hours', '≈ 157'])
+    expect(scenes.at(-1)?.data.panels).toContainEqual(['Top model', 'GPT'])
+    expect(scenes.at(-1)?.texts.hours).toBe('About 157 hours')
+  }
+})
+
+test('rapid facts omit zero counts even when replacements run out', () => {
+  const y = fixture('synthetic')
+  y.stats.hours.fill(0)
+  y.stats.months.fill(0)
+  y.stats.prompts = y.stats.toolCalls = y.stats.interrupts = y.stats.phrases.thanks = y.stats.longestStreak.days = 0
+  const lines = buildViewModel(y, options).find(v => v.id === 'rapidFire')!.data.lines
+  expect(lines).toEqual(['1,084 conversations started.'])
 })
