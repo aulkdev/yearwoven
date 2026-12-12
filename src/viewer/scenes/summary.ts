@@ -1,14 +1,13 @@
-import type { Scene } from '../story.js'
-import { personaParts, typeset } from '../type.js'
+import { personaParts, defineScene } from '../type.js'
 
-export const summary: Scene = {
+export const summary = defineScene({
   id: 'summary', art: 'fingerprint', intro: 'settled', holdMs: Infinity,
-  draw(ctx, vm, t, size) {
+  copy(vm) {
     const { year, heading, title, days, streak, sessions, hours, cost } = vm.texts
     const { persona, edition } = personaParts(title)
-    typeset(ctx, vm, t, size, {
+    return {
       kicker: [heading, year, edition].filter(Boolean).join(' · '), headline: persona,
-      details: [[days, streak, sessions].join(' · '), hours, cost],
-    })
+      details: [days + ' · ' + streak, [sessions, hours].filter(Boolean).join(' · '), cost],
+    }
   },
-}
+})

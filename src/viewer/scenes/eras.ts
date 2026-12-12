@@ -1,10 +1,9 @@
-import type { Scene } from '../story.js'
-import { typeset } from '../type.js'
+import { defineScene } from '../type.js'
 
-export const eras: Scene = {
+export const eras = defineScene({
   id: 'eras', art: 'wave', intro: 'roll', holdMs: 6000,
-  draw(ctx, vm, t, size) {
+  copy(vm) {
     const chapters = vm.data.eras as { label: string }[]
-    typeset(ctx, vm, t, size, { headline: chapters.map(c => c.label).join(' / '), align: 'left' })
+    return { headline: chapters.map(c => c.label).join(' / '), align: 'left' }
   },
-}
+})

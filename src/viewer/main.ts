@@ -4,8 +4,7 @@ import { buildStory, loadYearbook, renderer } from './story.js'
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 
-async function start() {
-  const book = loadYearbook()
+async function start(book: ReturnType<typeof loadYearbook>) {
   if (!book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
     element('status').textContent = 'No activity found for this year.'
     return
@@ -25,24 +24,28 @@ async function start() {
   let accepted = false
   let paused = false
   let pressedAt: number | undefined
-  let pointer: { x: number; y: number } | null = null
+  let pointer: { x: number; y: number; scale: number } | null = null
+  let coolingUntil = 0
   let cards = buildStory(book, options)
   let index = 0
   let elapsed = 0
   let introOffset = 0
   let last = 0
   let draw: ReturnType<typeof renderer>
-  const segments = cards.map(() => {
-    const track = document.createElement('span')
-    const fill = document.createElement('i')
-    track.append(fill)
-    element('progress').append(track)
-    return fill
-  })
+  let segments: HTMLElement[] = []
+  function progress() {
+    const tracks = cards.map(() => {
+      const track = document.createElement('span')
+      track.append(document.createElement('i'))
+      return track
+    })
+    element('progress').replaceChildren(...tracks)
+    segments = tracks.map(track => track.firstElementChild as HTMLElement)
+  }
 
-  function paint() {
+  function paint(now = performance.now()) {
     const { holdMs } = cards[index].scene
-    draw(ctx, elapsed + introOffset, pointer)
+    draw(ctx, elapsed + introOffset, pointer, now)
     const fraction = motion.matches || holdMs === Infinity ? 1 : elapsed / holdMs
     segments[index].style.transform = `scaleX(${fraction})`
   }
@@ -57,21 +60,33 @@ async function start() {
     introOffset = paused ? 2600 : 0
     draw = renderer(card, canvas.width, motion.matches)
     canvas.dataset.scene = card.vm.id
-    canvas.setAttribute('aria-label', Object.values(card.vm.texts).join('. '))
+    const copy = card.scene.copy(card.vm)
+    const label = copy.kicker ?? card.vm.texts.heading
+    const headline = [copy.headline].flat().join(' · ')
+    const subtitle = copy.details?.filter(Boolean).join(' · ') || (card.vm.id === 'badges'
+      ? copy.labels?.filter(l => !l.size).map(l => l.text).join(' · ') : '')
+    canvas.setAttribute('aria-label', [label, headline, subtitle, card.vm.coverageNote].filter(Boolean).join('. '))
+    element('caption').textContent = [label, subtitle || headline, card.vm.coverageNote].filter(Boolean).join(' · ')
+    element('estimate').hidden = !card.vm.texts.cost
     element('position').textContent = `${i + 1} / ${cards.length}`
     previous.disabled = !i
     next.disabled = i === cards.length - 1
+    // Reduced motion is manual-only. Replay still returns to the cover.
+    if (motion.matches) canvas.setAttribute('aria-description', 'Reduced motion. Use Previous or Next to change cards.')
+    else canvas.removeAttribute('aria-description')
+    pause.hidden = motion.matches && !next.disabled
     pause.textContent = next.disabled ? 'Replay' : paused ? 'Play' : 'Pause'
     segments.forEach((bar, j) => { bar.style.transform = j < i ? 'scaleX(1)' : 'scaleX(0)' })
     paint()
   }
 
   function tick(now: number) {
-    if (!paused && pressedAt === undefined && !document.hidden && !notice.open && !filters.open && !next.disabled) {
+    const active = !motion.matches && !document.hidden && !notice.open && !filters.open
+    if (active && !paused && pressedAt === undefined && !next.disabled) {
       elapsed += Math.max(0, now - last)
       if (elapsed >= cards[index].scene.holdMs) show(index + 1)
-      else if (!motion.matches) paint()
-    }
+      else paint(now)
+    } else if (active && (pointer || now < coolingUntil)) paint(now)
     last = now
     requestAnimationFrame(tick)
   }
@@ -80,7 +95,7 @@ async function start() {
     if (next.disabled) {
       paused = false
       show(0)
-    } else {
+    } else if (!motion.matches) {
       paused = !paused
       pause.textContent = paused ? 'Play' : 'Pause'
     }
@@ -101,6 +116,8 @@ async function start() {
   })
   canvas.onpointerdown = event => {
     if (!event.isPrimary || event.button !== 0) return
+    // Chromium retains keyboard focus-visible when clicking an already focused canvas.
+    if (canvas.matches(':focus-visible')) canvas.blur()
     canvas.setPointerCapture(event.pointerId)
     pressedAt = performance.now()
   }
@@ -118,18 +135,25 @@ async function start() {
   canvas.onpointermove = event => {
     if (motion.matches || event.pointerType === 'touch') return
     const scale = canvas.width / canvas.clientWidth
-    pointer = { x: event.offsetX * scale, y: event.offsetY * scale }
+    // Match the prototype's falloff at 540 CSS pixels across display sizes.
+    pointer = { x: event.offsetX * scale, y: event.offsetY * scale, scale: 2 / scale }
   }
-  canvas.onpointerleave = () => { pointer = null }
+  canvas.onpointerleave = () => {
+    pointer = null
+    coolingUntil = performance.now() + 1800
+  }
   motion.onchange = () => { pointer = null; show(index) }
   document.onvisibilitychange = () => { last = performance.now() }
 
   function refresh(mode: ViewMode) {
     options.mode = mode
     for (const id of ['public', 'reveal']) element(id).setAttribute('aria-pressed', String(mode === id))
-    hide.hidden = mode === 'public' || !element('choices').childElementCount
+    if (mode === 'public') element('choices').replaceChildren()
+    element('chip').hidden = mode === 'public'
+    hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.length)
     cards = buildStory(book, options)
-    show(index)
+    progress()
+    show(Math.min(index, cards.length - 1))
   }
 
   function choices(title: string, names: string[], key: 'hiddenProjects' | 'hiddenTopics') {
@@ -142,6 +166,7 @@ async function start() {
       const row = document.createElement('label')
       const checkbox = document.createElement('input')
       checkbox.type = 'checkbox'
+      checkbox.checked = options[key].includes(name)
       checkbox.onchange = () => {
         options[key] = checkbox.checked ? [...options[key], name] : options[key].filter(n => n !== name)
         refresh('reveal')
@@ -163,23 +188,35 @@ async function start() {
   notice.onclose = () => {
     if (notice.returnValue !== 'continue') return
     accepted = true
+    refresh('reveal')
+  }
+  hide.onclick = () => {
+    element('choices').replaceChildren()
     const projects = book.stats.projects.map(p => p.label)
     if (book.stats.longestSession.project) projects.push(book.stats.longestSession.project)
     choices('Projects', projects, 'hiddenProjects')
     choices('Topics', book.enrichment?.topics.map(t => t.label) ?? [], 'hiddenTopics')
-    refresh('reveal')
+    filters.showModal()
   }
-  hide.onclick = () => filters.showModal()
   cost.onchange = () => { options.showCost = cost.checked; refresh(options.mode) }
+  element('estimate').textContent = `Lower-bound estimate · API prices as of ${book.stats.cost.asOf}`
   cost.parentElement!.hidden = !book.stats.cost.usd
   element('status').hidden = true
   document.querySelector('main')!.hidden = false
+  progress()
   show(0)
   requestAnimationFrame(tick)
 }
 
-start().catch(() => {
+function fail(error: unknown, message: string) {
+  console.error(error)
   document.querySelector('main')!.hidden = true
   element('status').hidden = false
-  element('status').textContent = 'Could not open this yearbook. Check the file and try again.'
-})
+  element('status').textContent = message
+}
+
+try {
+  start(loadYearbook()).catch(error => fail(error, 'Could not display this yearbook. Reload the viewer and try again.'))
+} catch (error) {
+  fail(error, 'Could not open this yearbook. Check the file and try again.')
+}

@@ -16,21 +16,46 @@ export function fallbackTitle(s: Stats) {
   const hour = s.peakHours[0]
   const row = hour < 5 ? 0 : hour < 9 ? 1 : hour < 18 ? 2 : 3
   const col = s.activeDays < 60 ? 0 : s.activeDays < 150 ? 1 : 2
-  return titles[row][col] + (s.badges.some(b => b.id === 'bilingual') ? ' (bilingual edition)' : '')
+  return titles[row][col] + (s.badges.some(b => b.id === 'bilingual') ? ' (Claude + Codex edition)' : '')
 }
 
 export function rapidLines(s: Stats, transcripts: boolean) {
-  return [
-    s.phrases.thanks && `You said thanks ${number(s.phrases.thanks)} times. Your AI noticed.`,
-    transcripts && s.interrupts && `You interrupted your AI ${number(s.interrupts)} times. It forgives you.`,
-    s.biggestDay.prompts && `${number(s.biggestDay.prompts)} prompts in a single day.`,
-    transcripts && s.toolCalls && `${number(s.toolCalls)} tool calls. Quite the toolkit.`,
-    `${number(s.sessions)} conversations started.`,
-    `${number(s.activeDays)} days together.`,
-    `${number(s.prompts)} prompts sent.`,
-    `Your longest streak lasted ${number(s.longestStreak.days)} days.`,
-  ].filter((line): line is string => typeof line === 'string')
+  const months = s.months.filter(Boolean).length
+  const lines = [
+    { stat: 'thanks', line: s.phrases.thanks && `You said thanks ${number(s.phrases.thanks)} times.` },
+    { stat: 'interrupts', line: transcripts && s.interrupts && `${number(s.interrupts)} changes of course.` },
+    { stat: 'toolCalls', line: transcripts && s.toolCalls && `${number(s.toolCalls)} tool calls.` },
+    { stat: 'prompts', line: `${number(s.prompts)} prompts sent.` },
+    { stat: 'sessions', line: `${number(s.sessions)} conversations started.` },
+    { stat: 'longestStreak', line: `A ${number(s.longestStreak.days)}-day streak.` },
+    { stat: 'months', line: `${months} ${months === 1 ? 'month' : 'months'} with activity.` },
+    { stat: 'hours', line: `You sent prompts in ${s.hours.filter(Boolean).length} of the 24 hours.` },
+    { stat: 'commits', line: copy.commits(s.commits.count) },
+    { stat: 'average', line: `${number(s.prompts / Math.max(1, s.activeDays))} prompts per active day.` },
+  ]
+  return lines.filter((item): item is { stat: string; line: string } => typeof item.line === 'string')
 }
+
+export function rapidKicker(stat: string) {
+  switch (stat) {
+    case 'thanks': return 'Your AI felt very appreciated.'
+    case 'interrupts': return 'A little “wait, actually…” goes a long way.'
+    case 'toolCalls': return 'Your toolbox got a workout.'
+    case 'prompts': return 'That send key earned a holiday.'
+    case 'sessions': return 'Every chat started with a blank page.'
+    case 'longestStreak': return 'You kept the conversation going.'
+    case 'months': return 'One page of the calendar at a time.'
+    case 'hours': return 'A little tour of the clock.'
+    case 'commits': return 'Little snapshots of work in progress.'
+    default: return 'One more detail in the weave.'
+  }
+}
+
+const moves = new Map([
+  ['edit', 'editing files'], ['read', 'reading code'], ['search', 'searching'],
+  ['shell', 'running commands'], ['web', 'browsing the web'], ['agent', 'delegating to agents'],
+  ['other', 'other tools'], ['MCP tool', 'using connected tools'],
+])
 
 const modelNames = new Map([
   ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
@@ -55,9 +80,15 @@ export const copy = {
   streak: (n: number) => `${number(n)}-day streak`,
   hours: (n: number) => `About ${number(n)} active hours`,
   peak: ([start, end]: number[]) => `${clockHour(start)}:00–${clockHour(end)}:00`,
+  move: (category: string, count: number) =>
+    `Most-used move: ${moves.get(category) ?? 'other tools'} · ${number(count)} ${count === 1 ? 'time' : 'times'}`,
   projects: (n: number) => `${number(n)} ${n === 1 ? 'project' : 'projects'}`,
   commits: (n: number) => `${number(n)} ${n === 1 ? 'commit' : 'commits'}`,
-  biggest: (d: Stats['biggestDay']) => `${number(d.prompts)} prompts on ${date.format(new Date(d.date))}`,
+  biggest: (d: Stats['biggestDay']) => {
+    const when = date.format(new Date(d.date))
+    const prompts = number(d.prompts) + (d.prompts === 1 ? ' prompt' : ' prompts')
+    return when === 'Jan 1' ? `You opened the year with ${prompts} on Jan 1` : `${prompts} on ${when}`
+  },
   session: (minutes: number) => {
     const useHours = Math.round(minutes) >= 60
     const amount = useHours ? Math.round(minutes / 60) : Math.round(minutes)
@@ -65,11 +96,11 @@ export const copy = {
     return `You kept one session going for ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
   },
   tokens: (n: number) => `${number(n)} tokens`,
-  cost: ({ usd, asOf }: Stats['cost']) => {
+  cost: ({ usd }: Stats['cost']) => {
     const price = new Intl.NumberFormat('en-US', {
       style: 'currency', currency: 'USD', maximumFractionDigits: usd >= 100 ? 0 : 2,
     }).format(usd)
-    return `${price} of API compute at list prices as of ${asOf} (lower-bound estimate)`
+    return `≈ ${price} of compute at API list prices`
   },
   growthLine: (s: Stats) => {
     const { early, late } = s.growth.sessionMinutes
@@ -81,5 +112,7 @@ export const copy = {
     }
     return `Average session length went from ${number(early)} to ${number(late)} minutes.`
   },
-  why: (s: Stats) => `You showed up on ${number(s.activeDays)} days.`,
+  why: (s: Stats): string => s.hours.some(Boolean)
+    ? `Your busiest stretch was ${copy.peak(s.peakHours)}.`
+    : `You showed up on ${number(s.activeDays)} days.`,
 }

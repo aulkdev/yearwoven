@@ -52,7 +52,7 @@ export function mark(c: Cell, ink: number, strength: number, opacity = 1) {
   c.ink = ink
   c.color = colours[ink].shades[0]
   c.opacity = c.alpha = opacity
-  c.density = 3 + strength * 6
+  c.density = 1 + Math.max(0, Math.min(1, strength)) * 8
   c.ch = RAMP[Math.floor(c.density)]
 }
 
@@ -75,7 +75,7 @@ export function grid(size: number, calm: Rect, paint: (c: Cell, u: number, v: nu
       // Leave space for full glyph bounds around copy and the common footer.
       const behindText = u >= calm.x - .01 && u <= calm.x + calm.w + .01 &&
         v >= calm.y - .014 && v <= calm.y + calm.h + .014
-      if (!behindText && v < .89) paint(c, u, v)
+      if (!behindText && insideArt(c, size) && v < .89) paint(c, u, v)
       cells.push(c)
     }
   }
@@ -83,4 +83,8 @@ export function grid(size: number, calm: Rect, paint: (c: Cell, u: number, v: nu
     cols, rows, cellW, cellH, cells,
     calm: { x: calm.x * size, y: calm.y * size, w: calm.w * size, h: calm.h * size },
   }
+}
+
+export function insideArt(c: Cell, size: number) {
+  return Math.min(c.x, size - c.x) >= 72 * size / 1080 && Math.min(c.y, size - c.y) >= 78 * size / 1080
 }

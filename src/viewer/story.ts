@@ -1,3 +1,5 @@
+import type { Bounds } from './canvas.js'
+import type { Copy } from './type.js'
 import { buildViewModel, type SceneId, type SceneVM, type ViewOptions } from '../core/viewmodel.js'
 import type { Yearbook } from '../core/yearbook.js'
 import { WovenAnimator, type Intro } from './woven/animator.js'
@@ -22,7 +24,8 @@ export interface Scene {
   art: keyof typeof arts
   intro: Intro
   holdMs: number
-  draw(ctx: CanvasRenderingContext2D, vm: SceneVM, t: number, size: number): void
+  copy(vm: SceneVM): Copy
+  draw(ctx: CanvasRenderingContext2D, vm: SceneVM, t: number, size: number, art?: (zones: Bounds[]) => void): void
 }
 
 export const scenes: Record<SceneId, Scene> = {
@@ -46,11 +49,10 @@ export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
       case 'rapidFire':
         return (data.lines as string[]).map((line, index) => ({
           scene: { ...scene, holdMs: [1600, 1300, 1100][index] ?? 1000 },
-          vm: { ...vm, data: { ...data, index }, texts: { ...vm.texts, line } },
+          vm: { ...vm, data: { ...data, index }, texts: { ...vm.texts, line, kicker: (data.kickers as string[])[index] } },
         }))
       case 'title':
-        if (/night|dawn|sunrise|early|evening|hours|twilight|nocturnal/i.test(vm.texts.title))
-          return [{ scene: { ...scene, art: 'clock' }, vm }]
+        data.sunHour = book.stats.peakHours[0]
         break
       case 'bigOne': {
         const { date } = data.biggestDay as { date: string }
@@ -65,15 +67,19 @@ export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
         data.daily = Array.from({ length: 365 }, (_, i) => parts[Math.floor(i * 4 / 365)])
         break
       }
-      case 'crew':
-        data.bars = (data.sources as { prompts: number }[]).map(s => s.prompts)
+      case 'crew': {
+        const sources = data.sources as { prompts: number }[]
+        const active = sources.filter(s => s.prompts)
+        data.sources = active.length ? active : sources
+        data.bars = active.map(s => s.prompts)
         break
+      }
       case 'growth':
         data.bars = ['sessionMinutes', 'autonomy', 'interruptsPerSession'].flatMap(key => {
           const { early, late } = data[key] as { early: number; late: number }
           const peak = Math.max(early, late) || 1
           return [early / peak, late / peak, 0]
-        })
+        }).slice(0, -1)
         break
     }
     return [{ scene, vm }]
@@ -85,12 +91,11 @@ export function renderer({ scene, vm }: Card, size: number, reducedMotion: boole
   // Project names are paired with their facts inside the text reservation.
   grid.labels = undefined
   const still = reducedMotion || scene.intro === 'settled'
-  const animator = new WovenAnimator(grid, scene.intro, { reducedMotion: still, seed: 7919 })
-  return (ctx: CanvasRenderingContext2D, ms: number, pointer: { x: number; y: number } | null) => {
+  const animator = new WovenAnimator(grid, scene.intro, { reducedMotion, seed: 7919 })
+  return (ctx: CanvasRenderingContext2D, ms: number, pointer: { x: number; y: number; scale?: number } | null, hoverMs = ms) => {
     // The short burst needs time to read after the noise resolves.
     const burst = scene.id === 'rapidFire'
-    if (!still) animator.frame(burst ? Math.min(2600, ms * 6) : ms, pointer)
-    animator.draw(ctx)
-    scene.draw(ctx, vm, still ? Infinity : burst ? ms * Math.max(1, 1200 / scene.holdMs) : ms, size)
+    animator.frame(burst ? Math.min(2600, ms * 6) : ms, pointer, hoverMs)
+    scene.draw(ctx, vm, still ? Infinity : burst ? ms * Math.max(1, 1200 / scene.holdMs) : ms, size, zones => animator.draw(ctx, zones))
   }
 }

@@ -1,11 +1,15 @@
 import type { SceneVM } from '../core/viewmodel.js'
+import type { Scene } from './story.js'
+import type { Bounds } from './canvas.js'
 import { headlineWidth } from './fonts.js'
 import { reservation } from './woven/arts.js'
 import { MONTHS, TEXT } from './woven/palette.js'
 
 type Context = CanvasRenderingContext2D
-interface Copy {
-  headline: string
+export interface Copy {
+  headline: string | string[]
+  inks?: number[]
+  labels?: { text: string; x: number; y: number; ink?: number; size?: number; width?: number }[]
   details?: string[]
   kicker?: string
   accent?: number
@@ -66,8 +70,10 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy) {
   const width = area.w * 1080
   const height = area.h * 1080
   ctx.font = mono
+  // Each project and its value stays on one row, leaving room for the remainder count.
+  const singleRow = vm.id === 'built' || vm.id === 'fuel' || vm.id === 'crew'
   const details = (copy.details ?? []).filter(Boolean)
-    .flatMap(line => wrap(ctx, line, width)).slice(0, Math.floor((height - 110) / 32))
+    .flatMap(line => singleRow ? [line] : wrap(ctx, line, width)).slice(0, Math.floor((height - 110) / 32))
     .map(line => truncate(ctx, line, width))
   const room = height - 52 - (details.length ? 18 + details.length * 32 : 0)
   const variable = headlineWidth(75)
@@ -76,7 +82,7 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy) {
   function measure(px: number) {
     ctx.font = headline(px)
     if (!variable) ctx.fontStretch = 'condensed'
-    return wrap(ctx, copy.headline, width)
+    return Array.isArray(copy.headline) ? copy.headline : wrap(ctx, copy.headline, width)
   }
   while (size < upper) {
     const mid = Math.ceil((size + upper) / 2)
@@ -85,19 +91,39 @@ function layout(ctx: Context, vm: SceneVM, copy: Copy) {
     else upper = mid - 1
   }
   const lines = measure(size).slice(0, Math.max(1, Math.floor(room / size))).map(l => truncate(ctx, l, width))
+  // Avoid orphaning the unit (e.g. “times.”) on a second burst line.
+  if (vm.id === 'rapidFire' && lines.length === 2) {
+    const words = lines[0].split(' ')
+    while (words.length > 1) {
+      const next = words.at(-1) + ' ' + lines[1]
+      if (ctx.measureText(next).width > ctx.measureText(lines[0]).width) break
+      words.pop()
+      lines[0] = words.join(' ')
+      lines[1] = next
+    }
+  }
   return { width, height, size, lines, details, x: area.x * 1080, y: area.y * 1080 }
 }
 
 export function personaParts(text: string) {
-  const [persona, edition] = text.split(/ (?=\(bilingual edition\)$)/)
+  const [persona, edition] = text.split(/ (?=\(Claude \+ Codex edition\)$)/)
   return { persona, edition: edition?.slice(1, -1) }
 }
 
 const layouts = new WeakMap<SceneVM, ReturnType<typeof layout>>()
 
-export function typeset(ctx: Context, vm: SceneVM, ms: number, size: number, copy: Copy) {
+export function defineScene(spec: Omit<Scene, 'draw'>): Scene {
+  return {
+    ...spec,
+    draw(ctx, vm, ms, size, art) {
+      typeset(ctx, vm, ms, size, spec.copy(vm), art)
+    },
+  }
+}
+
+function typeset(ctx: Context, vm: SceneVM, ms: number, size: number, copy: Copy, art?: (zones: Bounds[]) => void) {
+  const scale = size / 1080
   ctx.save()
-  ctx.scale(size / 1080, size / 1080)
   ctx.textBaseline = 'middle'
   const box = layouts.get(vm) ?? layout(ctx, vm, copy)
   layouts.set(vm, box)
@@ -106,38 +132,67 @@ export function typeset(ctx: Context, vm: SceneVM, ms: number, size: number, cop
   const x = box.x + box.width * (align === 'center' ? .5 : align === 'left' ? 0 : 1)
   let y = box.y + (box.height - box.size * box.lines.length - 42 -
     (box.details.length ? 18 + box.details.length * 32 : 0)) / 2
+
+  // Measure the exact same runs we paint, including the moving width axis,
+  // count-up, chart labels and footer. Keep sparks out of the padding too.
+  const runs: { text: string; x: number; y: number; font: string; color: string; alpha: number;
+    align: CanvasTextAlign; stretch: CanvasFontStretch; width?: number }[] = []
+  const zones: Bounds[] = []
+  function add(text: string, x: number, y: number, color = TEXT, alpha = .6, width?: number) {
+    if (!text) return
+    const m = ctx.measureText(text)
+    const squeeze = width && m.width > width ? width / m.width : 1
+    zones.push({
+      left: (x - m.actualBoundingBoxLeft * squeeze - 40) * scale,
+      right: (x + m.actualBoundingBoxRight * squeeze + 40) * scale,
+      top: (y - m.actualBoundingBoxAscent - 40) * scale,
+      bottom: (y + m.actualBoundingBoxDescent + 40) * scale,
+    })
+    runs.push({ text, x, y, color, alpha, width, font: ctx.font, align: ctx.textAlign, stretch: ctx.fontStretch })
+  }
   ctx.textAlign = align
   ctx.font = mono
-  ctx.fillStyle = TEXT
-  ctx.globalAlpha = .6
-  ctx.fillText((copy.kicker ?? vm.texts.heading).toUpperCase(), x, y + 14)
+  add((copy.kicker ?? vm.texts.heading).toUpperCase(), x, y + 14, TEXT, .6, box.width)
   y += 42
 
-  ctx.globalAlpha = 1
   const variable = headlineWidth(100 - progress * 25)
   ctx.font = headline(box.size)
   if (!variable) ctx.fontStretch = progress < .25 ? 'normal' : progress < .75 ? 'semi-condensed' : 'condensed'
-  for (const line of box.lines) {
+  for (const [i, line] of box.lines.entries()) {
     const value = copy.count ? countUp(line, progress) : line
-    ctx.fillStyle = copy.accent !== undefined && (/\d/.test(line) || line === box.lines.at(-1) && vm.id === 'title')
-      ? MONTHS[copy.accent] : TEXT
-    ctx.fillText(value, x, y + box.size * .49 + (1 - progress) * 10, box.width)
+    const ink = copy.inks?.[i] ?? (/\d/.test(line) || i === box.lines.length - 1 && vm.id === 'title' ? copy.accent : undefined)
+    add(value, x, y + box.size * .49 + (1 - progress) * 10, ink === undefined ? TEXT : MONTHS[ink], 1, box.width)
     y += box.size
   }
 
   ctx.font = mono
-  ctx.fillStyle = TEXT
-  ctx.globalAlpha = .6
   y += 18
   for (const line of box.details) {
-    ctx.fillText(copy.countDetails ? countUp(line, progress) : line, x, y + 16)
+    add(copy.countDetails ? countUp(line, progress) : line, x, y + 16, TEXT, .6, box.width)
     y += 32
   }
   ctx.textAlign = 'center'
-  if (vm.coverageNote) ctx.fillText(vm.coverageNote, 540, 973)
+  for (const label of copy.labels ?? []) {
+    ctx.font = label.size ? `400 ${label.size}px "Geist Mono"` : mono
+    add(label.text, label.x * 1080, label.y * 1080, label.ink === undefined ? TEXT : MONTHS[label.ink], label.ink === undefined ? .75 : 1, label.width)
+  }
+  ctx.font = mono
+  if (vm.coverageNote) add(vm.coverageNote, 540, 973)
   ctx.textAlign = 'left'
-  ctx.fillText('make yours · yearwoven', 64, 1002)
+  add('make yours · yearwoven', 64, 1002)
+  add('yearwoven', 64 + ctx.measureText('make yours · ').width, 1002, TEXT, 1)
   ctx.textAlign = 'right'
-  ctx.fillText('github.com/aulkdev/yearwoven', 1016, 1002)
+  add('github.com/aulkdev/yearwoven', 1016, 1002, TEXT, .52)
+
+  art?.(zones)
+  ctx.scale(scale, scale)
+  for (const run of runs) {
+    ctx.font = run.font
+    if (!variable) ctx.fontStretch = run.stretch
+    ctx.textAlign = run.align
+    ctx.fillStyle = run.color
+    ctx.globalAlpha = run.alpha
+    ctx.fillText(run.text, run.x, run.y, run.width)
+  }
   ctx.restore()
 }

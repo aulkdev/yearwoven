@@ -68,7 +68,7 @@ test('guards nested enrichment while preserving a trusted fallback that overlaps
     const vm = scenes.find(s => s.id === id)!
     expect(vm.data.guarded).toEqual(expect.arrayContaining([expect.any(String)]))
   }
-  expect(scenes.find(s => s.id === 'title')?.texts.title).toBe('The Midnight Tinkerer (bilingual edition)')
+  expect(scenes.find(s => s.id === 'title')?.texts.title).toBe('The Midnight Tinkerer (Claude + Codex edition)')
   expect(JSON.stringify(scenes)).not.toMatch(/private|PLANTED topic|Diagnosis|@corp|salary/i)
 })
 
@@ -91,8 +91,8 @@ test('cost toggle covers both modes and breakdowns, numbers and long sessions us
     const scenes = buildViewModel(y, mode)
     for (const id of ['fuel', 'summary']) {
       const copy = strings(scenes.find(s => s.id === id)?.texts).join(' ')
-      expect(copy).toContain('$4,812 of API compute at list prices')
-      expect(copy).toMatch(/estimate/i)
+      expect(copy).toContain('≈ $4,812 of compute at API list prices')
+      expect(copy).not.toMatch(/estimate/i)
     }
     expect(strings(scenes).join(' ')).toContain('41M')
     expect(strings(scenes).join(' ')).toContain('kept one session going for 27 hours')
@@ -120,7 +120,7 @@ test('fallback title boundaries and rapid fire stat substitution', () => {
     y.stats.peakHours[0] = hour
     y.stats.activeDays = days
     const scenes = buildViewModel(y, options)
-    expect(strings(scenes.find(s => s.id === 'title'))).toContain('The ' + name + ' (bilingual edition)')
+    expect(strings(scenes.find(s => s.id === 'title'))).toContain('The ' + name + ' (Claude + Codex edition)')
     expect(scenes.find(s => s.id === 'rapidFire')?.data.lines).toHaveLength(4)
   }
   y.enrichment = { schemaVersion: 1, topics: [], eras: [],
@@ -151,7 +151,7 @@ test('rejects private input in each tiered slot with safe replacements and stabl
   expect(scene('title').texts.title).toContain('The ')
   expect(scene('eras').data.eras).toContainEqual(expect.objectContaining({ label: 'Chapter 1' }))
   expect(scene('explored').data.topics).toEqual([{ label: 'Other interests', count: 42 }])
-  expect(scene('rapidFire').data.lines).toContain('You said thanks 417 times. Your AI noticed.')
+  expect(scene('rapidFire').data.lines).toContain('You said thanks 417 times.')
   expect(JSON.stringify(scenes)).not.toMatch(/moon|planted_topic|@corp/i)
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: [secret] }))).not.toMatch(/moon/i)
 })
@@ -254,4 +254,17 @@ test('session chooses units and singular after rounding', () => {
   expect(copy.session(59.97)).toContain('1 hour.')
   expect(copy.session(60.01)).toContain('1 hour.')
   expect(copy.session(119.99)).toContain('2 hours.')
+})
+
+test('six repeated facts with sparse transcripts get six distinct safe replacements', () => {
+  const y = fixture('synthetic')
+  y.stats.phrases.thanks = 0
+  y.stats.coverage = y.meta.coverage = {
+    codex: { from: '2026-01-01', to: '2026-12-31', transcriptFrom: '2026-12-25' },
+  }
+  y.enrichment!.rapidFire = Array(6).fill(y.enrichment!.rapidFire[2])
+  const burst = buildViewModel(y, options).find(scene => scene.id === 'rapidFire')!
+  const lines = burst.data.lines as string[]
+  expect(new Set(lines).size).toBe(6)
+  expect(lines.join(' ')).not.toMatch(/days together|tool calls|interrupt/i)
 })

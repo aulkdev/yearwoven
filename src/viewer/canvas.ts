@@ -1,6 +1,8 @@
 import type { Grid } from './woven/grid.js'
 import { colours, PAPER, TEXT } from './woven/palette.js'
 
+export interface Bounds { left: number; right: number; top: number; bottom: number }
+
 const ids = new Map<string, number>()
 for (const { shades } of colours) {
   for (const colour of shades) if (!ids.has(colour)) ids.set(colour, ids.size)
@@ -40,12 +42,13 @@ export class GlyphCanvas {
     this.font = `400 ${grid.cellW * 1.6}px "Geist Mono"`
   }
 
-  draw(ctx: CanvasRenderingContext2D) {
+  draw(ctx: CanvasRenderingContext2D, zones: Bounds[] = []) {
     const { cells, cols, cellW, rows, cellH } = this.grid
     let count = 0
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i]
       if (c.ch === ' ') continue
+      if (c.alpha > .15 && zones.some(z => c.x >= z.left && c.x <= z.right && c.y >= z.top && c.y <= z.bottom)) continue
       const id = ids.get(c.color)!
       if (this.heads[id] === -1) this.used[count++] = id
       this.next[i] = this.heads[id]

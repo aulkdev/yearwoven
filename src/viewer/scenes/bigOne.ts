@@ -1,13 +1,12 @@
-import type { Scene } from '../story.js'
-import { typeset } from '../type.js'
+import { defineScene } from '../type.js'
 
-export const bigOne: Scene = {
-  id: 'bigOne', art: 'fingerprint', intro: 'resolve', holdMs: 4500,
-  draw(ctx, vm, t, size) {
+export const bigOne = defineScene({
+  id: 'bigOne', art: 'fingerprint', intro: 'sweep', holdMs: 4500,
+  copy(vm) {
     const { line, biggest, session } = vm.texts
     const longest = vm.data.longestSession as { project?: string } | undefined
-    typeset(ctx, vm, t, size, {
-      headline: line || biggest, details: [line && line !== biggest ? biggest : '', session, longest?.project ?? ''],
-    })
+    return {
+      headline: biggest, details: [line && line !== biggest ? line : '', session, longest?.project ?? ''],
+    }
   },
-}
+})

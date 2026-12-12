@@ -1,15 +1,14 @@
-import type { Scene } from '../story.js'
-import { typeset } from '../type.js'
+import { defineScene } from '../type.js'
 
-export const rapidFire: Scene = {
+export const rapidFire = defineScene({
   id: 'rapidFire', art: 'wave', intro: 'resolve', holdMs: 1600,
-  draw(ctx, vm, t, size) {
+  copy(vm) {
     const index = Number(vm.data.index ?? 0)
     const lines = vm.data.lines as string[]
-    typeset(ctx, vm, t, size, {
+    return {
       kicker: `Rapid fire   /   0${index + 1} of 0${lines.length}`,
-      headline: lines[index], count: true, accent: index * 3 % 12,
-      align: index % 2 ? 'right' : 'left',
-    })
+      headline: lines[index], details: [vm.texts.kicker], count: true, accent: index * 3 % 12,
+      align: 'center',
+    }
   },
-}
+})

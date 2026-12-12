@@ -1,4 +1,4 @@
-import { copy, fallbackTitle, number, rapidLines } from './copy.js'
+import { copy, fallbackTitle, number, rapidKicker, rapidLines } from './copy.js'
 import { phraseKeys } from './phrases.js'
 import { guardPublic, mentions } from './public-guard.js'
 import type { Stats, ToolCategory } from './types.js'
@@ -211,12 +211,22 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const rapidGuarded: string[] = []
   const templates = rapidLines(s, full)
   const facts = e?.rapidFire.slice(0, 6) ?? []
+  // Keep the burst distinct from Showing up, The big one and Fuel.
+  const used = new Set(['activeDays', 'biggestDay', 'tokens.total'])
+  if (web.length === meta.sources.length && !e?.topics.length) used.add('sessions')
+  const kickers: string[] = []
   const lines = Array.from({ length: Math.max(4, facts.length) }, (_, i) => {
     const fact = facts[i]
-    const fallback = templates[i % templates.length]
-    return fact ? untrusted(rapidGuarded, 'lines:' + i, interpolate(fact.line[o.mode], values, fact.stat), fallback) : fallback
+    const stat = fact?.stat.replace(/^phrases\./, '').replace(/\.(days|prompts|count)$/, '')
+      .replace(/^tools$/, 'toolCalls')
+    const line = fact ? untrusted(rapidGuarded, 'lines:' + i, interpolate(fact.line[o.mode], values, fact.stat), '') : ''
+    // Seven year-wide templates cover six slots even with sessions excluded.
+    const selected = line && !used.has(stat) ? { stat, line } : templates.find(t => !used.has(t.stat))!
+    used.add(selected.stat)
+    kickers.push(rapidKicker(selected.stat))
+    return selected.line
   })
-  add('rapidFire', {}, { lines }, full, rapidGuarded)
+  add('rapidFire', {}, { lines, kickers }, full, rapidGuarded)
 
   const models = crewModels(s, reveal, visible)
   const sources = meta.sources.map(source => {

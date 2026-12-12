@@ -1,10 +1,13 @@
-import type { Scene } from '../story.js'
-import { typeset } from '../type.js'
+import { barCenter } from '../woven/arts.js'
+import { defineScene } from '../type.js'
 
-export const showingUp: Scene = {
+export const showingUp = defineScene({
   id: 'showingUp', art: 'bars', intro: 'rise', holdMs: 4500,
-  draw(ctx, vm, t, size) {
+  copy(vm) {
     const { days, streak, hours } = vm.texts
-    typeset(ctx, vm, t, size, { headline: days, count: true, countDetails: true, details: [streak, hours] })
+    return {
+      headline: days, count: true, countDetails: true, details: [streak, hours],
+      labels: [...'JFMAMJJASOND'].map((text, ink) => ({ text, x: barCenter(ink, 12), y: .855, ink })),
+    }
   },
-}
+})

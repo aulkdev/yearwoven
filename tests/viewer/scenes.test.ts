@@ -54,3 +54,41 @@ test('a year without enrichment skips eras and still has four fallback facts and
   expect(facts[0].vm.texts.line).toContain('thanks')
   expect(cards.find(c => c.scene.id === 'title')?.vm.texts.title).toContain('Dawn')
 })
+
+test('ink stays inside the card and the burst uses four distinct motifs and facts', () => {
+  const cards = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  expect(cards.find(c => c.scene.id === 'bigOne')?.scene.intro).toBe('sweep')
+  const motifs = new Set<string>()
+  for (const { scene, vm } of cards) {
+    const { cells, cellW, cellH } = arts[scene.art](vm, 1080)
+    const ink = cells.filter(c => c.on)
+    expect(ink.every(c => Math.abs(c.x - 540) + cellW / 2 <= 476 &&
+      Math.abs(c.y - 540) + cellH / 2 <= 476), vm.id).toBe(true)
+    if (scene.id === 'rapidFire') {
+      motifs.add(cells.map(c => Number(c.on)).join(''))
+      expect(vm.texts.line).not.toContain('250 days')
+      expect(vm.texts.kicker).toBeTruthy()
+    }
+  }
+  expect(motifs.size).toBe(4)
+})
+
+test('chart labels, edition and evidence follow the synthetic yearbook', () => {
+  const cards = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false })
+  const cardCopy = (id: string) => {
+    const { scene, vm } = cards.find(c => c.scene.id === id)!
+    return scene.copy(vm)
+  }
+  expect(cardCopy('showingUp').labels?.map(l => l.text).join('')).toBe('JFMAMJJASOND')
+  expect(cardCopy('rhythm').labels?.map(l => l.text)).toEqual(['0', '6', '12', '18'])
+  const crew = cardCopy('crew')
+  expect(crew.headline).toEqual(['Claude Code 60%', 'Codex 40%'])
+  expect(crew.labels?.map(l => l.ink)).toEqual(crew.inks)
+  expect(cardCopy('bigOne').headline).toBe('You opened the year with 8 prompts on Jan 1')
+  expect(cardCopy('fuel').headline).toEqual(['32M tokens'])
+  expect(cardCopy('title').kicker).toContain('Claude + Codex edition')
+  expect(cardCopy('title').details).toEqual(['Your busiest stretch was 05:00–08:00.'])
+  const medals = cardCopy('badges').labels!
+  expect(new Set(medals.filter(l => l.size).map(l => l.text)).size).toBe(yearbook.stats.badges.length)
+  expect(medals.filter(l => !l.size).map(l => l.text)).toEqual(yearbook.stats.badges.map(b => b.name))
+})
