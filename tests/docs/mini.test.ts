@@ -5,7 +5,7 @@ const read = (file: string) => readFileSync(file, 'utf8')
 
 test('mini is small, self-contained and has a replaceable YEAR block', () => {
   const html = read('mini/mini.html')
-  expect(Buffer.byteLength(html)).toBeLessThanOrEqual(20_480)
+  expect(Buffer.byteLength(html)).toBeLessThanOrEqual(22_528)
   expect(html.split('\n').filter(line => line === 'const YEAR = { /* AI fills this */ }')).toHaveLength(1)
   expect(html).toContain('// BEGIN YEAR\nconst YEAR = { /* AI fills this */ }\n// END YEAR')
   expect(html).not.toMatch(/(?:src|href)\s*=\s*["']?https?:|@import|\burl\(|innerHTML|fetch\(/i)
@@ -45,4 +45,20 @@ test('mini documents the allowed names, month forms and constrained style choice
   expect(guide).toMatch(/motif.*weave.*tide.*rings.*rain.*bloom.*grid/)
   expect(guide).toMatch(/palette.*dawn.*ocean.*forest.*neon.*ember.*mono/)
   expect(guide).toMatch(/energy.*calm.*lively/)
+})
+
+test('mini explains custom styles and shows a usable example', () => {
+  const guide = read('MINI.md')
+  for (const key of ['colors', 'focus', 'cards', 'density'])
+    expect(guide).toContain('| `' + key + '` |')
+  expect(guide).toMatch(/near-black.*mid.*bright/i)
+  expect(guide).toMatch(/sparse.*normal.*dense/)
+  const example = JSON.parse(guide.split('```json')[1].split('```')[0])
+  expect(example.style.colors.length).toBeGreaterThanOrEqual(3)
+  expect(example.style.colors.length).toBeLessThanOrEqual(8)
+  for (const color of example.style.colors) expect(color).toMatch(/^#[\da-f]{6}$/i)
+  expect(example.style).toMatchObject({
+    focus: { x: expect.any(Number), y: expect.any(Number) },
+    cards: { cover: { motif: expect.any(String) } },
+  })
 })

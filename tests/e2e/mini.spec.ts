@@ -568,3 +568,156 @@ test('palettes and energy change the art, malformed styles restore the defaults'
     { ...defaults, motif: 'rain', energy: 'fast' },
   ]) expect(await render(style)).toBe(original)
 })
+
+test.describe('custom style', () => {
+  test.use({ reducedMotion: 'reduce', viewport: { width: 540, height: 540 } })
+
+  test('valid custom colors replace the palette in pixels, invalid entries drop out', async ({ page }) => {
+    const mono = { ...defaults, palette: 'mono' }
+    const render = async (colors?: unknown) => {
+      await pasteStory(page, { ...year, style: { ...mono, colors } })
+      return hash(page)
+    }
+    const original = await render()
+    const colors = ['#FF0000', '#00ff00', '#00FfFf']
+    const custom = await render(colors)
+    const hues = await page.locator('canvas').evaluate(element => {
+      const canvas = element as HTMLCanvasElement
+      const { width, height } = canvas
+      const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
+      const counts = [0, 0, 0, 0]
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2]
+        // Ignore faint antialiased edges. Allow rounding over the near-black canvas.
+        if (Math.max(r, g, b) < 70) continue
+        if (g < 16 && b < 16) counts[0]++
+        else if (r < 16 && b < 16) counts[1]++
+        else if (r < 16 && Math.abs(g - b) < 4) counts[2]++
+        else counts[3]++
+      }
+      return counts
+    })
+    expect(hues.slice(0, 3).every(n => n > 100)).toBe(true)
+    expect(hues[3]).toBe(0)
+    expect(await render([null, 'red', '#fff', ['#abcdef'], '#00000000', ...colors])).toBe(custom)
+    expect(await render(['#12345g', ...colors.slice(1)])).toBe(original)
+    expect(await render(Array(8).fill('#ff0000'))).not.toBe(original)
+    expect(await render(Array(9).fill('#ff0000'))).toBe(original)
+  })
+
+  test('dark colors retain their hue and reach relative luminance 0.12', async ({ page }) => {
+    await pasteStory(page, { ...year, style: { colors: ['#000000', '#080000', '#0000ff', '#222222', '#0000ff'] } })
+    const inks = await page.locator('#track i').evaluateAll(nodes =>
+      nodes.slice(0, 3).map(n => getComputedStyle(n).color.match(/\d+/g)!.map(Number)))
+    const luminance = (ink: number[]) => {
+      const [r, g, b] = ink.map(n => n / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+      return .2126 * r + .7152 * g + .0722 * b
+    }
+    for (const ink of inks) expect(luminance(ink)).toBeGreaterThanOrEqual(.12)
+    const headings = await page.locator('aside b').evaluateAll(nodes =>
+      nodes.map(n => getComputedStyle(n).color.match(/\d+/g)!.map(Number)))
+    for (const color of headings)
+      expect((luminance(color) + .05) / (luminance([22, 21, 20]) + .05)).toBeGreaterThanOrEqual(4.5)
+    expect(new Set(inks[0]).size).toBe(1)
+    expect(inks[1][0]).toBeGreaterThan(inks[1][1])
+    expect(inks[2][2]).toBeGreaterThan(inks[2][0])
+  })
+
+  test('focus moves the bright ring and clamps to the canvas', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 1080 })
+    const rings = { ...defaults, motif: 'rings', colors: Array(3).fill('#ffffff') }
+    const render = async (x: number, y: number) => {
+      await pasteStory(page, { ...year, style: { ...rings, focus: { x, y } } })
+      return hash(page)
+    }
+    // The first bright ring in the resolved frame has a radius of about 153 pixels.
+    for (const [x, y] of [[.25, 1 / 3], [.75, 2 / 3]]) {
+      await render(x, y)
+      const contrast = await page.locator('canvas').evaluate((element, [x, y]) => {
+        const canvas = element as HTMLCanvasElement
+        const { data } = canvas.getContext('2d')!.getImageData(x * 1080 - 200, y * 1080 - 200, 400, 400)
+        const light = [0, 0], area = [0, 0]
+        for (let i = 0; i < data.length / 4; i++) {
+          const radius = Math.hypot(i % 400 - 200, Math.floor(i / 400) - 200)
+          const band = Math.abs(radius - 153) < 20 ? 0 : Math.abs(radius - 60) < 20 ? 1 : -1
+          if (band < 0) continue
+          light[band] += data[i * 4] - 13
+          area[band]++
+        }
+        return (light[0] / area[0]) / (light[1] / area[1])
+      }, [x, y])
+      expect(contrast).toBeGreaterThan(2)
+    }
+    expect(await render(-2, 4)).toBe(await render(0, 1))
+    // With identical inks, repeated text still varies by its seeded position.
+    await pasteStory(page, { ...year, rapidFire: ['Seed', 'Seed'], style: { ...rings, focus: { x: .5, y: .5 } } })
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight')
+    const first = await hash(page)
+    await page.keyboard.press('ArrowRight')
+    expect(await hash(page)).not.toBe(first)
+  })
+
+  test('card overrides affect only the requested kinds and inherit other settings', async ({ page }) => {
+    const base = { ...defaults, palette: 'ocean', focus: { x: .6, y: .4 } }
+    const changed = { motif: 'bloom', energy: 'calm', focus: { x: .2, y: .7 } }
+    const frames = async (style: object) => {
+      await pasteStory(page, { ...year, style })
+      const result = [await hash(page)]
+      while (await page.locator('#next').isEnabled()) {
+        await page.keyboard.press('ArrowRight')
+        result.push(await hash(page))
+      }
+      return result
+    }
+    const original = await frames(base)
+    const all = await frames({ ...base, ...changed })
+    const motif = await frames({ ...base, motif: 'rings' })
+    const cards = { cover: changed, theme: { motif: 'rings', extra: 1 }, summary: changed, unknown: changed }
+    const mixed = await frames({ ...base, cards })
+    expect(mixed).toEqual([all[0], ...original.slice(1, 3), ...motif.slice(3, 6), ...original.slice(6, 9), all[9]])
+    expect(mixed[0]).not.toBe(original[0])
+    expect(mixed[3]).not.toBe(original[3])
+    const others = await frames({ ...base, cards: { title: changed, era: changed, rapid: changed } })
+    expect(others).toEqual([original[0], ...all.slice(1, 3), ...original.slice(3, 6), ...all.slice(6, 9), original[9]])
+  })
+
+  test('density changes the number of visible glyphs', async ({ page }) => {
+    await page.addInitScript(() => {
+      const paint = CanvasRenderingContext2D.prototype.fillText
+      CanvasRenderingContext2D.prototype.fillText = function (...args) {
+        if (this.canvas.isConnected && args[0].trim())
+          this.canvas.dataset.count = String(Number(this.canvas.dataset.count ?? 0) + 1)
+        paint.apply(this, args)
+      }
+    })
+    const count = async (density?: string) => {
+      await pasteStory(page, { ...year, style: { density } })
+      return Number(await page.locator('canvas').getAttribute('data-count'))
+    }
+    const normal = await count('normal')
+    expect(await count()).toBe(normal)
+    expect(await count('sparse')).toBeLessThan(normal)
+    expect(await count('dense')).toBeGreaterThan(normal)
+  })
+
+  test('garbage values never throw or override valid settings', async ({ page }) => {
+    const errors: Error[] = []
+    page.on('pageerror', error => errors.push(error))
+    const base = { ...defaults, motif: 'tide', palette: 'forest' }
+    await pasteStory(page, { ...year, style: base })
+    const expected = await hash(page)
+    for (const bad of [null, 1, 'constructor', ['rings'], { toString: null }, { x: '1', y: .2 }]) {
+      const cover = { motif: bad, energy: bad, focus: bad }
+      const style = { ...base, focus: bad, colors: [bad, bad, bad], density: bad, cards: { cover } }
+      await pasteStory(page, { ...year, style })
+      expect(await hash(page)).toBe(expected)
+    }
+    await pasteStory(page)
+    const fallback = await hash(page)
+    for (const style of [42, ['bloom'], { toString: null }, { colors: {}, cards: 42, density: ['dense'] }]) {
+      await pasteStory(page, { ...year, style })
+      expect(await hash(page)).toBe(fallback)
+    }
+    expect(errors).toEqual([])
+  })
+})

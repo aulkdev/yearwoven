@@ -131,6 +131,22 @@ const palettes = {
   mono: '#878787 #9a9a9a #ababab #bbbbbb #cccccc #dddddd #eeeeee #ffffff'
 }
 let colors
+const ink = i => colors[(i % colors.length + colors.length) % colors.length]
+const linear = v => v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4
+
+function lift(hex, minimum) {
+  const base = hex.slice(1).match(/../g).map(v => parseInt(v, 16))
+  const peak = Math.max(...base)
+  // Preserve hue by scaling to full intensity, then mixing with white.
+  for (let level = peak; level < 510; level++) {
+    const rgb = base.map(v => Math.round(!peak ? level : level <= 255
+      ? v * level / peak : v + (255 - v) * (level - 255) / 255))
+    const [r, g, b] = rgb.map(linear)
+    if (.2126 * r + .7152 * g + .0722 * b >= minimum) return 'rgb(' + rgb + ')'
+  }
+  return '#fff' // Fully mixed with white at level 510.
+}
+
 const final = canvas.cloneNode()
 const ramp = ' ·:;+=*#%@'
 const noise = ramp.slice(1) + '<>/\\|{}[]~^'
@@ -161,21 +177,23 @@ const fields = {
 
 const heat = (glow, now) => glow.power * (1 - (now - glow.at) / 750)
 
-function field(target, scale, card, index, sample, energy) {
+function field(target, scale, card, index, sample, energy, focus, threshold) {
   const ctx = target.getContext('2d')
   const width = target.width / scale, height = target.height / scale
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.font = 'bold 20px monospace'
   let seed = index + 1
   for (const char of card.join('|')) seed = Math.imul(seed ^ char.codePointAt(0), 16777619) >>> 0
-  const cx = width * (.5 + .24 * sin(seed))
-  const cy = height * (.5 + .24 * cos(seed))
+  const clamp = n => Math.min(1, Math.max(0, n))
+  const centre = (n, offset) => focus ? clamp(clamp(n) + .025 * offset) : .5 + .24 * offset
+  const cx = width * centre(focus?.x, sin(seed))
+  const cy = height * centre(focus?.y, cos(seed))
   const cells = []
   for (let x = 0; x < width; x += 15) {
     for (let y = 16; y < height; y += 20) {
       const u = (x - cx) / 15, v = (y - cy) / 20
       const band = sample === fields.weave ? v + 4 * sin(u / 8) : hypot(u, v) / 3
-      const color = colors[(seed + floor(band)) & 7]
+      const color = ink(seed + floor(band))
       cells.push({ x, y, u, v, color, delay: abs(sin(seed + x * 7 + y) * 1e5) % 13 })
     }
   }
@@ -187,10 +205,11 @@ function field(target, scale, card, index, sample, energy) {
       const local = ms / arrival * 14 - c.delay
       if (local < 0) continue
       const density = sample(c.u, c.v, t)
+      if (local >= 1 && density < threshold) continue
       ctx.globalAlpha = .52 + energy * .1 * sin(t + c.v / 4)
       ctx.fillStyle = c.color
       const glyph = local < 1 ? noise[floor((local + c.delay * 7) * 13) % noise.length]
-        : ramp[Math.round(9 * density)]
+        : ramp[Math.max(1, Math.round(9 * density))]
       ctx.fillText(glyph, c.x, c.y)
     }
     // Add light independently of the glyphs already on screen.
@@ -217,13 +236,21 @@ const separator = ' · '
 const text = value => String(value ?? '').trim()
 
 function start({year, title, eras, themes, rapidFire, signoff, style}) {
-  const valid = style && Object.keys(style).length === 3
-    && Object.keys(fields).includes(style.motif)
-    && Object.keys(palettes).includes(style.palette)
-    && ['calm', 'lively'].includes(style.energy)
-  const sample = valid ? fields[style.motif] : fields.weave
-  const energy = valid && style.energy === 'calm' ? .4 : 1
-  colors = palettes[valid ? style.palette : 'dawn'].split(' ')
+  const motif = m => Object.keys(fields).includes(m)
+  const energy = e => ['calm', 'lively'].includes(e)
+  const focus = f => Number.isFinite(f?.x) && Number.isFinite(f?.y)
+  const extras = ['colors', 'focus', 'cards', 'density']
+  const keys = Object.keys(style ?? {})
+  // Legacy styles require the complete trio. New settings can stand alone.
+  const legacy = motif(style?.motif) && Object.keys(palettes).includes(style.palette) && energy(style.energy)
+  const allowed = [...extras, 'motif', 'palette', 'energy']
+  if (!keys.every(k => allowed.includes(k)) || !(legacy || keys.some(k => extras.includes(k)))) style = {}
+  const custom = Array.isArray(style.colors)
+    ? style.colors.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) : []
+  const palette = Object.keys(palettes).includes(style.palette) ? style.palette : 'dawn'
+  const useCustom = custom.length >= 3 && custom.length <= 8
+  colors = useCustom ? custom.map(c => lift(c, .12)) : palettes[palette].split(' ')
+  const threshold = style.density === 'sparse' ? .25 : style.density === 'dense' ? .005 : 1 / 18
   const article = find('article')
   const tiles = article.querySelectorAll('aside')
   tiles.forEach((tile, i) => {
@@ -232,7 +259,8 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
       span.textContent = text(item.label)
       tile.append(span)
     }
-    tile.querySelector('b').style.color = colors[i * 3 + 1]
+    const slot = (i * 3 + 1) % colors.length
+    tile.querySelector('b').style.color = useCustom ? lift(custom[slot], .22) : colors[slot]
   })
   const cards = [
     ['My year with AI', String(year), 'Tap to turn the page', title.name],
@@ -243,13 +271,21 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
     [year + ' · My year with AI', title.name, signoff, ...eras.map(e => e.label), ...themes.map(t => t.label)]
   ].map(card => card.map(text))
   const end = cards.length - 1
-  const render = (target, scale, i) => field(target, scale, cards[i], i, sample, energy)
+  const kinds = ['cover', 'title', ...eras.map(() => 'era'), ...themes.map(() => 'theme'),
+    ...rapidFire.map(() => 'rapid'), 'summary']
+  function render(target, scale, i) {
+    const card = style.cards?.[kinds[i]] ?? {}
+    const name = motif(card.motif) ? card.motif : motif(style.motif) ? style.motif : 'weave'
+    const speed = energy(card.energy) ? card.energy : style.energy
+    const point = focus(card.focus) ? card.focus : focus(style.focus) ? style.focus : null
+    return field(target, scale, cards[i], i, fields[name], speed === 'calm' ? .4 : 1, point, threshold)
+  }
   render(final, 1, end)(arrival)
   find('section').hidden = true
   find('main').hidden = find('nav').hidden = false
   const bars = cards.map((_, i) => {
     const bar = document.createElement('i')
-    bar.style.color = colors[i % 8]
+    bar.style.color = ink(i)
     return find('#track').appendChild(bar)
   })
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -462,7 +498,7 @@ find('#save').onclick = () => {
     const x = 290 + i * 500
     tile(x - 240, 380, 480, 370)
     print([...panel.querySelectorAll('span')].map(s => s.textContent), x, 600, 430, 38, 6)
-    ctx.fillStyle = colors[i * 3 + 1]
+    ctx.fillStyle = panel.querySelector('b').style.color
     print(panel.querySelector('b').textContent, x, 435, 430, 36)
   })
   tile(50, 970, 980, 60)
