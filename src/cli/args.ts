@@ -1,12 +1,16 @@
 export const usage = `Usage:
-  yearwoven
+  yearwoven  (collect, then build --open)
   yearwoven collect [--year 2026] [--out <file>] [--claude-dir <p>] [--codex-dir <p>] [--git-email <e>]… [--import <zip|json>]… [--no-git]
   yearwoven merge <stats…> [--out <file>]
   yearwoven digest [--profile cli|web] [--out <file>]
   yearwoven apply <enrichment.json> [--stats <file>] [--out <file>]
-  yearwoven build [--yearbook <file> | --stats <file>] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]`
+  yearwoven build [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
+    Repeat --stats or separate files with commas. Defaults to this year's collect file.
+    Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`
 
 export class UsageError extends Error {}
+
+export const buildDefaults = { host: '127.0.0.1', port: 4173 }
 
 const options = {
   collect: ['--year', '--out', '--claude-dir', '--codex-dir', '--git-email', '--import', '--no-git'],
@@ -34,7 +38,7 @@ export function parseArgs(argv: string[]) {
       continue
     }
     if (!allowed.includes(flag)) throw new UsageError('Unknown flag: ' + flag)
-    if (flags.has(flag) && flag !== '--git-email' && flag !== '--import')
+    if (flags.has(flag) && flag !== '--git-email' && flag !== '--import' && !(command === 'build' && flag === '--stats'))
       throw new UsageError('Duplicate flag: ' + flag)
     if (flag === '--no-git' || flag === '--open') {
       flags.set(flag, [])
@@ -72,14 +76,15 @@ export function parseArgs(argv: string[]) {
       return { command, out, enrichment: files[0], stats: get('--stats') } as const
     case 'build': {
       const yearbook = get('--yearbook')
-      const stats = get('--stats')
-      if (yearbook && stats) throw new UsageError('Choose either --yearbook or --stats')
-      const port = get('--port') ?? '4173'
+      const stats = (flags.get('--stats') ?? []).flatMap(value => value.split(','))
+      if (stats.includes('')) throw new UsageError('Expected a file for --stats')
+      if (yearbook && stats.length) throw new UsageError('Choose either --yearbook or --stats')
+      const port = get('--port') ?? String(buildDefaults.port)
       if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
         throw new UsageError('Expected a port from 1 to 65535')
       return {
         command, out, yearbook, stats, open: flags.has('--open'),
-        host: get('--host') ?? '127.0.0.1', port: Number(port),
+        host: get('--host') ?? buildDefaults.host, port: Number(port),
       } as const
     }
   }

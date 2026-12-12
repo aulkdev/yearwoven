@@ -4,7 +4,7 @@ import { readStatsFile } from '../core/stats-file.js'
 import type { Args } from './args.js'
 import { saveStats } from './paths.js'
 
-async function readInput(path: string) {
+export async function readStatsInput(path: string) {
   try {
     return await readStatsFile(path)
   } catch (error) {
@@ -15,7 +15,7 @@ async function readInput(path: string) {
 }
 
 export async function merge(args: Extract<Args, { command: 'merge' }>) {
-  const files = await Promise.all(args.files.map(readInput))
+  const files = await Promise.all(args.files.map(readStatsInput))
   const raw = mergeStatsFiles(files)
   await saveStats(raw, args.out, 'merge')
   const { sessions, agentRuns } = countSessions(raw)

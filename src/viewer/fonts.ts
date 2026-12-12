@@ -7,10 +7,12 @@ type Sources = Record<keyof typeof fontDescriptors, ArrayBuffer | URL | string>
 
 let headlineFace: FontFace | undefined
 
-export async function loadFonts(sources: Sources = {
-  bricolage: new URL('./fonts/bricolage/BricolageGrotesque.woff2', import.meta.url),
-  geist: new URL('./fonts/geist/GeistMono.woff2', import.meta.url),
-}): Promise<void> {
+export async function loadFonts(sources?: Sources): Promise<void> {
+  if (!sources && headlineFace) return
+  sources ??= {
+    bricolage: new URL('./fonts/bricolage/BricolageGrotesque.woff2', import.meta.url),
+    geist: new URL('./fonts/geist/GeistMono.woff2', import.meta.url),
+  }
   const faces = await Promise.all((['bricolage', 'geist'] as const).map(key => {
     const { family, descriptors } = fontDescriptors[key]
     const source = sources[key]

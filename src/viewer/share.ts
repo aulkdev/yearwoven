@@ -66,7 +66,8 @@ export async function shareImages(dialog: HTMLDialogElement, year: number, cards
       label.append(thumb, box, vm.texts.heading + suffix)
       previews.append(label)
     }
-  } catch {
+  } catch (error) {
+    console.error('Could not load previews', error)
     status.textContent = 'Could not load previews. Reopen to retry.'
     return
   }
@@ -93,8 +94,9 @@ export async function shareImages(dialog: HTMLDialogElement, year: number, cards
       if (!active()) return
       save(blob, single ? pngName(year, vm) : `yearwoven-${year}.zip`)
       update()
-    } catch {
+    } catch (error) {
       if (!active()) return
+      console.error('Could not save images', error)
       status.textContent = 'Save failed. Retry.'
       download.disabled = false
     } finally {

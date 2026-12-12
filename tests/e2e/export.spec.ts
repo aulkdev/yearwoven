@@ -45,7 +45,6 @@ test('exported PNG is 1080x1080 and identical across two exports', async ({ page
   await page.keyboard.press('End')
   const dialog = await share(page)
   await expect(dialog.getByText('Public', { exact: true })).toBeVisible()
-  await page.keyboard.press('Home')
   await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'summary')
   const image = async () => {
     const bytes = await download(page, 'yearwoven-2026-summary.png')

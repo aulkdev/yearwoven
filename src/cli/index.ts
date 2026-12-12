@@ -1,4 +1,5 @@
-import { parseArgs, usage, UsageError } from './args.js'
+import { buildDefaults, parseArgs, usage, UsageError } from './args.js'
+import { build } from './build.js'
 import { collect } from './collect.js'
 import { merge } from './merge.js'
 
@@ -8,13 +9,17 @@ async function main(argv: string[]) {
     case 'help':
       console.log(usage)
       return 0
-    case 'collect':
+    case 'collect': {
       if (args.imports.length) {
         console.error('imports arrive in a later version')
         return 2
       }
-      await collect(args)
-      if (args.thenBuild) console.error('yearwoven build: not implemented yet')
+      const path = await collect(args)
+      if (args.thenBuild) await build({ ...buildDefaults, stats: [path], open: true })
+      return 0
+    }
+    case 'build':
+      await build(args)
       return 0
     case 'merge':
       await merge(args)

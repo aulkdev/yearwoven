@@ -111,11 +111,9 @@ test('merge two files → one file; derive works', async () => {
   expect(merged.raw.warnings.join(' ')).not.toMatch(/\] \[/)
 })
 
-test('bare invocation collects with clock and machine defaults before the build note', async () => {
+test('collect with no flags uses clock and machine defaults', async () => {
   const year = new Date().getFullYear()
-  const { status, stderr } = cli()
-  expect(status).toBe(0)
-  expect(stderr).toContain('yearwoven build: not implemented yet')
+  expect(cli('collect').status).toBe(0)
   const dir = join(home, 'yearwoven', String(year))
   const [name] = await readdir(dir)
   expect(name).toMatch(/^stats\.[a-f0-9]{8}\.json$/)
@@ -147,8 +145,6 @@ test('future commands and repeatable imports report their specific usage errors'
   for (const args of [
     ['digest', '--profile', 'web', '--out', 'd'], ['digest', '--profile', 'cli'],
     ['apply', 'e', '--stats', 's', '--out', 'y'],
-    ['build', '--yearbook', 'y', '--out', 'dir', '--open', '--host', '127.0.0.1', '--port', '4173'],
-    ['build', '--stats', 's'],
   ]) {
     expect(cli(...args)).toEqual({ status: 2, stderr: 'yearwoven ' + args[0] + ': not implemented yet\n' })
   }

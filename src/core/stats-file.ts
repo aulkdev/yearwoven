@@ -12,8 +12,12 @@ export interface StatsFile {
   raw: RawAggregates
 }
 
+export function machineId() {
+  return createHash('sha256').update(hostname()).digest('hex').slice(0, 8)
+}
+
 export function createStatsFile(raw: RawAggregates, tool: string): StatsFile {
-  const machine = createHash('sha256').update(hostname()).digest('hex').slice(0, 8)
+  const machine = machineId()
   return { kind: 'yearwoven.stats', schemaVersion: 1, tool, machine, generatedAt: new Date().toISOString(), raw }
 }
 
