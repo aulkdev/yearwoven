@@ -62,3 +62,33 @@ test.each(['Authorization: Basic YWJjOg==', 'Authorization: Bearer abc1234', '--
     expect(scrub('Check ' + value)).toMatch(/^Check .*«redacted»$/)
     expect(scrub('Check ' + value)).not.toMatch(/Doe|YWJj|abc1234|short word/)
   })
+
+test.each(['mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'tool -p src/components'])('keeps %s', command => {
+  expect(scrub(command)).toBe(command)
+})
+
+test('keeps prose and relative paths after a home path', () => {
+  expect(scrub('/home/' + 'someone/docs then edit src/x')).toBe('«redacted» then edit src/x')
+  expect(scrub('C:\\Users\\Jane\\docs and /tmp/data remain')).toBe('«redacted» and «redacted» remain')
+})
+
+test('keeps prose after split home paths without exposing names', () => {
+  expect(scrub('/Users/' + 'Jane Mary Doe/Private then edit src/x')).toBe('«redacted» then edit src/x')
+  expect(scrub('/Users/' + 'Jane Doe/Work Files/ClientApp and /tmp/data remain')).toBe('«redacted» and «redacted» remain')
+})
+
+test('keeps Pass status prose', () => {
+  expect(scrub('Pass: tests completed')).toBe('Pass: tests completed')
+  expect(scrub('Pass: build succeeded')).toBe('Pass: build succeeded')
+})
+
+test('separates ISO dates from counts and phone numbers', () => {
+  expect(scrub('2026-12-12 42 commits')).toBe('2026-12-12 42 commits')
+  expect(scrub('2026-12-12 415-555-0101')).toBe('2026-12-12 «redacted»')
+})
+
+test.each(['-p abc1234', '-p S!mple', '-p "two words"', '--password plain'])(
+  'keeps credentials private in %s', value => expect(scrub(value)).toBe('«redacted»'))
+
+test.each(['Pass: hunter2', 'Pass: plain', 'Pass: test', 'pass=plain', 'password: plain'])(
+  'keeps assignment values private in %s', value => expect(scrub(value)).toMatch(/[:=] ?«redacted»$/))

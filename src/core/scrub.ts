@@ -6,8 +6,12 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '
 // Single-segment slash commands are common in prompts. A bare slash
 // needs a known root or a second segment to distinguish an absolute path.
 const pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/
+// A spaced path can continue with Doe/Work or Mary Doe/Work. Require the
+// slash in the next word or after name parts, not anywhere else on the line.
+const homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+/gi
+const homeContinuation = /(?:[ \t]+(?:\p{Lu}[\p{L}.-]*[ \t]+)*[^\s\\/"']+[\\/][^\s"']*)+/uy
 const ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi
-const phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g
+const phone = /(\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g
 const longToken = /[\w+/-]{32,}={0,2}/g
 const assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi
 
@@ -29,11 +33,12 @@ function looksLikeToken(value: string) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value)
 }
 
+const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|(-p)(?=\s+\S{4,}))\s+("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
-  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
-  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
-  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
+  credentialFlag,
+  homePath,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -64,9 +69,23 @@ export function createScrubber(options?: ScrubOptions) {
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
-        if (pattern === phone && match[1]) continue // ISO date before a time
+        if (pattern === phone && match[1]) continue // scan numbers after an ISO date separately
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue
         if (pattern === longToken && !looksLikeToken(match[0])) continue
+        if (pattern === credentialFlag && match[1]) {
+          // Keep ambiguous passwords private unless the argument looks like a relative path.
+          if (/^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue
+          if (/^[\w./-]+$/.test(match[2]) && /\bmkdir\s+$/i.test(text.slice(0, match.index))) continue
+        }
+        // A bare "Pass: test" could still be a password. Require status prose.
+        if (pattern === assignment &&
+          /^pass:\s+(?:tests?|checks?|build|lint|typecheck)\s+\p{L}/iu.test(text.slice(match.index))) continue
+        if (pattern === homePath) {
+          homeContinuation.lastIndex = homePath.lastIndex
+          if (!homeContinuation.test(text)) continue
+          ranges.push({ start: match.index, end: homeContinuation.lastIndex })
+          continue
+        }
         const start = match.index + (pattern === assignment ? match[1].length : 0)
         ranges.push({ start, end: match.index + match[0].length })
       }

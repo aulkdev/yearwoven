@@ -9,19 +9,22 @@ import { git, gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
-export async function identities() {
+export async function identities(repos: Iterable<string> = []) {
   const redact = [userInfo().username]
-  for (const key of ['user.name', 'user.email']) {
-    try {
-      const stdout = await git(['config', '--get-all', key])
-      redact.push(...stdout.trim().split(/\r?\n/))
-    } catch (error) {
-      // Git exits 1 for an unset key. Don't print diagnostics containing identity values.
-      if (!(error instanceof Error && 'code' in error && error.code === 1))
-        console.error('Could not read Git ' + key + ' for redaction')
+  for (const repo of [undefined, ...repos]) {
+    const dir = repo ? ['--git-dir', repo] : []
+    for (const key of ['user.name', 'user.email']) {
+      try {
+        const stdout = await git([...dir, 'config', '--get-all', key])
+        redact.push(...stdout.trim().split(/\r?\n/))
+      } catch (error) {
+        // Git exits 1 for an unset key. Don't print diagnostics containing identity values.
+        if (!(error instanceof Error && 'code' in error && error.code === 1))
+          console.error('Could not read Git ' + key + ' for redaction')
+      }
     }
   }
-  return redact
+  return [...new Set(redact)]
 }
 
 export async function saveDigest(file: Digest, out?: string) {
@@ -53,7 +56,7 @@ export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.c
     yield* codexEvents(codexDir, opts('codex'))
     if (roots) yield* gitEvents(roots, [], opts('claude-code'))
   }
-  const file = await buildDigest(events(), year, { year, coverage, redact: await identities() })
+  const file = await buildDigest(events(), year, { year, coverage, redact: await identities(roots?.repos.keys()) })
   if (warnings) console.error('Source warnings: ' + warnings)
   await saveDigest(file, out)
 }

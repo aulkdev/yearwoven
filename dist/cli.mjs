@@ -2208,8 +2208,10 @@ async function writePrivate(path, text2) {
 var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
+var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+/gi;
+var homeContinuation = new RegExp(`(?:[ \\t]+(?:\\p{Lu}[\\p{L}.-]*[ \\t]+)*[^\\s\\\\/"']+[\\\\/][^\\s"']*)+`, "uy");
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
-var phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
+var phone = /(\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
 var longToken = /[\w+/-]{32,}={0,2}/g;
 var assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi;
 function looksLikeAddress(value) {
@@ -2224,11 +2226,11 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|(-p)(?=\s+\S{4,}))\s+("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
-  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
-  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
-  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
+  credentialFlag,
+  homePath,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -2261,6 +2263,17 @@ function createScrubber(options2) {
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
+        if (pattern === credentialFlag && match[1]) {
+          if (/^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue;
+          if (/^[\w./-]+$/.test(match[2]) && /\bmkdir\s+$/i.test(text2.slice(0, match.index))) continue;
+        }
+        if (pattern === assignment && new RegExp("^pass:\\s+(?:tests?|checks?|build|lint|typecheck)\\s+\\p{L}", "iu").test(text2.slice(match.index))) continue;
+        if (pattern === homePath) {
+          homeContinuation.lastIndex = homePath.lastIndex;
+          if (!homeContinuation.test(text2)) continue;
+          ranges.push({ start: match.index, end: homeContinuation.lastIndex });
+          continue;
+        }
         const start = match.index + (pattern === assignment ? match[1].length : 0);
         ranges.push({ start, end: match.index + match[0].length });
       }
@@ -2982,18 +2995,21 @@ async function saveStats(raw, out, command, machines) {
 }
 
 // src/cli/digest.ts
-async function identities() {
+async function identities(repos = []) {
   const redact = [userInfo().username];
-  for (const key2 of ["user.name", "user.email"]) {
-    try {
-      const stdout = await git(["config", "--get-all", key2]);
-      redact.push(...stdout.trim().split(/\r?\n/));
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === 1))
-        console.error("Could not read Git " + key2 + " for redaction");
+  for (const repo of [void 0, ...repos]) {
+    const dir = repo ? ["--git-dir", repo] : [];
+    for (const key2 of ["user.name", "user.email"]) {
+      try {
+        const stdout = await git([...dir, "config", "--get-all", key2]);
+        redact.push(...stdout.trim().split(/\r?\n/));
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === 1))
+          console.error("Could not read Git " + key2 + " for redaction");
+      }
     }
   }
-  return redact;
+  return [...new Set(redact)];
 }
 async function saveDigest(file, out) {
   const path = out ?? join4(outputDir(file.year), "digest.json");
@@ -3034,7 +3050,7 @@ async function digest({
     yield* codexEvents(codexDir, opts("codex"));
     if (roots) yield* gitEvents(roots, [], opts("claude-code"));
   }
-  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities() });
+  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities(roots?.repos.keys()) });
   if (warnings) console.error("Source warnings: " + warnings);
   await saveDigest(file, out);
 }

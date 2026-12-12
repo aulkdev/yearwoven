@@ -349,3 +349,21 @@ test('the CLI rejects retired import flags on every former entry point', () => {
   for (const args of [['collect'], ['digest'], ['apply', 'a.json']])
     expect(() => parseArgs([...args, '--import', 'a.zip'])).toThrow(/Unknown flag/)
 })
+
+test('digest redacts the identity of a discovered repository', async () => {
+  const repo = join(home, 'identity-repo')
+  const dir = join(home, 'identity-logs')
+  await mkdir(join(dir, 'projects'), { recursive: true })
+  const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }
+  execFileSync('git', ['init', '-q', repo], { env })
+  execFileSync('git', ['-C', repo, 'config', 'user.name', 'Local Author'], { env })
+  await writeFile(join(dir, 'projects/one.jsonl'), JSON.stringify({
+    type: 'user', sessionId: 'one', cwd: repo, timestamp: '2026-06-01T12:00:00Z',
+    message: { content: 'Review changes by Local Author today' },
+  }))
+  const result = cli('digest', '--year', '2026', '--claude-dir', dir, '--out', 'identity.json')
+  expect(result.status).toBe(0)
+  const json = await readFile(join(home, 'identity.json'), 'utf8')
+  expect(json).toContain('Review changes by «redacted» today')
+  expect(json + result.stderr).not.toContain('Local Author')
+})
