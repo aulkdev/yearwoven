@@ -1,4 +1,4 @@
-import type { Stats } from './types.js'
+import type { SourceId, Stats } from './types.js'
 
 const normal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 })
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact' })
@@ -57,6 +57,8 @@ const moves = new Map([
   ['other', 'other tools'], ['MCP tool', 'using connected tools'],
 ])
 
+const sourceNames = { 'claude-code': 'Claude Code', codex: 'Codex', 'claude-web': 'Claude', chatgpt: 'ChatGPT' }
+
 const modelNames = new Map([
   ['claude-opus', 'Claude Opus'], ['claude-sonnet', 'Claude Sonnet'],
   ['claude-haiku', 'Claude Haiku'], ['claude-fable', 'Claude Fable'],
@@ -70,6 +72,13 @@ export const copy = {
   built: 'What you built', explored: 'What you explored', bigOne: 'The big one', rapidFire: 'Rapid fire',
   crew: 'Your crew', fuel: 'Fuel', growth: 'How you grew', badges: 'Badges', title: 'Your title',
   summary: 'Your year in review',
+  yourTop: 'Your busiest times', topMoves: 'Your top moves', topModels: 'Your top models',
+  topProjects: 'Your top projects', topTopics: 'Your top topics',
+  share: (source: SourceId, share: number) => sourceNames[source] + ' ' + Math.round(share * 100) + '%',
+  moveLabel: (category: string) => moves.get(category) ?? 'other tools',
+  months: 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '),
+  weekdays: 'Sun Mon Tue Wed Thu Fri Sat'.split(' '),
+  hour: (h: number) => clockHour(h) + ':00',
   emoji: '✨', model: (family: string) => modelNames.get(family) ?? 'Other', category: 'Other interests', mcp: 'MCP tool',
   era: (i: number) => `Chapter ${number(i + 1)}`,
   localTopics: "Topics counted on this machine's data",
@@ -96,11 +105,12 @@ export const copy = {
     return `You kept one session going for ${number(amount)} ${unit}${amount === 1 ? '' : 's'}.`
   },
   tokens: (n: number) => `${number(n)} tokens`,
-  cost: ({ usd }: Stats['cost']) => {
+  cost: ({ usd }: Stats['cost']): string => `≈ ${copy.price(usd)} of compute at API list prices`,
+  price: (usd: number) => {
     const price = new Intl.NumberFormat('en-US', {
       style: 'currency', currency: 'USD', maximumFractionDigits: usd >= 100 ? 0 : 2,
     }).format(usd)
-    return `≈ ${price} of compute at API list prices`
+    return price
   },
   growthLine: (s: Stats) => {
     const { early, late } = s.growth.sessionMinutes
@@ -115,4 +125,9 @@ export const copy = {
   why: (s: Stats): string => s.hours.some(Boolean)
     ? `Your busiest stretch was ${copy.peak(s.peakHours)}.`
     : `You showed up on ${number(s.activeDays)} days.`,
+}
+
+export function personaParts(text: string) {
+  const [persona, edition] = text.split(/ (?=\(Claude \+ Codex edition\)$)/)
+  return { persona, edition: edition?.slice(1, -1) }
 }

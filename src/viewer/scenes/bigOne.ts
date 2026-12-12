@@ -1,7 +1,7 @@
 import { defineScene } from '../type.js'
 
 export const bigOne = defineScene({
-  id: 'bigOne', art: 'fingerprint', intro: 'sweep', holdMs: 4500,
+  id: 'bigOne', art: 'fingerprint', intro: 'sweep',
   copy(vm) {
     const { line, biggest, session } = vm.texts
     const longest = vm.data.longestSession as { project?: string } | undefined

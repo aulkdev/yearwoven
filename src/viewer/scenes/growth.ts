@@ -2,7 +2,7 @@ import { defineScene } from '../type.js'
 import { barCenter, barInk } from '../woven/arts.js'
 
 export const growth = defineScene({
-  id: 'growth', art: 'bars', intro: 'roll', holdMs: 5000,
+  id: 'growth', art: 'bars', intro: 'roll',
   copy(vm) {
     return {
       headline: vm.texts.line, count: true,

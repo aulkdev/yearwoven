@@ -1,15 +1,14 @@
+import { copy } from '../../core/copy.js'
 import type { SourceId } from '../../core/types.js'
 import { defineScene } from '../type.js'
 import { barCenter, barInk } from '../woven/arts.js'
 
-const names = { 'claude-code': 'Claude Code', codex: 'Codex', 'claude-web': 'Claude', chatgpt: 'ChatGPT' }
-
 export const crew = defineScene({
-  id: 'crew', art: 'bars', intro: 'rise', holdMs: 4500,
+  id: 'crew', art: 'bars', intro: 'rise',
   copy(vm) {
     const sources = vm.data.sources as { source: SourceId; share: number }[]
     const models = vm.data.models as { name: string }[]
-    const rows = sources.map(s => names[s.source] + ' ' + Math.round(s.share * 100) + '%')
+    const rows = sources.map(s => copy.share(s.source, s.share))
     const inks = rows.map((_, i) => barInk(i, rows.length))
     return {
       headline: rows.length ? rows : models[0].name, inks, count: !!rows.length,

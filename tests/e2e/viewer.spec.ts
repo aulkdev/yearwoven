@@ -1,10 +1,11 @@
+import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { Yearbook } from '../../src/core/yearbook.js'
 
 declare global {
-  interface Window { drawn: string[]; widths: Set<string> }
+  interface Window { squareTest: typeof import('../../src/viewer/story.js'); drawn: string[]; widths: Set<string> }
 }
 
 async function openStory(page: Page, fixture = 'synthetic') {
@@ -22,13 +23,32 @@ async function openStory(page: Page, fixture = 'synthetic') {
   return url
 }
 
-const order = ['cover', 'showingUp', 'rhythm', 'eras', 'built', 'explored', 'bigOne',
-  'rapidFire', 'rapidFire', 'rapidFire', 'rapidFire', 'crew', 'fuel', 'growth', 'badges', 'title', 'summary']
+// Bundle the export entry independently until the export UI lands. Use the
+// viewer's already loaded fonts and the exact same embedded yearbook.
+async function squares(page: Page, mode: 'public' | 'reveal') {
+  const bundle = await build({ entryPoints: ['src/viewer/story.ts'], bundle: true, write: false,
+    format: 'iife', globalName: 'squareTest', logLevel: 'silent' })
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const results = await page.evaluate(mode => {
+    const { buildStory, loadYearbook, renderSquare } = window.squareTest
+    return buildStory(loadYearbook(), { mode, showCost: true, hiddenTopics: [], hiddenProjects: [] })
+      .map(({ scene, vm }) => {
+        const canvas = document.createElement('canvas')
+        renderSquare(scene, vm, canvas)
+        return [canvas.width, canvas.height]
+      })
+  }, mode)
+  expect(results).toEqual(order.map(() => [1080, 1080]))
+}
 
-async function walk(page: Page) {
+const order = ['cover', 'showingUp', 'rhythm', 'yourTop', 'eras', 'built', 'topTopics', 'bigOne',
+  'rapidFire', 'rapidFire', 'rapidFire', 'rapidFire', 'topModels', 'fuel', 'topMoves', 'growth', 'badges', 'title', 'summary']
+
+async function walk(page: Page, topicsHidden = false) {
+  const reveal = await page.locator('#reveal').getAttribute('aria-pressed') === 'true'
   for (const [i, id] of order.entries()) {
     if (i) await page.keyboard.press(i % 2 ? 'ArrowRight' : 'Space')
-    await expect(page.locator('canvas')).toHaveAttribute('data-scene', id)
+    await expect(page.locator('canvas')).toHaveAttribute('data-scene', reveal && id === 'built' ? 'topProjects' : topicsHidden && id === 'topTopics' ? 'explored' : id)
   }
 }
 
@@ -72,30 +92,38 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
   await openStory(page, 'planted')
   await walk(page)
   const output = await log()
-  for (const text of ['make yours · yearwoven', 'Your AI felt very appreciated.', 'Claude 60%', 'Tools/prompt',
+  await squares(page, 'public')
+  const square = await log()
+  expect(square).toContain('Your AI felt very appreciated.')
+  expect(square).toContain('Top model')
+  for (const text of ['make yours · yearwoven', 'Your AI felt very appreciated.', 'Claude Code 60%', 'Tools/prompt',
     'Most-used move: editing files · 417 times', '≈ $104 of compute at API list prices', '05:00–08:00'])
     expect(output).toContain(text)
   expect(output).not.toMatch(/lower-bound|as of|Reveal on/i)
   for (const term of ['acme-secret-client', 'PLANTED_TOPIC_XYZ', 'jane\u0040corp.com'])
-    expect(output.includes(term)).toBe(false)
+    expect((output + square).includes(term)).toBe(false)
   await page.getByRole('button', { name: 'Reveal' }).click()
   await expect(page.getByText('This view shows project names and specifics. Check before sharing.')).toBeVisible()
   await page.getByRole('button', { name: 'Continue' }).click()
   for (let i = 1; i < order.length; i++) await page.keyboard.press('ArrowLeft')
   const revealed = await log()
-  expect(revealed).toContain('+1 more')
+  expect(revealed).toContain('4 projects')
   expect(revealed).not.toContain('Reveal on')
   expect(revealed).toContain('acme-secret-client')
   expect(revealed).toContain('PLANTED_TOPIC_XYZ')
   expect(revealed).toContain('jane\u0040corp.com')
   expect(revealed).toContain('compute at API list prices')
+  await squares(page, 'reveal')
+  const exported = await log()
+  expect(exported).toContain('acme-secret-client')
+  expect(exported).toContain('PLANTED_TOPIC_XYZ')
   await page.getByLabel('Show cost').uncheck()
   await page.getByRole('button', { name: 'Hide' }).click()
   await page.getByLabel('acme-secret-client').check()
   await page.getByLabel('PLANTED_TOPIC_XYZ').check()
   await page.keyboard.press('Escape')
   await log()
-  await walk(page)
+  await walk(page, true)
   expect(await log()).not.toMatch(/acme-secret-client|PLANTED_TOPIC_XYZ|compute at API list prices/)
 })
 
@@ -145,7 +173,10 @@ test('the headline width eases from 100 to 75 and playback respects pause and ta
   await page.clock.fastForward(6000)
   await page.mouse.up()
   await expect(canvas).toHaveAttribute('data-scene', 'cover')
-  await page.clock.fastForward(4100)
+  // Paused navigation skipped the entrance. Resume with only the reading interval.
+  await page.clock.fastForward(3900)
+  await expect(canvas).toHaveAttribute('data-scene', 'cover')
+  await page.clock.fastForward(700)
   await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
 })
 
@@ -168,16 +199,17 @@ test('missing data and invalid files have readable states', async ({ page }) => 
 })
 
 test('paused pointer ripple changes nearby art but leaves distant pixels alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   await openStory(page)
   await page.keyboard.press('ArrowRight')
   const canvas = page.locator('canvas')
   const sample = () => canvas.evaluate(el => {
     const ctx = (el as HTMLCanvasElement).getContext('2d')!
-    return [220, 830].map(x => Array.from(ctx.getImageData(x - 60, 715, 120, 110).data))
+    return [950, 1220].map(x => Array.from(ctx.getImageData(x - 60, 420, 120, 110).data))
   })
   const before = await sample()
   const box = (await canvas.boundingBox())!
-  await page.mouse.move(box.x + box.width * 220 / 1080, box.y + box.height * 770 / 1080)
+  await page.mouse.move(box.x + 950, box.y + 475)
   await expect.poll(async () => (await sample())[0].filter((v, i) => v !== before[0][i]).length,
     { timeout: 2500 }).toBeGreaterThan(100)
   expect((await sample())[1]).toEqual(before[1])
@@ -192,7 +224,7 @@ test('mobile caption, controls, manual motion preference and Reveal cleanup', as
   await page.clock.fastForward(7000)
   await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'cover')
   await expect(page.locator('#caption')).toContainText('1,084 sessions')
-  await expect(page.locator('#caption')).toHaveCSS('font-size', '14px')
+  await expect(page.locator('#caption')).toHaveAttribute('aria-live', 'polite')
   await expect(page.locator('#position')).toBeVisible()
   expect(await page.locator('button:visible').evaluateAll(buttons =>
     buttons.every(b => b.getBoundingClientRect().height >= 44 && b.getBoundingClientRect().width >= 44))).toBe(true)
@@ -246,5 +278,60 @@ test('text has 40px clearance from ink across modes and cost settings', async ({
   await page.getByText('Continue').click()
   await page.locator('#cost').check()
   await walk(page)
+  await squares(page, 'reveal')
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (let i = 1; i < order.length; i++) await page.keyboard.press('ArrowLeft')
   expect(await page.locator('html').getAttribute('data-collision')).toBeNull()
+})
+
+test('full-screen backing store tracks DPR and resizes without changing cards', async ({ browser }) => {
+  const page = await browser.newPage({ deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  await openStory(page)
+  await page.keyboard.press('ArrowRight')
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    const canvas = page.locator('canvas')
+    await expect(canvas).toHaveAttribute('width', String(width * 2))
+    await expect(canvas).toHaveAttribute('height', String(height * 2))
+    expect(await canvas.boundingBox()).toEqual({ x: 0, y: 0, width, height })
+    await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
+  }
+  await page.close()
+})
+
+test('autoplay gives the cover and each rapid fact their reading time, and controls wake on movement', async ({ page }) => {
+  await page.clock.install()
+  await openStory(page)
+  const canvas = page.locator('canvas')
+  await page.keyboard.press('p')
+  await page.clock.fastForward(3000)
+  await expect(page.locator('main')).toHaveClass('idle')
+  await page.mouse.move(150, 150)
+  await expect(page.locator('main')).not.toHaveClass('idle')
+  await page.clock.fastForward(5000)
+  await expect(canvas).toHaveAttribute('data-scene', 'cover')
+  await page.clock.fastForward(700)
+  await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
+  for (let i = 1; i < order.indexOf('rapidFire'); i++) await page.keyboard.press('ArrowRight')
+  for (let i = 1; i <= 4; i++) {
+    await page.clock.fastForward(3800)
+    await expect(canvas).toHaveAttribute('aria-label', new RegExp('0' + i + ' of 04'))
+    await page.clock.fastForward(300)
+  }
+  await expect(canvas).toHaveAttribute('data-scene', 'topModels')
+})
+
+test('touch overlay stays visible until first tap and reduced motion keeps it visible', async ({ browser }) => {
+  const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } })
+  await page.clock.install()
+  await openStory(page)
+  await page.clock.fastForward(3500)
+  await expect(page.locator('main')).not.toHaveClass('idle')
+  await page.touchscreen.tap(345, 420)
+  await page.clock.fastForward(2800)
+  await expect(page.locator('main')).toHaveClass('idle')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.clock.fastForward(3500)
+  await expect(page.locator('nav')).toHaveCSS('opacity', '1')
+  await page.close()
 })

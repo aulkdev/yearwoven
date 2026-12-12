@@ -1,9 +1,15 @@
+import { viewport, type View } from './layout.js'
+import { yourTop } from './scenes/yourTop.js'
+import { topMoves } from './scenes/topMoves.js'
+import { topModels } from './scenes/topModels.js'
+import { topProjects } from './scenes/topProjects.js'
+import { topTopics } from './scenes/topTopics.js'
 import type { Bounds } from './canvas.js'
-import type { Copy } from './type.js'
+import { prepare, type Copy } from './type.js'
 import { buildViewModel, type SceneId, type SceneVM, type ViewOptions } from '../core/viewmodel.js'
 import type { Yearbook } from '../core/yearbook.js'
-import { WovenAnimator, type Intro } from './woven/animator.js'
-import { arts } from './woven/arts.js'
+import { INTRO_MS, WovenAnimator, type Intro } from './woven/animator.js'
+import type { arts } from './woven/arts.js'
 import { cover } from './scenes/cover.js'
 import { showingUp } from './scenes/showingUp.js'
 import { rhythm } from './scenes/rhythm.js'
@@ -23,12 +29,15 @@ export interface Scene {
   id: SceneId
   art: keyof typeof arts
   intro: Intro
+  introMs: number
   holdMs: number
   copy(vm: SceneVM): Copy
-  draw(ctx: CanvasRenderingContext2D, vm: SceneVM, t: number, size: number, art?: (zones: Bounds[]) => void): void
+  draw(ctx: CanvasRenderingContext2D, vm: SceneVM, t: number, size: number,
+    art?: (zones: Bounds[]) => void, prepared?: ReturnType<typeof prepare>): void
 }
 
 export const scenes: Record<SceneId, Scene> = {
+  yourTop, topModels, topMoves, topProjects, topTopics,
   cover, showingUp, rhythm, eras, built, explored, bigOne, rapidFire, crew, fuel, growth, badges, title, summary,
 }
 export interface Card { scene: Scene; vm: SceneVM }
@@ -42,13 +51,20 @@ export function loadYearbook(): Yearbook {
 }
 
 export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
-  return buildViewModel(book, options).flatMap((vm): Card[] => {
+  const models = buildViewModel(book, options)
+  const ids = new Set(models.map(vm => vm.id))
+  return models.flatMap((vm): Card[] => {
+    // Fold the source split, project totals and web sessions into their
+    // ranking cards when measured rows are available.
+    if (vm.id === 'crew' && ids.has('topModels') ||
+        vm.id === 'built' && ids.has('topProjects') ||
+        vm.id === 'explored' && ids.has('topTopics')) return []
     const scene = scenes[vm.id]
     const { data } = vm
     switch (vm.id) {
       case 'rapidFire':
         return (data.lines as string[]).map((line, index) => ({
-          scene: { ...scene, holdMs: [1600, 1300, 1100][index] ?? 1000 },
+          scene,
           vm: { ...vm, data: { ...data, index }, texts: { ...vm.texts, line, kicker: (data.kickers as string[])[index] } },
         }))
       case 'title':
@@ -86,16 +102,24 @@ export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
   })
 }
 
-export function renderer({ scene, vm }: Card, size: number, reducedMotion: boolean) {
-  const grid = arts[scene.art](vm, size)
-  // Project names are paired with their facts inside the text reservation.
-  grid.labels = undefined
-  const still = reducedMotion || scene.intro === 'settled'
-  const animator = new WovenAnimator(grid, scene.intro, { reducedMotion, seed: 7919 })
+export function planCard({ scene, vm }: Card, view: View) {
+  return prepare(scene, vm, view)
+}
+
+export function renderer(card: Card, width: number, reducedMotion: boolean, height = width, cssShort?: number) {
+  const { scene, vm } = card
+  const view = viewport(width, height, cssShort, vm.mode === 'reveal')
+  const plan = planCard(card, view)
+  const animator = new WovenAnimator(plan.grid, scene.intro, { reducedMotion, seed: 7919 })
   return (ctx: CanvasRenderingContext2D, ms: number, pointer: { x: number; y: number; scale?: number } | null, hoverMs = ms) => {
-    // The short burst needs time to read after the noise resolves.
-    const burst = scene.id === 'rapidFire'
-    animator.frame(burst ? Math.min(2600, ms * 6) : ms, pointer, hoverMs)
-    scene.draw(ctx, vm, still ? Infinity : burst ? ms * Math.max(1, 1200 / scene.holdMs) : ms, size, zones => animator.draw(ctx, zones))
+    const time = scene.id === 'rapidFire' ? Math.min(INTRO_MS, ms * INTRO_MS / scene.introMs) : ms
+    animator.frame(time, pointer, hoverMs)
+    scene.draw(ctx, vm, reducedMotion ? Infinity : time, width, zones => animator.draw(ctx, zones), plan)
   }
+}
+
+// Call after loadFonts(), with the same filtered card used for playback.
+export function renderSquare(scene: Scene, vm: SceneVM, canvas1080: HTMLCanvasElement) {
+  canvas1080.width = canvas1080.height = 1080
+  renderer({ scene, vm }, 1080, true)(canvas1080.getContext('2d')!, 0, null)
 }

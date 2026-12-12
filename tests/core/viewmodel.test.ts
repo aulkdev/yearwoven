@@ -21,8 +21,8 @@ function strings(value: unknown): string[] {
 test('scene order matches §7 and depends on CLI projects, web sources and enrichment', () => {
   const y = fixture()
   y.meta.sources.push('claude-web')
-  expect(ids(y)).toEqual(['cover', 'showingUp', 'rhythm', 'eras', 'built', 'explored', 'bigOne',
-    'rapidFire', 'crew', 'fuel', 'growth', 'badges', 'title', 'summary'])
+  expect(ids(y)).toEqual(['cover', 'showingUp', 'rhythm', 'yourTop', 'eras', 'built', 'explored', 'topTopics', 'bigOne',
+    'rapidFire', 'crew', 'topModels', 'fuel', 'topMoves', 'growth', 'badges', 'title', 'summary'])
   delete y.enrichment
   y.meta.sources = ['chatgpt']
   expect(ids(y)).not.toContain('eras')
@@ -267,4 +267,31 @@ test('six repeated facts with sparse transcripts get six distinct safe replaceme
   const lines = burst.data.lines as string[]
   expect(new Set(lines).size).toBe(6)
   expect(lines.join(' ')).not.toMatch(/days together|tool calls|interrupt/i)
+})
+
+test('rankings order measured activity, aggregate families and guard both topic tiers', () => {
+  const y = fixture()
+  y.stats.models.push({ ...y.stats.models[0], name: project })
+  y.stats.projects[1].activeDays = 201
+  y.stats.projects[1].commits = 7
+  y.enrichment!.topics.push({ category: 'Frontend', label: 'Layouts', match: [], count: 8 })
+  const rows = (id: string, opts = options) => buildViewModel(y, opts).find(v => v.id === id)?.data.rows
+  expect(rows('topProjects')).toBeUndefined()
+  expect(rows('topProjects', reveal)).toMatchObject([
+    { label: 'bluebird', value: 201, commits: 7 }, {}, {}, {},
+  ])
+  expect(rows('topModels')).toEqual([{ label: 'Claude Opus', value: 1000 }, { label: 'GPT', value: 668 }])
+  expect(rows('topTopics')).toEqual([{ label: 'Frontend', value: 50 }])
+  expect(rows('topTopics', { ...reveal, hiddenTopics: [topic] })).toEqual([{ label: 'Layouts', value: 8 }])
+  expect(rows('topMoves')).toMatchObject([{ label: 'editing files', value: 417 }, {}, {}, {}, {}])
+  const groups = buildViewModel(y, options).find(v => v.id === 'yourTop')!.data.groups
+  expect(groups).toMatchObject([
+    { rows: [{ label: 'May', value: 152 }, {}, {}] },
+    { rows: [{}, {}, {}] },
+    { rows: [{ label: '21:00', value: 204 }, {}, {}] },
+  ])
+  y.enrichment!.topics[0].category = project
+  expect(JSON.stringify(rows('topTopics'))).not.toContain(project)
+  delete y.enrichment
+  expect(rows('topTopics')).toBeUndefined()
 })

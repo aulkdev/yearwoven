@@ -13,6 +13,9 @@ export interface ViewOptions {
 }
 export type SceneId = 'cover' | 'showingUp' | 'rhythm' | 'eras' | 'built' | 'explored' | 'bigOne'
   | 'rapidFire' | 'crew' | 'fuel' | 'growth' | 'badges' | 'title' | 'summary'
+  | 'yourTop' | 'topMoves' | 'topModels' | 'topProjects' | 'topTopics'
+export interface Rank { label: string; value: number; commits?: number }
+export interface Group { label: string; rows: Rank[] }
 export interface SceneVM {
   id: SceneId
   mode: ViewMode
@@ -98,6 +101,24 @@ function crewModels(s: Stats, reveal: boolean, visible: (name: string) => boolea
   return [...rows.values()]
 }
 
+function ranked(rows: Rank[], limit = 5) {
+  return rows.sort((a, b) => b.value - a.value).slice(0, limit)
+}
+
+function times(year: number, stats: Stats): Group[] {
+  const weekdays: number[] = Array(7).fill(0)
+  const first = new Date(Date.UTC(year, 0)).getUTCDay()
+  stats.daily.forEach((value, i) => { weekdays[(first + i) % 7] += value })
+  function group(label: string, values: number[], name: (i: number) => string) {
+    return { label, rows: ranked(values.flatMap((value, i) => value ? [{ label: name(i), value }] : []), 3) }
+  }
+  return [
+    group('Months', stats.months, i => copy.months[i]),
+    group('Weekdays', weekdays, i => copy.weekdays[i]),
+    group('Hours', stats.hours, copy.hour),
+  ]
+}
+
 export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   const { meta, stats: s, enrichment: e } = y
   const reveal = o.mode === 'reveal'
@@ -129,7 +150,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   function add(id: SceneId, texts: SceneVM['texts'], data: SceneVM['data'], usesTranscript = false, guarded?: string[]) {
     const vm: SceneVM = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data }
     if (usesTranscript && transcript.note) vm.coverageNote = transcript.note
-    if (id === 'explored' && meta.machines > 1 && e?.topics.some(t => t.count !== undefined))
+    if ((id === 'explored' || id === 'topTopics') && meta.machines > 1 && e?.topics.some(t => t.count !== undefined))
       vm.coverageNote = copy.localTopics
     if (guarded?.length) vm.data.guarded = guarded
     scenes.push(vm)
@@ -159,19 +180,32 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   }
   if (s.hours.some(Boolean))
     add('rhythm', { peak: copy.peak(s.peakHours) }, { hours: s.hours, peakHours: s.peakHours })
+  const groups = times(meta.year, s)
+  if (groups.some(g => g.rows.length)) add('yourTop', {}, { groups: groups.filter(g => g.rows.length) })
   if (e?.eras.length) {
     const guarded: string[] = []
-    const eras = e.eras.map(({ from, to, label }, i) => ({
-      from, to, label: untrusted(guarded, `eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i)),
-    }))
-    add('eras', {}, { eras, daily: s.daily }, false, guarded)
+    const start = Date.UTC(meta.year, 0)
+    const length = (Date.UTC(meta.year + 1, 0) - start) / 86400000
+    const day = (date: string) => (Date.parse(date) - start) / 86400000
+    const eras = e.eras.flatMap(({ from, to, label }, i) => {
+      const first = day(from), end = day(to) + 1
+      if (!(first >= 0 && first < end && end <= length)) return []
+      const a = copy.months[new Date(from).getUTCMonth()], b = copy.months[new Date(to).getUTCMonth()]
+      const total = s.daily.slice(first, end).reduce((sum, n) => sum + n, 0)
+      return [{
+        from, to, start: first / length, end: end / length, rate: total / (end - first),
+        range: a === b ? a : a + '–' + b,
+        label: untrusted(guarded, `eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i)),
+      }]
+    })
+    if (eras.length) add('eras', {}, { eras, daily: s.daily }, false, guarded)
   }
 
   const cli = meta.sources.some(source => source === 'claude-code' || source === 'codex')
   const projects = s.projects.filter(p => p.commits > 0 || (cli && (p.cliSessions ?? p.sessions) > 0))
   const shown = reveal ? projects.filter(p => visible(p.label)) : []
+  const bars = full ? toolBars(s) : []
   if (projects.length) {
-    const bars = full ? toolBars(s) : []
     add('built', {
       projects: copy.projects(projects.length), ...(s.commits.count && { commits: copy.commits(s.commits.count) }),
     }, {
@@ -180,15 +214,25 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
         ({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted })) }),
     }, bars.length > 0)
   }
+  if (shown.length) add('topProjects', { projects: copy.projects(projects.length) }, {
+    rows: ranked(shown.map(p => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
+    projectCount: projects.length, commits: s.commits.count,
+  })
   const web = meta.sources.filter(source => source === 'claude-web' || source === 'chatgpt')
-  if (web.length) {
+  if (web.length || e?.topics.length) {
     const guarded: string[] = []
     const topics = (e?.topics ?? []).filter(t => !reveal || visible(t.label))
       .map((t, i) => ({
         label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category), count: t.count,
       }))
     const count = web.reduce((sum, source) => sum + s.bySource[source].sessions, 0)
-    add('explored', { sessions: copy.sessions(count) }, { sessions: count, topics }, false, guarded)
+    if (web.length) add('explored', { sessions: copy.sessions(count) }, { sessions: count, topics }, false, guarded)
+    const totals = new Map<string, number>()
+    for (const { label, count } of topics) {
+      if (count !== undefined) totals.set(label, (totals.get(label) ?? 0) + count)
+    }
+    const rows = ranked(Array.from(totals, ([label, value]) => ({ label, value })))
+    if (rows.length) add('topTopics', count ? { sessions: copy.sessions(count) } : {}, { rows }, false, guarded)
   }
 
   const big = s.biggestDay
@@ -235,6 +279,12 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   })
   if (sources.length || models.length)
     add('crew', {}, { sources, models })
+  const families = ranked(crewModels(s, false, visible).flatMap(m =>
+    m.messages ? [{ label: m.name, value: m.messages }] : []))
+  if (families.length) add('topModels', {}, {
+    rows: families,
+    shares: sources.filter(s => s.prompts).map(s => ({ label: copy.share(s.source, s.share), value: s.share })),
+  })
   if (s.tokens.total) {
     add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
       tokens: s.tokens.total,
@@ -246,6 +296,8 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
       }),
     })
   }
+  const moves = ranked(bars.map(b => ({ label: copy.moveLabel(b.label), value: b.count })))
+  if (moves.length) add('topMoves', {}, { rows: moves }, true)
   const { sessionMinutes, autonomy, interruptsPerSession } = s.growth
   const comparison = ({ early, late }: typeof sessionMinutes) => ({ early, late })
   if (full && [sessionMinutes, autonomy, interruptsPerSession].some(m => m.early || m.late)) {
@@ -266,9 +318,18 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     why: e?.title ? untrusted(titleGuarded, 'why', interpolate(e.title.why[o.mode], values), copy.why(s)) : copy.why(s),
     ...(e?.title?.emoji && { emoji: untrusted(titleGuarded, 'emoji', e.title.emoji, copy.emoji) }),
   }, { hours: s.hours, daily: s.daily }, false, titleGuarded)
+  const panels = [
+    ['Active days', number(s.activeDays)], ['Longest streak', number(s.longestStreak.days) + (s.longestStreak.days === 1 ? ' day' : ' days')],
+    full && s.activeHours ? ['Active hours', '≈ ' + number(s.activeHours)] : ['Sessions', number(s.sessions)],
+    families.length ? ['Top model', families[0].label] : ['Prompts', number(s.prompts)],
+    groups[0].rows.length ? ['Top month', groups[0].rows[0].label] : ['Commits', number(s.commits.count)],
+    ...(moves.length ? [['Top move', moves[0].label]] : []),
+    ['Badges', number(badges.length)],
+    ...(cost ? [['API list prices', '≈ ' + copy.price(s.cost.usd)]] : []),
+  ]
   const summaryGuarded: string[] = []
   add('summary', { year, title: title(summaryGuarded), days, streak, sessions, ...hours, ...price }, {
-    ...fingerprint, activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
+    ...fingerprint, panels, sunHour: s.peakHours[0], activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
     ...(cost && { costUsd: s.cost.usd }),
   }, full, summaryGuarded)
   return scenes

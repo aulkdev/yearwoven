@@ -1,13 +1,14 @@
-import { personaParts, defineScene } from '../type.js'
+import { personaParts } from '../../core/copy.js'
+import { defineScene } from '../type.js'
 
 export const summary = defineScene({
-  id: 'summary', art: 'fingerprint', intro: 'settled', holdMs: Infinity,
+  id: 'summary', art: 'board', intro: 'resolve',
   copy(vm) {
-    const { year, heading, title, days, streak, sessions, hours, cost } = vm.texts
+    const { year, heading, title } = vm.texts
     const { persona, edition } = personaParts(title)
     return {
       kicker: [heading, year, edition].filter(Boolean).join(' · '), headline: persona,
-      details: [days + ' · ' + streak, [sessions, hours].filter(Boolean).join(' · '), cost],
+      details: (vm.data.panels as string[][]).map(pair => pair.join(' · ')),
     }
   },
 })

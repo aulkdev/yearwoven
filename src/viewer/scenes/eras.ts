@@ -1,9 +1,14 @@
 import { defineScene } from '../type.js'
 
+export interface Era { label: string; range: string; start: number; end: number; rate: number }
+
 export const eras = defineScene({
-  id: 'eras', art: 'wave', intro: 'roll', holdMs: 6000,
+  id: 'eras', art: 'board', intro: 'roll',
   copy(vm) {
-    const chapters = vm.data.eras as { label: string }[]
-    return { headline: chapters.map(c => c.label).join(' / '), align: 'left' }
+    const eras = vm.data.eras as Era[]
+    return {
+      headline: `Your year had ${eras.length} ${eras.length === 1 ? 'era' : 'eras'}`,
+      details: eras.map(e => e.range + ' · ' + e.label),
+    }
   },
 })

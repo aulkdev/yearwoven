@@ -29,7 +29,6 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   let cards = buildStory(book, options)
   let index = 0
   let elapsed = 0
-  let introOffset = 0
   let last = 0
   let draw: ReturnType<typeof renderer>
   let segments: HTMLElement[] = []
@@ -43,10 +42,19 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     segments = tracks.map(track => track.firstElementChild as HTMLElement)
   }
 
+  function resize() {
+    const width = Math.round(canvas.clientWidth * devicePixelRatio)
+    const height = Math.round(canvas.clientHeight * devicePixelRatio)
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+    pointer = null
+    draw = renderer(cards[index], canvas.width, motion.matches, canvas.height, Math.min(canvas.clientWidth, canvas.clientHeight))
+  }
+
   function paint(now = performance.now()) {
     const { holdMs } = cards[index].scene
-    draw(ctx, elapsed + introOffset, pointer, now)
-    const fraction = motion.matches || holdMs === Infinity ? 1 : elapsed / holdMs
+    draw(ctx, elapsed, pointer, now)
+    const fraction = motion.matches || next.disabled ? 1 : elapsed / holdMs
     segments[index].style.transform = `scaleX(${fraction})`
   }
 
@@ -54,11 +62,10 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     if (i < 0 || i >= cards.length) return
     index = i
     const card = cards[i]
-    elapsed = 0
     last = performance.now()
     // Stepping while paused should reveal the finished card immediately.
-    introOffset = paused ? 2600 : 0
-    draw = renderer(card, canvas.width, motion.matches)
+    elapsed = paused ? card.scene.introMs : 0
+    resize()
     canvas.dataset.scene = card.vm.id
     const copy = card.scene.copy(card.vm)
     const label = copy.kicker ?? card.vm.texts.heading
@@ -66,7 +73,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     const subtitle = copy.details?.filter(Boolean).join(' · ') || (card.vm.id === 'badges'
       ? copy.labels?.filter(l => !l.size).map(l => l.text).join(' · ') : '')
     canvas.setAttribute('aria-label', [label, headline, subtitle, card.vm.coverageNote].filter(Boolean).join('. '))
-    element('caption').textContent = [label, subtitle || headline, card.vm.coverageNote].filter(Boolean).join(' · ')
+    element('caption').textContent = canvas.getAttribute('aria-label')
     element('estimate').hidden = !card.vm.texts.cost
     element('position').textContent = `${i + 1} / ${cards.length}`
     previous.disabled = !i
@@ -82,9 +89,9 @@ async function start(book: ReturnType<typeof loadYearbook>) {
 
   function tick(now: number) {
     const active = !motion.matches && !document.hidden && !notice.open && !filters.open
-    if (active && !paused && pressedAt === undefined && !next.disabled) {
+    if (active && !paused && pressedAt === undefined && (!next.disabled || elapsed < cards[index].scene.introMs)) {
       elapsed += Math.max(0, now - last)
-      if (elapsed >= cards[index].scene.holdMs) show(index + 1)
+      if (!next.disabled && elapsed >= cards[index].scene.holdMs) show(index + 1)
       else paint(now)
     } else if (active && (pointer || now < coolingUntil)) paint(now)
     last = now
@@ -134,7 +141,7 @@ async function start(book: ReturnType<typeof loadYearbook>) {
   }
   canvas.onpointermove = event => {
     if (motion.matches || event.pointerType === 'touch') return
-    const scale = canvas.width / canvas.clientWidth
+    const scale = 1080 / Math.min(canvas.clientWidth, canvas.clientHeight)
     // Match the prototype's falloff at 540 CSS pixels across display sizes.
     pointer = { x: event.offsetX * scale, y: event.offsetY * scale, scale: 2 / scale }
   }
@@ -142,7 +149,32 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     pointer = null
     coolingUntil = performance.now() + 1800
   }
-  motion.onchange = () => { pointer = null; show(index) }
+  const shell = document.querySelector('main')!
+  let fade: number
+  let tapped = false
+  function wake() {
+    clearTimeout(fade)
+    shell.classList.remove('idle')
+    if (motion.matches || (!tapped && matchMedia('(pointer: coarse)').matches)) return
+    fade = window.setTimeout(() => shell.classList.add('idle'), 2500)
+  }
+  document.addEventListener('pointermove', wake)
+  document.addEventListener('pointerdown', () => { tapped = true; wake() })
+  document.addEventListener('focusin', wake)
+  document.addEventListener('keydown', wake)
+  motion.onchange = () => { wake(); show(index) }
+  // Dynamic viewport units can change with mobile browser chrome. Moving
+  // between displays can also change the backing resolution independently.
+  new ResizeObserver(() => { resize(); paint() }).observe(canvas)
+  function watchResolution() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+      resize()
+      paint()
+      watchResolution()
+    }, { once: true })
+  }
+  watchResolution()
+  wake()
   document.onvisibilitychange = () => { last = performance.now() }
 
   function refresh(mode: ViewMode) {
@@ -151,9 +183,11 @@ async function start(book: ReturnType<typeof loadYearbook>) {
     if (mode === 'public') element('choices').replaceChildren()
     element('chip').hidden = mode === 'public'
     hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.length)
+    const current = cards[index].vm
     cards = buildStory(book, options)
     progress()
-    show(Math.min(index, cards.length - 1))
+    const same = cards.findIndex(({ vm }) => vm.id === current.id && vm.data.index === current.data.index)
+    show(same >= 0 ? same : Math.min(index, cards.length - 1))
   }
 
   function choices(title: string, names: string[], key: 'hiddenProjects' | 'hiddenTopics') {

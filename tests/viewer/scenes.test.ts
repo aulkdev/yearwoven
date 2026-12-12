@@ -1,7 +1,9 @@
+import { WovenAnimator } from '../../src/viewer/woven/animator.js'
 import { readFileSync } from 'node:fs'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { Yearbook } from '../../src/core/yearbook.js'
-import { buildStory } from '../../src/viewer/story.js'
+import { viewport } from '../../src/viewer/layout.js'
+import { buildStory, planCard, renderSquare } from '../../src/viewer/story.js'
 import { arts } from '../../src/viewer/woven/arts.js'
 
 const yearbook: Yearbook = JSON.parse(readFileSync('fixtures/yearbook.synthetic.json', 'utf8'))
@@ -12,10 +14,10 @@ test('every SceneId has a Scene with a calm rect inside the 1080 safe area (64px
   for (const mode of ['public', 'reveal'] as const) {
     const cards = buildStory(yearbook, { mode, showCost: true, hiddenTopics: [], hiddenProjects: [] })
     expect([...new Set(cards.map(c => c.scene.id))]).toEqual([
-      'cover', 'showingUp', 'rhythm', 'eras', 'built', 'explored', 'bigOne', 'rapidFire',
-      'crew', 'fuel', 'growth', 'badges', 'title', 'summary',
+      'cover', 'showingUp', 'rhythm', 'yourTop', 'eras', mode === 'public' ? 'built' : 'topProjects', 'topTopics', 'bigOne', 'rapidFire',
+      'topModels', 'fuel', 'topMoves', 'growth', 'badges', 'title', 'summary',
     ])
-    expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs)).toEqual([1600, 1300, 1100, 1000])
+    expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs)).toEqual(Array(4).fill(4050))
     for (const { scene, vm } of cards) {
       expect(scene.id).toBe(vm.id)
       const grid = arts[scene.art](vm, 1080)
@@ -41,8 +43,8 @@ test('the burst can expand to six different cards without changing the last hold
   facts.push(facts[0], facts[1])
   const cards = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false })
   expect(cards.filter(c => c.vm.id === 'rapidFire').map(c => c.scene.holdMs))
-    .toEqual([1600, 1300, 1100, 1000, 1000, 1000])
-  expect(cards.at(-1)?.scene.holdMs).toBe(Infinity)
+    .toEqual(Array(6).fill(4050))
+  expect(cards.at(-1)?.scene.holdMs).toBe(8600)
 })
 
 test('a year without enrichment skips eras and still has four fallback facts and a title', () => {
@@ -81,7 +83,9 @@ test('chart labels, edition and evidence follow the synthetic yearbook', () => {
   }
   expect(cardCopy('showingUp').labels?.map(l => l.text).join('')).toBe('JFMAMJJASOND')
   expect(cardCopy('rhythm').labels?.map(l => l.text)).toEqual(['0', '6', '12', '18'])
-  const crew = cardCopy('crew')
+  const fallback = buildStory({ ...yearbook, stats: { ...yearbook.stats, models: [] } },
+    { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true }).find(c => c.scene.id === 'crew')!
+  const crew = fallback.scene.copy(fallback.vm)
   expect(crew.headline).toEqual(['Claude Code 60%', 'Codex 40%'])
   expect(crew.labels?.map(l => l.ink)).toEqual(crew.inks)
   expect(cardCopy('bigOne').headline).toBe('You opened the year with 8 prompts on Jan 1')
@@ -91,4 +95,71 @@ test('chart labels, edition and evidence follow the synthetic yearbook', () => {
   const medals = cardCopy('badges').labels!
   expect(new Set(medals.filter(l => l.size).map(l => l.text)).size).toBe(yearbook.stats.badges.length)
   expect(medals.filter(l => !l.size).map(l => l.text)).toEqual(yearbook.stats.badges.map(b => b.name))
+})
+
+test('intro leaves a full reading interval and each era uses prompts per calendar day', () => {
+  const cards = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+  for (const { scene } of cards) {
+    const burst = scene.id === 'rapidFire'
+    expect(scene.holdMs - scene.introMs).toBe(burst ? 3500 : 6000)
+    if (burst) expect(scene.introMs).toBeLessThanOrEqual(600)
+  }
+  expect(cards.find(c => c.vm.id === 'eras')!.vm.data.eras).toMatchObject([
+    { range: 'Jan–Apr', rate: yearbook.stats.daily.slice(0, 120).reduce((a, b) => a + b) / 120 }, {}, {},
+  ])
+})
+
+test('landscape, portrait and square reserve space for copy, edges and bento panels', () => {
+  for (const [width, height] of [[1440, 900], [390, 844], [1080, 1080]]) {
+    const view = viewport(width, height, width === height ? undefined : Math.min(width, height))
+    for (const card of buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })) {
+      const { grid, labels, frames, area } = planCard(card, view)
+      const { x, y, w, h } = area
+      expect(Math.min(x, y, view.w - x - w, view.h - y - h), card.vm.id).toBeGreaterThanOrEqual(64)
+      expect(grid.cells.filter(c => c.on).every(c =>
+        c.x < x || c.x > x + w || c.y < y || c.y > y + h), card.vm.id).toBe(true)
+      expect(labels.every(l => l.size >= 24 && l.x >= 64 && l.x <= view.w - 64 && l.y < view.footer), card.vm.id).toBe(true)
+      if (card.vm.id === 'summary') {
+        expect(frames?.map(f => f.delay)).toEqual(Array.from({ length: 9 }, (_, i) => i * 80))
+        expect(new Set(frames?.map(f => f.x)).size).toBe(view.wide ? 4 : view.tall ? 2 : 3)
+      }
+    }
+  }
+})
+
+test('renderSquare resets a non-square canvas and draws the settled summary without shell text', () => {
+  const card = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: false }).at(-1)!
+  const painted: string[] = []
+  const noop = () => {}
+  const ctx = {
+    save: noop, restore: noop, scale: noop, fillRect: noop, beginPath: noop, roundRect: noop, fill: noop, stroke: noop,
+    createPattern: () => ({}), putImageData: noop, getImageData: () => ({ data: new Uint8Array(4) }),
+    measureText: (s: string) => ({ width: s.length * 12, actualBoundingBoxLeft: 0, actualBoundingBoxRight: s.length * 12,
+      actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 12 }),
+    fillText: (s: string) => painted.push(s),
+  }
+  const canvas = { width: 400, height: 800, getContext: () => ctx }
+  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) })
+  try {
+    renderSquare(card.scene, card.vm, canvas as unknown as HTMLCanvasElement)
+    expect([canvas.width, canvas.height]).toEqual([1080, 1080])
+    expect(painted).toEqual(expect.arrayContaining(['The Dawn Patrol Engineer', 'Top model', 'Active days', 'yearwoven']))
+    expect(painted.join(' ')).not.toMatch(/API list prices|Reveal on/)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('bento glyphs start in panel order and finish within the shared intro', () => {
+  const { scene, vm } = buildStory(yearbook, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true }).at(-1)!
+  const grid = arts[scene.art](vm, 1080)
+  const animator = new WovenAnimator(grid, scene.intro, { reducedMotion: false, seed: 7919 })
+  const panels = grid.cells.filter(c => c.on)
+  expect([...new Set(panels.map(c => c.delay))].sort((a, b) => Number(a) - Number(b)))
+    .toEqual(Array.from({ length: 9 }, (_, i) => i * 80))
+  animator.frame(400, null)
+  expect(panels.some(c => c.delay === 0 && c.ch !== ' ')).toBe(true)
+  expect(panels.filter(c => Number(c.delay) >= 400).every(c => c.ch === ' ')).toBe(true)
+  animator.frame(scene.introMs, null)
+  expect(panels.every(c => c.ch !== ' ')).toBe(true)
 })

@@ -1,7 +1,8 @@
-import { personaParts, defineScene } from '../type.js'
+import { personaParts } from '../../core/copy.js'
+import { defineScene } from '../type.js'
 
 export const title = defineScene({
-  id: 'title', art: 'fingerprint', intro: 'sweep', holdMs: 6500,
+  id: 'title', art: 'fingerprint', intro: 'sweep',
   copy(vm) {
     const { persona, edition } = personaParts(vm.texts.title)
     return {

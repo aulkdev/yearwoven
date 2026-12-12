@@ -2,7 +2,7 @@ import { defineScene } from '../type.js'
 import { number } from '../../core/copy.js'
 
 export const explored = defineScene({
-  id: 'explored', art: 'wave', intro: 'roll', holdMs: 6000,
+  id: 'explored', art: 'wave', intro: 'roll',
   copy(vm) {
     const topics = vm.data.topics as { label: string; count?: number }[]
     const labels = topics.map(({ label, count }) =>

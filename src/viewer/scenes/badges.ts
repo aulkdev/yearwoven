@@ -8,7 +8,7 @@ const symbols = new Map([
 ])
 
 export const badges = defineScene({
-  id: 'badges', art: 'medals', intro: 'resolve', holdMs: 5000,
+  id: 'badges', art: 'medals', intro: 'resolve',
   copy(vm) {
     const badges = vm.data.badges as { id: string; name: string }[]
     return {

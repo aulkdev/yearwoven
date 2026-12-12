@@ -58,7 +58,7 @@ export class GlyphCanvas {
     ctx.save()
     ctx.globalAlpha = 1
     ctx.fillStyle = paperTexture(ctx)
-    ctx.fillRect(0, 0, cols * cellW, rows * cellH)
+    ctx.fillRect(0, 0, this.grid.width ?? cols * cellW, this.grid.height ?? rows * cellH)
     ctx.font = this.font
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'

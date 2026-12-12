@@ -1,3 +1,4 @@
+import { board } from '../board.js'
 import type { SceneId } from '../../core/viewmodel.js'
 import { angle, grid, mark, month, type ArtFn } from './grid.js'
 
@@ -259,4 +260,4 @@ const constellation: ArtFn = ({ data, mode }, size) => {
   return result
 }
 
-export const arts = { fingerprint, clock, wave, bars, medals, constellation }
+export const arts = { fingerprint, clock, wave, bars, medals, constellation, board }

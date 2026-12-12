@@ -7,6 +7,7 @@ export interface Cell {
   ch: string
   color: string
   on: boolean
+  delay?: number
   frac: number
   heat: number
   spark: number
@@ -20,7 +21,7 @@ export interface Cell {
   density: number
 }
 
-interface Rect { x: number; y: number; w: number; h: number }
+export interface Rect { x: number; y: number; w: number; h: number }
 export interface Grid {
   cols: number
   rows: number
@@ -28,6 +29,8 @@ export interface Grid {
   cellH: number
   cells: Cell[]
   calm: Rect
+  width?: number
+  height?: number
   labels?: { text: string; x: number; y: number; maxWidth: number }[]
 }
 
@@ -59,8 +62,16 @@ export function mark(c: Cell, ink: number, strength: number, opacity = 1) {
 // Geometry is specified in fractions of the square. Cell centres and the
 // returned text reservation use backing-canvas pixels, including on HiDPI.
 export function grid(size: number, calm: Rect, paint: (c: Cell, u: number, v: number) => void): Grid {
-  const cols = 72, rows = 42
-  const cellW = size / cols, cellH = size / rows
+  return field(size, size, 72, 42, calm, (c, u, v) => {
+    const behindText = u >= calm.x - .01 && u <= calm.x + calm.w + .01 &&
+      v >= calm.y - .014 && v <= calm.y + calm.h + .014
+    if (!behindText && insideArt(c, size) && v < .89) paint(c, u, v)
+  })
+}
+
+export function field(width: number, height: number, cols: number, rows: number, calm: Rect,
+  paint: (c: Cell, u: number, v: number) => void): Grid {
+  const cellW = width / cols, cellH = height / rows
   const cells: Cell[] = []
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
@@ -68,23 +79,21 @@ export function grid(size: number, calm: Rect, paint: (c: Cell, u: number, v: nu
       const turn = angle(u - .5, v - .5)
       const day = Math.floor(turn * 365)
       const c: Cell = {
-        x: u * size, y: v * size, day, sparkMonth: month(day), hour: Math.floor(turn * 24), frac: day / 365,
+        x: u * width, y: v * height, day, sparkMonth: month(day), hour: Math.floor(turn * 24), frac: day / 365,
         on: false, heat: 0, spark: 0, ch: ' ', density: 0, ink: 12,
         color: colours[12].shades[0], opacity: .07, alpha: .07,
       }
-      // Leave space for full glyph bounds around copy and the common footer.
-      const behindText = u >= calm.x - .01 && u <= calm.x + calm.w + .01 &&
-        v >= calm.y - .014 && v <= calm.y + calm.h + .014
-      if (!behindText && insideArt(c, size) && v < .89) paint(c, u, v)
+      paint(c, u, v)
       cells.push(c)
     }
   }
   return {
-    cols, rows, cellW, cellH, cells,
-    calm: { x: calm.x * size, y: calm.y * size, w: calm.w * size, h: calm.h * size },
+    width, height, cols, rows, cellW, cellH, cells,
+    calm: { x: calm.x * width, y: calm.y * height, w: calm.w * width, h: calm.h * height },
   }
 }
 
-export function insideArt(c: Cell, size: number) {
-  return Math.min(c.x, size - c.x) >= 72 * size / 1080 && Math.min(c.y, size - c.y) >= 78 * size / 1080
+export function insideArt(c: Cell, width: number, height = width) {
+  const size = Math.min(width, height)
+  return Math.min(c.x, width - c.x) >= 72 * size / 1080 && Math.min(c.y, height - c.y) >= 78 * size / 1080
 }

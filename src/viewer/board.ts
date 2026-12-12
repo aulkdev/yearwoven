@@ -1,0 +1,220 @@
+import { copy, number, personaParts } from '../core/copy.js'
+import type { Group, Rank, SceneVM } from '../core/viewmodel.js'
+import { viewport, type Label, type Plan, type View } from './layout.js'
+import type { Era } from './scenes/eras.js'
+import { field, mark, type Cell, type Rect } from './woven/grid.js'
+
+type Paint = (cell: Cell) => void
+interface Board {
+  labels: Label[]
+  frames: NonNullable<Plan['frames']>
+  paint: Paint[]
+  area: Rect
+}
+
+function timeline(vm: SceneVM, view: View, { labels, paint, area }: Board) {
+  const eras = vm.data.eras as Era[]
+  const { w, bottom, tall } = view
+  const peak = Math.max(.001, ...eras.map(e => e.rate))
+  const left = 80, span = w - 160
+  const top = area.y + area.h + 30
+  const step = (bottom - top - 75) / eras.length
+  const size = tall ? 38 : 28
+  for (const [i, era] of eras.entries()) {
+    const x = left + span * era.start
+    const width = Math.max(12, span * (era.end - era.start))
+    const y = top + step * i
+    const ink = Math.min(11, Math.floor(12 * era.start))
+    const strength = era.rate / peak
+    const depth = Math.max(18, (step - 112) * strength)
+    labels.push(
+      { text: era.label, size: size * 1.32, x: left, y: y + size / 2, align: 'left', bold: true, width: span - size * 14 },
+      { text: era.range, size, x: w - left, y: y + size / 2, align: 'right', ink },
+      { text: number(era.rate) + ' prompts/day', size: size - 4, width: size * 8.3, x: w - left - size * 5.3, y: y + size / 2, align: 'right' },
+    )
+    paint.push(c => {
+      const d = (c.y - (y + step * .5 + 28)) / depth
+      if (c.x >= x && c.x < x + width && Math.abs(d) <= .5)
+        mark(c, ink, (.2 + .8 * strength) * (1 - 2 * d * d))
+    })
+  }
+  for (const [ink, text] of [...'JFMAMJJASOND'].entries())
+    labels.push({ text, ink, size, x: left + (ink + .5) * span / 12, y: bottom - 20 })
+  paint.push(c => {
+    if (Math.abs(c.y - bottom + 80) < 8 && c.x >= left && c.x < w - left)
+      mark(c, Math.floor((c.x - left) * 12 / span), .55)
+  })
+}
+
+export function groups(vm: SceneVM): Group[] {
+  return vm.data.groups as Group[] ?? [{ label: '', rows: vm.data.rows as Rank[] }]
+}
+
+export function score(row: Rank) {
+  return row.commits === undefined ? number(row.value) : number(row.value) + 'd · ' + copy.commits(row.commits)
+}
+
+function rankings(vm: SceneVM, view: View, { labels, area, paint }: Board) {
+  const { w, bottom, tall } = view
+  const list = groups(vm)
+  const stack = tall && list.length > 1
+  const columns = stack ? 1 : list.length
+  const width = (w - 128) / columns
+  let top = area.y + area.h + 10
+  if (vm.id === 'topModels') {
+    const shares = vm.data.shares as Rank[]
+    const step = tall ? 80 : 50
+    for (const [i, { label, value }] of shares.entries()) {
+      const y = top + step * (i + .5)
+      const ink = Math.floor(i * 12 / shares.length)
+      labels.push({ text: label, x: 92, y, size: tall ? 52 : 38, width: w * .35, ink, bold: true, align: 'left' })
+      paint.push(c => {
+        const d = (c.x - w * .48) / ((w * .52 - 90) * value)
+        if (d >= 0 && d < 1 && Math.abs(c.y - y) < step * .32) mark(c, ink, 1 - d * .7)
+      })
+    }
+    top += step * shares.length + 36
+  }
+  if (vm.id === 'topProjects') {
+    const extra = Number(vm.data.projectCount) - list[0].rows.length
+    const detail = [vm.texts.projects, copy.commits(Number(vm.data.commits)), extra ? '+' + extra + ' more' : '']
+    labels.push({ text: detail.filter(Boolean).join(' · '), size: tall ? 36 : 26, x: w / 2, y: top + 25 })
+    top += 60
+  }
+
+  const height = (bottom - top) / (stack ? list.length : 1)
+  list.forEach(({ label, rows }, col) => {
+    const x = 64 + (stack ? 0 : col * width)
+    const start = top + (stack ? height * col : 0)
+    const header = label ? (tall ? 78 : 58) : 0
+    if (label) labels.push({ text: label.toUpperCase(), x: x + width / 2, y: start + header / 2, size: tall ? 36 : 24 })
+    const step = Math.min((height - header) / rows.length, tall ? 310 : 235)
+    const inset = (height - header - step * rows.length) / 2
+    rows.forEach((row, i) => {
+      const y = start + header + inset + step * (i + .5)
+      const delay = i * 360
+      const ink = [2, 12, 1, 5, 7][i]
+      const inline = step < 173 && columns === 1
+      const medal = Math.min(step * .32, width * .09, 60)
+      const compact = columns > 1 || inline && width < 1100
+      const baseline = inline ? y : y - Math.min(52, step * .24)
+      const size = rows.length === 1 && columns === 1 && step >= 210 ? 78 : tall ? 52 : compact ? 35 : 46
+      const origin = x + 24
+      const rankWidth = tall ? 64 : 43
+      const valueWidth = vm.id === 'topProjects' ? width * (inline ? .275 : .43) : compact ? width * .33 : width * .24
+      const nameX = origin + rankWidth + (inline ? 2 * medal + 86 : 0)
+      const nameW = inline ? width * (vm.id === 'topProjects' ? .21 : .28) : width - 58 - rankWidth - valueWidth
+      labels.push(
+        { text: String(i + 1).padStart(2, '0'), x: origin, y: baseline, size: tall ? 34 : 24, delay, align: 'left' },
+        { text: row.label, x: nameX, y: baseline, size, bold: true, delay, align: 'left',
+          width: nameW },
+        { text: score(row), x: x + width - 24, y: baseline, size, bold: true, delay, align: 'right', width: valueWidth - 6 },
+      )
+      const cy = inline ? y : baseline + Math.min(step * .51, 108)
+      const medalX = origin + medal + (inline ? rankWidth + 40 : 0)
+      const bar = inline ? nameX + nameW + 44 : origin + medal * 2 + 20
+      const scoreSpace = vm.id === 'topProjects' ? width * .275 + 40 : 150
+      const end = x + width - 24 - (inline ? scoreSpace : 0)
+      const length = Math.max(0, end - bar) * row.value / (rows[0].value || 1)
+      paint.push(c => {
+        const dy = c.y - cy
+        const r = Math.hypot(c.x - medalX, dy) / medal
+        const d = (c.x - bar) / length
+        if (i < 3 && r <= 1) mark(c, ink, r < .5 ? 1 - r : r, i === 1 ? .7 : 1)
+        else if (d >= 0 && d < 1 && Math.abs(dy) < medal * .64)
+          mark(c, (col * 4 + i * 2) % 12, (1 - .6 * d) * (1 - .7 * Math.abs(dy) / medal))
+        else return
+        c.delay = delay
+      })
+    })
+  })
+}
+
+function bento(vm: SceneVM, { w, top, bottom, wide, tall }: View, board: Board) {
+  const { labels, frames, paint } = board
+  const panels = vm.data.panels as string[][]
+  const cols = wide ? 4 : tall ? 2 : 3
+  const gap = 16
+  const cw = (w - 128 + gap) / cols
+  const rows = wide ? 3 : 1 + Math.ceil(panels.length / cols)
+  const rh = (bottom - top + gap) / rows
+  const hero = { x: 64, y: top, w: (wide ? 2 : cols) * cw - gap, h: (wide ? 2 : 1) * rh - gap, delay: 0 }
+  frames.push(hero)
+  const { persona } = personaParts(vm.texts.title)
+  const horizontal = !wide
+  const cx = hero.x + hero.w * (horizontal ? .67 : .5)
+  const cy = top + hero.h * (horizontal ? .5 : .73)
+  const limit = hero.w * (horizontal ? .60 : .90)
+  labels.push({ text: vm.texts.year + '  /  YEARWOVEN', x: cx, y: cy - hero.h * (horizontal ? .18 : .12),
+    size: tall ? 34 : 24, ink: 2 })
+  labels.push({ text: persona, x: cx, y: cy + hero.h * .08, size: Math.min(96, hero.h * .34),
+    width: limit, bold: true })
+  board.area = { x: cx - limit / 2, y: cy - hero.h * .24, w: limit, h: hero.h * .45 }
+  const hour = Number(vm.data.sunHour)
+  const radius = Math.min(hero.w * (horizontal ? .14 : .34), hero.h * (horizontal ? .65 : .39))
+  const sunX = hero.x + hero.w * (horizontal ? .18 : .5)
+  const horizon = hero.y + hero.h * (horizontal ? .8 : .48)
+  const palette = hour < 5 ? [8, 7, 6, 5] : hour < 9 ? [11, 0, 1, 2] : hour < 18 ? [5, 4, 3, 2] : [8, 10, 11, 0]
+  paint.push(c => {
+    const x = (c.x - sunX) / radius, y = (horizon - c.y) / radius
+    const r = Math.hypot(x, y)
+    if (y >= 0 && r < 1 && !(hour < 5 && Math.hypot(x - .35, y - .3) < .88))
+      mark(c, palette[Math.floor(4 * y)], (1 - .6 * r) * (Math.floor(r * 8) % 2 ? .72 : 1))
+    else if (y < 0 && y > -.13 && Math.abs(x) < 1.12) mark(c, palette[1], 1 - Math.abs(x) * .8)
+    if (c.on) c.delay = 0
+  })
+
+  panels.forEach(([label, text], i) => {
+    const slot = wide ? i + (i < 2 ? 2 : 4) : i + cols
+    const x = 64 + slot % cols * cw, y = top + Math.floor(slot / cols) * rh
+    const last = i === panels.length - 1
+    const width = last ? w - 64 - x : cw - gap
+    const h = rh - gap
+    const delay = (i + 1) * 80
+    frames.push({ x, y, w: width, h, delay })
+    const size = Math.min(h * .31, tall ? 96 : 78)
+    const ink = (i * 3 + Math.floor(i / 4) + 2) % 12
+    labels.push(
+      { text, x: x + 24, y: y + h * .53, size, delay, width: width - 48, bold: true, align: 'left' },
+      { text: label, x: x + 24, y: y + h * .82, size: tall ? 36 : 24, delay, ink, align: 'left', width: width - 44 },
+    )
+    paint.push(c => {
+      const u = (c.x - x - 20) / (width - 40), v = (c.y - y) / h
+      if (u < 0 || u > 1 || v < .06 || v > .34) return
+      const wave = Math.sin(u * (i + 3) + i) * .07
+      const d = Math.abs(v - .18 - wave)
+      if (d < .11) {
+        mark(c, (ink + Math.floor(u * 3)) % 12, 1 - d * 8)
+        c.delay = delay
+      }
+    })
+  })
+}
+
+export function boardPlan(vm: SceneVM, view: View): Plan {
+  const { w, h, top, bottom } = view
+  const area = { x: 80, y: top, w: w - 160, h: Math.min(260, (bottom - top) * .21) }
+  const board: Board = { area, frames: [], labels: [], paint: [] }
+  if (vm.id === 'summary') bento(vm, view, board)
+  else if (vm.id === 'eras') timeline(vm, view, board)
+  else if (vm.data.rows || vm.data.groups) rankings(vm, view, board)
+  const r = board.area
+  const calm = { x: r.x / w, y: r.y / h, w: r.w / w, h: r.h / h }
+  const grid = field(w, h, Math.round(w / 10), Math.round(h / 16), calm, c => {
+    if (c.x < 72 || c.x > w - 72 || c.y < top + 8 || c.y > bottom - 8) return
+    if (c.x >= r.x && c.x <= r.x + r.w && c.y >= r.y && c.y <= r.y + r.h) return
+    for (const draw of board.paint) draw(c)
+  })
+  return { grid, area: r, labels: board.labels, frames: board.frames }
+}
+
+export function board(vm: SceneVM, size: number) {
+  const grid = boardPlan(vm, viewport(size, size)).grid
+  const scale = size / 1080
+  for (const cell of grid.cells) { cell.x *= scale; cell.y *= scale }
+  grid.cellW *= scale
+  grid.cellH *= scale
+  grid.width = grid.height = size
+  for (const key of ['x', 'y', 'w', 'h'] as const) grid.calm[key] *= scale
+  return grid
+}

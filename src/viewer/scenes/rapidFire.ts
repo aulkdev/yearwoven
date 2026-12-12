@@ -1,7 +1,7 @@
 import { defineScene } from '../type.js'
 
 export const rapidFire = defineScene({
-  id: 'rapidFire', art: 'wave', intro: 'resolve', holdMs: 1600,
+  id: 'rapidFire', art: 'wave', intro: 'resolve',
   copy(vm) {
     const index = Number(vm.data.index ?? 0)
     const lines = vm.data.lines as string[]

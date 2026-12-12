@@ -2,6 +2,7 @@ import { GlyphCanvas, type Bounds } from '../canvas.js'
 import { insideArt, type Grid } from './grid.js'
 import { colours, MONTHS, RAMP, TEXT } from './palette.js'
 
+export const INTRO_MS = 2600
 export type Intro = 'sweep' | 'fillHours' | 'roll' | 'resolve' | 'rise' | 'settled'
 interface Options { reducedMotion: boolean; seed: number }
 const noise = '·:;+=*#%@<>/\\|{}[]~^'
@@ -17,6 +18,7 @@ function random(seed: number) {
 }
 
 export class WovenAnimator {
+  private readonly arrivalMs: number
   private readonly base: Uint8Array
   private readonly sparks: Uint8Array
   private readonly next: () => number
@@ -28,6 +30,9 @@ export class WovenAnimator {
   constructor(private readonly grid: Grid, private readonly intro: Intro, private readonly opts: Options) {
     const { cells, cols, rows } = grid
     this.canvas = new GlyphCanvas(grid)
+    // Keep every stagger inside the same entrance, including the final noise phase.
+    const lastStart = cells.reduce((max, c) => Math.max(max, c.delay ?? 0), 0)
+    this.arrivalMs = INTRO_MS - lastStart - 180
     this.base = new Uint8Array(cells.length)
     this.sparks = new Uint8Array(cells.length)
     this.next = random(opts.seed ^ 0x51f15e)
@@ -71,7 +76,7 @@ export class WovenAnimator {
     this.lastMs = tMs
     if (pointer) this.origin = pointer
     const t = tMs / 1000
-    const sweep = this.intro === 'settled' ? 1 : Math.min(1, t / 2.6)
+    const sweep = this.intro === 'settled' ? 1 : Math.min(1, tMs / INTRO_MS)
     this.complete = sweep === 1
     const { cells, cols, cellW } = this.grid
     const scale = this.origin?.scale ?? 1080 / (cols * cellW)
@@ -84,7 +89,7 @@ export class WovenAnimator {
       if (c.heat < .001) c.heat = 0
       const base = this.base[i]
       if (!c.on) {
-        if (!c.spark && c.heat > .15 && insideArt(c, cols * cellW) && this.next() < .023 * c.heat) {
+        if (!c.spark && c.heat > .15 && insideArt(c, this.grid.width ?? cols * cellW, this.grid.height) && this.next() < .023 * c.heat) {
           c.spark = 1
           this.sparks[i] = 3 + Math.floor(this.next() * 5)
           c.color = MONTHS[c.sparkMonth]
@@ -104,7 +109,8 @@ export class WovenAnimator {
       c.alpha = c.opacity
       c.color = colours[c.ink].shades[0]
       // Reserve the last fourteenth for the final cells to finish resolving.
-      const local = sweep * 14 - c.frac * 13
+      const local = c.delay === undefined ? sweep * 14 - c.frac * 13
+        : (tMs - c.delay - c.frac * this.arrivalMs) / 180
       if (!this.complete && (t <= 0 || local < 0)) {
         c.ch = ' '
       } else if (!this.complete && local < 1) {

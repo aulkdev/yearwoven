@@ -2,7 +2,7 @@ import { defineScene } from '../type.js'
 import { copy, number } from '../../core/copy.js'
 
 export const built = defineScene({
-  id: 'built', art: 'constellation', intro: 'resolve', holdMs: 6000,
+  id: 'built', art: 'constellation', intro: 'resolve',
   copy(vm) {
     const projects = vm.data.projects as { label: string; sessions: number; commits: number }[] | undefined
     const [top] = vm.data.categories as { label: string; count: number }[]

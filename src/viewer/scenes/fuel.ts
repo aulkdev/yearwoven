@@ -1,7 +1,7 @@
 import { defineScene } from '../type.js'
 
 export const fuel = defineScene({
-  id: 'fuel', art: 'fingerprint', intro: 'sweep', holdMs: 4500,
+  id: 'fuel', art: 'fingerprint', intro: 'sweep',
   copy(vm) {
     const projects = vm.data.byProject as { label: string; costUsd: number }[] | undefined
     const models = vm.data.byModel as { name: string; costUsd: number }[] | undefined

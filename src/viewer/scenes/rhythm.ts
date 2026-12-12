@@ -1,7 +1,7 @@
 import { defineScene } from '../type.js'
 
 export const rhythm = defineScene({
-  id: 'rhythm', art: 'clock', intro: 'fillHours', holdMs: 4500,
+  id: 'rhythm', art: 'clock', intro: 'fillHours',
   copy(vm) {
     return {
       headline: vm.texts.peak, kicker: 'Your rhythm · peak hours',

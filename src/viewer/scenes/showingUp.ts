@@ -2,7 +2,7 @@ import { barCenter } from '../woven/arts.js'
 import { defineScene } from '../type.js'
 
 export const showingUp = defineScene({
-  id: 'showingUp', art: 'bars', intro: 'rise', holdMs: 4500,
+  id: 'showingUp', art: 'bars', intro: 'rise',
   copy(vm) {
     const { days, streak, hours } = vm.texts
     return {
