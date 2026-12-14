@@ -2278,11 +2278,28 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my;
+var mkdirArgument = /([^ \t\r\n]+)[ \t]*/y;
+function isRelativeMkdir(text2, start) {
+  mkdirFlag.lastIndex = start;
+  if (!mkdirFlag.test(text2)) return false;
+  mkdirArgument.lastIndex = mkdirFlag.lastIndex;
+  let match, hasPath = false;
+  while (match = mkdirArgument.exec(text2)) {
+    const arg = match[1];
+    if ([";", "&&", "||", "|"].includes(arg)) break;
+    if (!/^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/.test(arg) || arg.split("/").includes("..")) return false;
+    hasPath = true;
+  }
+  return hasPath;
+}
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
-  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
-  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
-  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
+  credentialFlag,
+  // Home names and path components can contain spaces, quotes and operators.
+  // Keep the entire uncertain tail private, including for bare home names.
+  /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -2297,21 +2314,23 @@ var patterns2 = [
   longToken,
   assignment
 ];
-function identityPattern({ redact = [] } = {}) {
-  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!terms.length) return;
-  const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", "giu");
+function identityPatterns({ redact = [] } = {}) {
+  return new Set(redact.map(normalize).filter(Boolean).map((term) => {
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])", "giu");
+  }));
 }
 function createScrubber(options2) {
-  const identity = identityPattern(options2);
-  const checks = identity ? [...patterns2, identity] : patterns2;
+  const identities2 = identityPatterns(options2);
+  const checks = [...patterns2, ...identities2];
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
+        if (pattern === credentialFlag && isRelativeMkdir(text2, match.index)) continue;
+        if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
@@ -3118,18 +3137,29 @@ async function saveStats(raw, out, command, machines) {
 }
 
 // src/cli/digest.ts
-async function identities() {
+async function discoverRoots(claudeDir, codexDir, year, labels) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+}
+async function identities(repos = []) {
   const redact = [userInfo().username];
-  for (const key2 of ["user.name", "user.email"]) {
-    try {
-      const stdout = await git(["config", "--get-all", key2]);
-      redact.push(...stdout.trim().split(/\r?\n/));
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === 1))
-        console.error("Could not read Git " + key2 + " for redaction");
+  async function read(args) {
+    for (const key2 of ["user.name", "user.email"]) {
+      try {
+        const stdout = await git([...args, "--get-all", key2]);
+        redact.push(...stdout.trim().split(/\r?\n/));
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === 1 && "stdout" in error && error.stdout === "" && "stderr" in error && error.stderr === "") continue;
+        throw new Error("Could not read Git identities for redaction");
+      }
     }
   }
-  return redact;
+  await read(["config"]);
+  for (const repo of repos) {
+    const config = ["--git-dir", repo, "config"];
+    await read(config);
+    await read([...config, "--local"]);
+  }
+  return [...new Set(redact)];
 }
 async function saveDigest(file, out) {
   const path = out ?? join4(outputDir(file.year), "digest.json");
@@ -3153,7 +3183,7 @@ async function digest({
   codexDir = join4(homedir5(), ".codex")
 }) {
   const labels = /* @__PURE__ */ new Map();
-  const roots = noGit ? void 0 : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+  const roots = noGit ? void 0 : await discoverRoots(claudeDir, codexDir, year, labels);
   let warnings = 0;
   const coverage2 = {};
   const opts = (source5) => ({
@@ -3170,7 +3200,7 @@ async function digest({
     yield* codexEvents(codexDir, opts("codex"));
     if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ });
   }
-  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities() });
+  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities(roots?.repos.keys()) });
   if (warnings) console.error("Source warnings: " + warnings);
   await saveDigest(file, out);
 }
@@ -3338,16 +3368,16 @@ async function readYearbook(path) {
   }
   return parseYearbook(book);
 }
-async function loadStats(paths, year) {
+async function loadStats(paths, year, report = console.error) {
   const collectYear = paths.length ? void 0 : year ?? defaultYear();
   if (collectYear !== void 0) {
     paths = [collectPath(collectYear)];
-    console.error("Using default stats file: " + paths[0]);
+    report("Using default stats file: " + paths[0]);
   }
   const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
   const { raw, machines } = mergeStatsWithMachines(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
-  if (raw.overlap) console.error(overlapNote);
+  if (raw.overlap) report(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);
   const book = {
@@ -3445,18 +3475,22 @@ async function apply({
   codexDir = join7(homedir6(), ".codex")
 }) {
   const raw = await readEnrichment(enrichment2);
-  const { book, sessions } = await loadStats(stats2, requested);
+  const messages = [];
+  const { book, sessions } = await loadStats(stats2, requested, (message) => messages.push(message));
   const { year } = book.meta;
   const paths = /* @__PURE__ */ new Map();
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
-  const guard = { projectLabels: [], extraTerms: await identities() };
+  const labels = /* @__PURE__ */ new Map();
+  const roots = await discoverRoots(claudeDir, codexDir, year, labels);
+  const guard = { projectLabels: [], extraTerms: await identities(roots.repos.keys()) };
+  for (const message of messages) console.error(message);
   const terms = /* @__PURE__ */ new Map();
   const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? void 0 : (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
   let warnings = 0;
   const opts = {
     year,
     includeText: true,
-    labels: /* @__PURE__ */ new Map(),
+    labels,
     onWarn: () => warnings++,
     onCoverage: () => {
     }
