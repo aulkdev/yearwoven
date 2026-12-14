@@ -1,5 +1,6 @@
 import { mergeDigests, type Digest } from './digest.js'
 import { rejectLegacyCache, type StatsFile } from './parse-stats.js'
+import type { ScrubOptions } from './scrub.js'
 import { stretchProject, stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -322,12 +323,12 @@ export function mergeRaw(a: RawAggregates, b: RawAggregates): RawAggregates {
   return mergeStatsFiles([{ raw: a, machine: 'machine A' }, { raw: b, machine: 'machine B' }])
 }
 
-export function merge(files: readonly Digest[]): Digest
+export function merge(files: readonly Digest[], options?: ScrubOptions): Digest
 export function merge(files: readonly StatsFile[]): RawAggregates
-export function merge(files: readonly (StatsFile | Digest)[]): RawAggregates | Digest
-export function merge(files: readonly (StatsFile | Digest)[]) {
+export function merge(files: readonly (StatsFile | Digest)[], options?: ScrubOptions): RawAggregates | Digest
+export function merge(files: readonly (StatsFile | Digest)[], options?: ScrubOptions) {
   if (!files.length) throw new Error('Expected at least one file')
-  if (files.every(f => f.kind === 'yearwoven.digest')) return mergeDigests(files)
+  if (files.every(f => f.kind === 'yearwoven.digest')) return mergeDigests(files, options)
   if (files.every(f => f.kind === 'yearwoven.stats')) return mergeStatsFiles(files)
   throw new Error('Cannot merge stats and digests together')
 }

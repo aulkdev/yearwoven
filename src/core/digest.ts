@@ -174,9 +174,9 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, seed: nu
   return samples.finish(year ?? new Date().getFullYear(), canonicalStatKeys.filter(key => values?.get(key)), { ranges, nonzero })
 }
 
-export function mergeDigests(files: readonly Digest[]): Digest {
+export function mergeDigests(files: readonly Digest[], options?: ScrubOptions): Digest {
   const year = files[0].year
-  const samples = sampler(year)
+  const samples = sampler(year, options)
   for (const file of files) {
     if (file.year !== year) throw new Error('Cannot merge different years')
     for (const s of file.samples) samples.add(s.month, s.source, s.text, s.project)

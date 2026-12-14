@@ -49,6 +49,21 @@ function isRelativeMkdir(text: string, start: number) {
   return hasPath
 }
 
+// Fail closed: shell quoting, expansions and remote commands make both the
+// command and the end of a password ambiguous. On any line that mentions a
+// database client, mask each attached password flag through the end of the
+// line. Only port mappings such as -p3306:3306 are left alone.
+const databaseClient = /\b(?:mysql|mariadb)\b/i
+const attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g
+function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
+  for (const line of text.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    if (!databaseClient.test(line[0])) continue
+    attachedPassword.lastIndex = 0
+    const flag = attachedPassword.exec(line[0])
+    if (flag) ranges.push({ start: line.index + flag.index, end: line.index + line[0].length })
+  }
+}
+
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
@@ -83,10 +98,18 @@ export function createScrubber(options?: ScrubOptions) {
     // Match against the same normalized line. Replacing a phone number inside
     // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
+    databasePasswords(text, ranges)
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
-        if (pattern === credentialFlag && isRelativeMkdir(text, match.index)) continue
+        if (pattern === credentialFlag) {
+          if (isRelativeMkdir(text, match.index)) continue
+          // A value that looks like another flag is still masked, but the
+          // flag can carry its own secret, as in "-p --token x". Only an
+          // unquoted flag-like value directly after any credential flag is rescanned.
+          const value = /^(?:-p|--(?:token|password|api-key|secret))\s+(?=--)/i.exec(match[0])
+          if (value) pattern.lastIndex = match.index + value[0].length
+        }
         // A literal may also overlap itself. Advance by one Unicode character.
         if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
         if (pattern === phone && match[1]) continue // ISO date before a time

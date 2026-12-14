@@ -7,13 +7,14 @@ import { claudeCodeCwds, claudeCodeEvents, type SourceOpts } from '../core/sourc
 import { codexCwds, codexEvents } from '../core/sources/codex.js'
 import { git, gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
-import { outputDir } from './paths.js'
+import { displayPath, outputDir } from './paths.js'
 
-export async function discoverRoots(claudeDir: string, codexDir: string, year: number, labels: Map<string, string>) {
-  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+export async function discoverRoots(year: number, labels = new Map<string, string>(),
+  claudeDir = join(homedir(), '.claude'), codexDir = join(homedir(), '.codex')) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels, true)
 }
 
-export async function identities(repos: Iterable<string> = []) {
+export async function identities(gitDirs: Iterable<string> = []) {
   const redact = [userInfo().username]
   async function read(args: string[]) {
     for (const key of ['user.name', 'user.email']) {
@@ -29,7 +30,7 @@ export async function identities(repos: Iterable<string> = []) {
     }
   }
   await read(['config'])
-  for (const repo of repos) {
+  for (const repo of gitDirs) {
     const config = ['--git-dir', repo, 'config']
     // Effective config includes conditional and worktree identities, but can
     // silently fall back to global values if the repository disappeared.
@@ -50,14 +51,14 @@ export async function saveDigest(file: Digest, out?: string) {
   } finally {
     await handle.close()
   }
-  console.error(`${path} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`)
+  console.error(`${displayPath(path)} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`)
   console.error('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
 }
 
 export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
-  const roots = noGit ? undefined : await discoverRoots(claudeDir, codexDir, year, labels)
+  const roots = noGit ? undefined : await discoverRoots(year, labels, claudeDir, codexDir)
   let warnings = 0
   const coverage: Stats['coverage'] = {}
   const opts = (source: keyof typeof coverage): SourceOpts => ({
@@ -68,7 +69,7 @@ export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.c
     yield* codexEvents(codexDir, opts('codex'))
     if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ })
   }
-  const file = await buildDigest(events(), year, { year, coverage, redact: await identities(roots?.repos.keys()) })
+  const file = await buildDigest(events(), year, { year, coverage, redact: await identities(roots?.gitDirs) })
   if (warnings) console.error('Source warnings: ' + warnings)
   await saveDigest(file, out)
 }

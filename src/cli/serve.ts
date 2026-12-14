@@ -1,4 +1,5 @@
 import { buildDefaults } from './args.js'
+import { displayError } from './paths.js'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
@@ -41,7 +42,7 @@ async function sendFile(root: string, url: string, head: boolean, res: ServerRes
     // Invalid URLs and inaccessible files are indistinguishable to clients.
     if (!res.headersSent) missing()
     else res.destroy()
-    if (process.env.YEARWOVEN_DEBUG === '1') console.error(error)
+    if (process.env.YEARWOVEN_DEBUG === '1') console.error(displayError(error))
   }
 }
 

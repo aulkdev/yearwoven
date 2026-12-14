@@ -1,3 +1,4 @@
+import { commonWord } from './common-words.js'
 import { copy, fallbackTitle, interpolate, number, rapidKicker, rapidLines } from './copy.js'
 import { canonicalStat, statValues, transcriptCoverage, growthDays } from './stat-values.js'
 import { guardContext, guardPublic, mentions } from './public-guard.js'
@@ -66,7 +67,13 @@ function times(year: number, stats: Stats): Group[] {
   ]
 }
 
-export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
+interface Hosting {
+  noCost: boolean
+  privateTerms: string[]
+  onWording?: () => void
+}
+
+export function buildViewModel(y: Yearbook, o: ViewOptions, hosting?: Hosting): SceneVM[] {
   const { meta, stats: s, enrichment: e } = y
   const reveal = o.mode === 'reveal'
   const hidden = [...o.hiddenProjects, ...o.hiddenTopics]
@@ -76,6 +83,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     }
   }
   const ctx = guardContext(s, e, hidden)
+  if (hosting) {
+    ctx.extraTerms.push(...hosting.privateTerms)
+    ctx.noCost = hosting.noCost
+  }
   const visible = (text: string) => !mentions(text, hidden)
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
   const coverage = { ...s.coverage, ...meta.coverage }
@@ -90,7 +101,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   // Only fixed copy, identifiers, formatted dates and numbers go straight into add.
   // Check enrichment at its point of use, recording rejected slots for this scene.
   function untrusted(guarded: string[], slot: string, text: string, fallback: string) {
-    if (text.trim() && safe(text)) return text
+    if (text.trim() && safe(text)) {
+      hosting?.onWording?.()
+      return text
+    }
     guarded.push(slot)
     return fallback
   }
@@ -106,7 +120,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     if (usesTranscript && note) vm.coverageNote = note
     if (id === 'topTopics' && meta.machines > 1 && e?.topics.some(t => t.count))
       vm.coverageNote = copy.localTopics
-    if (guarded?.length) vm.data.guarded = guarded
+    if (!hosting && guarded?.length) vm.data.guarded = guarded
     scenes.push(vm)
     return vm
   }
@@ -131,10 +145,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     : s.tokens.total ? copy.tokens(s.tokens.total) + ' from cached totals'
     : s.toolCalls ? number(s.toolCalls) + (s.toolCalls === 1 ? ' cached tool call' : ' cached tool calls')
     : copy.commits(s.commits.count)
-  add('cover', { year, ...(usageOnly ? { usage } : { sessions }) }, { ...fingerprint, sessions: s.sessions })
+  add('cover', { year, ...(usageOnly ? { usage } : { sessions }) }, hosting ? { daily: s.daily } : { ...fingerprint, sessions: s.sessions })
   if (s.activeDays) {
     const { from, to } = s.longestStreak
-    add('showingUp', { days, streak, ...hours }, {
+    add('showingUp', { days, streak, ...hours }, hosting ? { daily: s.daily } : {
       daily: s.daily, activeDays: s.activeDays, longestStreak: { from, to, days: s.longestStreak.days },
       ...(full && { activeHours: s.activeHours }),
     }, full)
@@ -154,7 +168,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
       const a = copy.months[new Date(from).getUTCMonth()], b = copy.months[new Date(to).getUTCMonth()]
       const total = s.daily.slice(first, end).reduce((sum, n) => sum + n, 0)
       return [{
-        from, to, start: first / length, end: end / length, rate: total / (end - first),
+        ...(!hosting && { from, to }), start: first / length, end: end / length, rate: total / (end - first),
         range: a === b ? a : a + '–' + b,
         label: untrusted(guarded, `eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i)),
       }]
@@ -173,7 +187,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     add('built', {
       projects: copy.projects(projects.length), activity, ...(commits && { commits: copy.commits(commits) }),
     }, {
-      projectCount: projects.length, commits, categories: bars,
+      projectCount: projects.length, ...(!hosting && { commits, categories: bars }),
       ...(reveal && { projects: projects.slice(0, 3).map(({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted }) =>
         ({ label, sessions, prompts, commits, activeDays, peakHour, added, deleted })) }),
     }, bars.length > 0)
@@ -184,7 +198,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   })
   if (e?.topics.length) {
     const guarded: string[] = []
-    const specific = e.topics.filter(t => t.count !== 0 && (!reveal || visible(t.label)))
+    const specific = e.topics.filter(t => t.count !== 0 && (!hosting || t.count !== undefined) && (!reveal || visible(t.label)))
       .map((t, i) => ({
         label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category), count: t.count,
       }))
@@ -205,15 +219,18 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   if (big.date) {
     const guarded: string[] = []
     const biggest = copy.biggest(big)
+    const repeatsBiggest = /\{biggestDay(?:\.prompts)?\}/.test(e?.bigOne?.[o.mode] ?? '')
+    const line = e?.bigOne && !(hosting && repeatsBiggest) ? tierLine(guarded, 'line', e.bigOne, biggest) : undefined
     add('bigOne', {
       biggest, ...(longest.minutes > 0 && { session: copy.session(longest.minutes, reveal && longest.lowerBound) }),
-      ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
+      ...(line && (!hosting || line !== biggest) && { line }),
     }, {
-      repeatsBiggest: /\{biggestDay(?:\.prompts)?\}/.test(e?.bigOne?.[o.mode] ?? ''),
-      daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
+      ...(!hosting && { repeatsBiggest }),
+      ...((!hosting || !longest.minutes) && { daily: s.daily }),
+      biggestDay: hosting ? { date: big.date } : { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
       ...(longest.minutes > 0 && { longestSession: {
         minutes: longest.minutes, prompts: longest.prompts,
-        ...(longest.lowerBound && { lowerBound: true }),
+        ...(!hosting && longest.lowerBound && { lowerBound: true }),
         ...(longest.start && { start: longest.start }),
         ...(longest.activity && { activity: longest.activity }),
         ...(longest.elapsedMinutes !== undefined && { elapsedMinutes: longest.elapsedMinutes }),
@@ -232,8 +249,9 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   for (let i = 0; i < Math.max(4, facts.length); i++) {
     const fact = facts[i]
     const stat = fact && canonicalStat(fact.stat).replace(/\.(days|prompts)$/, '')
-    const line = tierLine(rapidGuarded, 'lines:' + i, fact?.line, '', fact?.stat)
-    const selected = line && values.get(fact.stat) && !used.has(stat)
+    const eligible = fact && values.get(fact.stat) && !used.has(stat)
+    const line = hosting && !eligible ? '' : tierLine(rapidGuarded, 'lines:' + i, fact?.line, '', fact?.stat)
+    const selected = line && eligible
       ? { stat, line } : templates.find(t => !used.has(t.stat))
     if (!selected) continue
     used.add(selected.stat)
@@ -248,7 +266,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     return { source, sessions, share, prompts }
   })
   if (s.prompts && (sources.length || models.length))
-    add('crew', {}, { sources, models })
+    add('crew', {}, hosting ? {
+      sources: sources.map(({ source, share, prompts }) => ({ source, share, prompts })),
+      models: models.map(({ name }) => ({ name })),
+    } : { sources, models })
   const families = ranked(crewModels(s, false, visible).flatMap(m =>
     m.messages ? [{ label: m.name, value: m.messages }] : []))
   if (families.length) add('topModels', {}, {
@@ -263,7 +284,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     // Ignore floating-point drift, but keep real sub-cent daily usage.
     const unlinkedUsd = s.cost.usd - linked
     const tolerance = 1e-9 * Math.max(1, s.cost.usd)
-    const fuel = add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, {
+    const fuel = add('fuel', { tokens: copy.tokens(s.tokens.total), ...price }, hosting ? {} : {
       tokens: s.tokens.total,
       ...(cost && { costUsd: s.cost.usd, asOf: s.cost.asOf }),
       ...(cost && reveal && {
@@ -299,14 +320,14 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     }, true, guarded)
   }
   const badges = s.badges.filter(b => full || !['longHaul', 'toolbox'].includes(b.id))
-    .map(({ id, name, tier, value }) => ({ id, name, tier, value }))
+    .map(({ id, name, tier, value }) => hosting ? { id, name } : { id, name, tier, value })
   if (badges.length) add('badges', {}, { badges }, badges.some(b => ['longHaul', 'toolbox'].includes(b.id)))
   const titleGuarded: string[] = []
   if (s.hours.some(Boolean)) add('title', {
     title: title(titleGuarded),
     why: tierLine(titleGuarded, 'why', e?.title?.why, copy.why(s)),
-    ...(e?.title?.emoji && { emoji: untrusted(titleGuarded, 'emoji', e.title.emoji, copy.emoji) }),
-  }, { hours: s.hours, daily: s.daily }, false, titleGuarded)
+    ...(!hosting && e?.title?.emoji && { emoji: untrusted(titleGuarded, 'emoji', e.title.emoji, copy.emoji) }),
+  }, hosting ? {} : { hours: s.hours, daily: s.daily }, false, titleGuarded)
   const panels = usageOnly ? [
     ...(s.agentRuns ? [['Agent runs', number(s.agentRuns)]] : []),
     ...(s.toolCalls ? [[toolLabel, number(s.toolCalls)]] : []),
@@ -337,10 +358,84 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
     ...(cost && { 'API list prices': Object.values(s.cost.bySource) }),
   }
+  if (hosting && cost) {
+    // Inactive legacy counters can contain arbitrary keys. Export only numeric values.
+    textures['API list prices'] = textures['API list prices'].map(value => typeof value === 'number' ? value : 0)
+  }
   const summaryGuarded: string[] = []
-  add('summary', { year, title: title(summaryGuarded), ...(usageOnly ? { usage } : { days, streak, sessions }), ...hours, ...price }, {
+  add('summary', {
+    year, title: title(summaryGuarded), ...(!hosting && { ...(usageOnly ? { usage } : { days, streak, sessions }), ...hours }), ...price,
+  }, hosting ? {
+    daily: s.daily, panels, sunHour: s.peakHours[0],
+    textures: Object.fromEntries(panels.map(([label]) => [label, textures[label]])),
+  } : {
     ...fingerprint, panels, textures, sunHour: s.peakHours[0], activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
     ...(cost && { costUsd: s.cost.usd }),
   }, full, summaryGuarded)
   return scenes
 }
+
+const hostedOptions: ViewOptions = { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: false }
+
+function hasActivity({ stats }: Yearbook) {
+  return stats.sessions || stats.prompts || stats.commits.count
+}
+
+function identityParts(identity: string) {
+  const parts = identity.includes('@') ? [identity.split('@')[0]] : identity.normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u)
+  return parts.filter(part => [...part].length >= 4 && !commonWord(part))
+}
+
+// The guard compacts separators, but month names and date order still vary.
+function pricingDates(asOf: string) {
+  if (!asOf) return []
+  const [year, month, day] = asOf.split('-')
+  const long = new Date(asOf).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+  const months = [month, String(+month), copy.months[+month - 1], long]
+  const n = +day, suffix = n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'
+  const days = [day, String(n), n + suffix, day + suffix]
+  return [asOf, ...months.flatMap(m => days.flatMap(d => [m + d + year, d + m + year, year + m + d]))]
+}
+
+function hostingTerms(stats: Stats, identities: string[], noCost: boolean) {
+  const { byModel, unpriced, asOf } = stats.cost
+  return [...new Set([
+    ...identities, ...identities.flatMap(identityParts),
+    ...stats.models.map(m => m.name), ...Object.keys(byModel), ...unpriced,
+    ...(noCost ? pricingDates(asOf) : []),
+  ])]
+}
+
+// Reuse the scene selection and interpolation rules before requiring Git.
+export function hasPublicWording(book: Yearbook, noCost = false) {
+  if (!book.enrichment || !hasActivity(book)) return false
+  let found = false
+  buildViewModel(book, hostedOptions, {
+    noCost, privateTerms: hostingTerms(book.stats, [], noCost),
+    onWording: () => { found = true },
+  })
+  return found
+}
+
+// Resolve guarded wording while project labels and topic matches are still available.
+export function publicPayload(book: Yearbook, identities: string[], noCost = false) {
+  const { meta, stats } = book
+  const base = { kind: 'yearwoven.public' as const, meta: { year: meta.year, overlap: meta.overlap } }
+  if (!hasActivity(book)) return { ...base, scenes: [] }
+  const { input, output, cacheRead, cacheWrite } = stats.tokens
+  const { usd, asOf } = stats.cost
+  const privateTerms = hostingTerms(stats, identities, noCost)
+  const models = (showCost: boolean) => buildViewModel(book, { ...hostedOptions, showCost }, { noCost, privateTerms })
+  const cost = !noCost && usd > 0
+  const scenes = models(cost)
+  const rankedModels = scenes.some(vm => vm.id === 'topModels')
+  return {
+    ...base,
+    stats: { peakHours: stats.peakHours, tokens: { input, output, cacheRead, cacheWrite }, ...(cost && { cost: { asOf } }) },
+    scenes: scenes.filter(vm => vm.id !== 'crew' || !rankedModels),
+    // Only Fuel and Summary change when Show cost is unchecked.
+    ...(cost && { withoutCost: models(false).filter(vm => vm.id === 'fuel' || vm.id === 'summary') }),
+  }
+}
+
+export type PublicPayload = ReturnType<typeof publicPayload>

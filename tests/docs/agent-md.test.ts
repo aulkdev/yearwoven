@@ -51,3 +51,9 @@ test('the fflate license ships with the distribution', () => {
   for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md'])
     expect(readFileSync(file, 'utf8').includes(license), file).toBe(true)
 })
+
+test('AGENT.md explains the ZIP fallback when Git identity lookup fails', () => {
+  const guide = readFileSync('AGENT.md', 'utf8').split('## 3.')[0]
+  expect(guide).toMatch(/digest.*merg.*apply.*local Git identity lookup/i)
+  expect(guide).toMatch(/stats-only.*build --year 2026 --stats stats.json/i)
+})

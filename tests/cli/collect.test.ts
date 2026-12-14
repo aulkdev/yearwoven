@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
@@ -35,11 +35,15 @@ afterAll(async () => {
 })
 
 function cli(...args: string[]) {
+  return cliWithEnv({}, ...args)
+}
+
+function cliWithEnv(env: NodeJS.ProcessEnv, ...args: string[]) {
   const { status, stderr, stdout } = spawnSync(process.execPath, ['cli.mjs', ...args], {
     cwd: home, encoding: 'utf8',
     env: {
       ...process.env, HOME: home, USERPROFILE: home, YEARWOVEN_DEBUG: '',
-      GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', ...env,
     },
   })
   if (args.includes('-h') || args.includes('--help')) expect(stdout).toContain('Usage:')
@@ -211,7 +215,8 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(digest.available).not.toContain('toolCalls')
   expect(json).toContain('«redacted» this')
   expect(json).not.toMatch(/private|Please check|task-notification|command-message|Please delegate|Please read summary|Please process notification/)
-  expect(result.stderr).toContain(path)
+  expect(result.stderr).not.toContain(home)
+  expect(result.stderr).toContain('~/yearwoven/2026/digest.json')
   expect(result.stderr).toContain(Buffer.byteLength(json) + ' bytes')
   expect(result.stderr).toContain(digest.samples.length + ' samples')
   expect(result.stderr).toContain('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
@@ -234,6 +239,189 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(JSON.parse(await readFile(join(home, 'legacy-merged.json'), 'utf8')).available).toEqual([])
   await writeFile(join(home, 'invalid.json'), JSON.stringify({ ...digest, available: [1] }))
   expect(cli('merge', 'invalid.json').status).toBe(1)
+})
+
+test('digest merge scrubs receiving identities from both sample lists and labels', async () => {
+  await writeFile(join(home, 'gitconfig'), '[user]\n name = Receiver Finch\n')
+  await writeFile(join(home, 'incoming.json'), JSON.stringify({
+    kind: 'yearwoven.digest', profile: 'cli', schemaVersion: 1, year: 2026, statKeys: [],
+    samples: [{ month: 1, source: 'codex', project: 'Receiver Finch', text: 'Ask Receiver Finch for feedback' }],
+    projects: [
+      { label: 'Receiver Finch', samples: ['Review the new layout'] },
+      { label: 'garden', samples: ['Review with Receiver Finch today'] },
+    ],
+  }))
+  expect(cli('merge', 'incoming.json', '--out', 'received.json').status).toBe(0)
+  const json = await readFile(join(home, 'received.json'), 'utf8')
+  expect(json).not.toContain('Receiver Finch')
+  const merged = JSON.parse(json)
+  expect(merged.samples).toEqual([{ month: 1, source: 'codex', text: 'Ask «redacted» for feedback' }])
+  expect(merged.projects).toEqual([{ label: 'garden', samples: ['Review with «redacted» today'] }])
+})
+
+test('digest merge discovers the receiving worktree from outside the checkout', async () => {
+  const receiver = join(home, 'receiver')
+  const main = join(receiver, 'main'), linked = join(receiver, 'linked')
+  await mkdir(main, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', ['-C', main, ...args], {
+    env: { HOME: receiver, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' },
+  })
+  git('init', '-q', '-b', 'main')
+  git('-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', 'commit', '-q', '--allow-empty', '-m', 'base')
+  git('worktree', 'add', '-q', '-b', 'linked', linked)
+  git('config', 'extensions.worktreeConfig', 'true')
+  git('-C', linked, 'config', '--worktree', 'user.name', 'Linked Wren')
+  const project = join(linked, 'src/sub')
+  await mkdir(project, { recursive: true })
+  await mkdir(join(receiver, '.claude'))
+  await writeFile(join(receiver, '.claude/history.jsonl'), JSON.stringify({
+    project, sessionId: 'local', timestamp: '2026-06-01T12:00:00Z', display: 'Ask Linked Wren for feedback',
+  }))
+  const run = (...args: string[]) => cliWithEnv({ HOME: receiver, USERPROFILE: receiver }, ...args)
+  expect(run('digest', '--year', '2026', '--out', 'daily.json').status).toBe(0)
+  expect(await readFile(join(home, 'daily.json'), 'utf8')).toContain('Ask «redacted» for feedback')
+  const text = 'Review with Linked Wren today'
+  await writeFile(join(home, 'input.json'), JSON.stringify({
+    kind: 'yearwoven.digest', profile: 'cli', schemaVersion: 1, year: 2026, statKeys: [],
+    samples: [{ month: 1, source: 'codex', project: 'Linked Wren', text }],
+    projects: [{ label: 'Linked Wren', samples: [text] }, { label: 'garden', samples: [text] }],
+  }))
+  const merge = ['merge', 'daily.json', 'input.json', '--out']
+  expect(run(...merge, 'combo.json').status).toBe(0)
+  const json = await readFile(join(home, 'combo.json'), 'utf8')
+  expect.soft(json).not.toContain('Linked Wren')
+  const merged = JSON.parse(json)
+  expect.soft(merged.samples).toContainEqual({ month: 1, source: 'codex', text: 'Review with «redacted» today' })
+  expect.soft(merged.projects).toContainEqual({ label: 'garden', samples: ['Review with «redacted» today'] })
+
+  await writeFile(join(main, '.git/worktrees/linked/config.worktree'), '[broken\n')
+  expect.soft(run(...merge, 'blocked.json')).toEqual({
+    status: 1, stderr: 'yearwoven: Could not read Git identities for redaction\n',
+  })
+  expect(await readdir(home)).not.toContain('blocked.json')
+})
+
+test('digest merge uses the input year for receiving Codex history', async () => {
+  const receiver = join(home, 'codex-receiver')
+  const dir = join(receiver, '.codex/sessions/2042')
+  await mkdir(dir, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', ['-C', receiver, ...args], {
+    env: { HOME: receiver, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' },
+  })
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Local Raven')
+  await writeFile(join(dir, 'session.jsonl'), JSON.stringify({
+    type: 'session_meta', timestamp: '2042-06-01T12:00:00Z', payload: { cwd: receiver },
+  }))
+  for (const year of [2041, 2042]) {
+    await writeFile(join(home, 'remote.json'), JSON.stringify({
+      kind: 'yearwoven.digest', profile: 'cli', schemaVersion: 1, year, statKeys: [], projects: [],
+      samples: [{ month: 1, source: 'codex', text: 'Ask Local Raven for feedback' }],
+    }))
+    const result = cliWithEnv({ HOME: receiver, USERPROFILE: receiver }, 'merge', 'remote.json', '--out', 'result.json')
+    expect(result.status, result.stderr).toBe(0)
+    expect(await readFile(join(home, 'result.json'), 'utf8'))
+      .toContain(year === 2042 ? 'Ask «redacted» for feedback' : 'Ask Local Raven for feedback')
+  }
+})
+
+test('apply resolves symlink parents and home aliases in build suggestions', async () => {
+  const physical = join(home, 'physical/Finch'), alias = join(home, 'alias') + '/'
+  await mkdir(join(physical, 'target/deep'), { recursive: true })
+  await symlink(physical, join(home, 'alias'), 'junction')
+  await symlink(join(physical, 'target/deep'), join(physical, 'link'), 'junction')
+  expect(cli(...collect, '--out', 'stats.json').status).toBe(0)
+  await writeFile(join(home, 'minimal.json'), '{"schemaVersion":1}')
+  for (const [dir, out, actual, shown] of [
+    [physical, physical + '/link/../symlink.json', 'target/symlink.json', '~/target/symlink.json'],
+    [alias, join(physical, 'annual book.json'), 'annual book.json', "~/'annual book.json'"],
+    [alias, 'physical/Finch/relative.json', 'relative.json', '~/relative.json'],
+  ]) {
+    const result = cliWithEnv({ HOME: dir, USERPROFILE: dir }, 'apply', 'minimal.json', '--stats', 'stats.json', '--out', out)
+    expect(result.status, result.stderr).toBe(0)
+    expect.soft(result.stderr).not.toContain('Finch')
+    const arg = result.stderr.match(/^yearwoven build --yearbook (.+) --open$/m)![1]
+    expect.soft(arg).toBe(shown)
+    const expanded = execFileSync('sh', ['-c', 'printf "%s" ' + arg], { env: { HOME: dir }, encoding: 'utf8', cwd: home })
+    const written = await realpath(join(physical, actual))
+    await expect.soft(realpath(isAbsolute(expanded) ? expanded : join(home, expanded))).resolves.toBe(written)
+  }
+})
+
+test('default summaries keep a symlinked yearwoven directory private and the suggestion builds', async () => {
+  const dir = join(home, 'physical-home/Finch'), backup = join(home, 'backup/Finch/private')
+  await mkdir(dir, { recursive: true })
+  await mkdir(backup, { recursive: true })
+  await symlink(backup, join(dir, 'yearwoven'), 'junction')
+  await writeFile(join(home, 'minimal.json'), '{"schemaVersion":1}')
+  await cp('dist/viewer.html', join(home, 'viewer.html'))
+  const env = { HOME: dir, USERPROFILE: dir }
+  const run = (...args: string[]) => {
+    const result = cliWithEnv(env, ...args)
+    expect(result.status, result.stderr).toBe(0)
+    expect.soft(result.stderr).not.toContain('Finch')
+    return result.stderr
+  }
+  expect.soft(run('digest', '--year', '2026')).toContain('~/yearwoven/2026/digest.json')
+  await symlink(backup, join(home, 'local-output'), 'junction')
+  expect.soft(run('digest', '--year', '2026', '--out', 'local-output/copy.json')).toContain('local-output/copy.json')
+  const explicit = join(dir, 'yearwoven') + '/2026/../other.json'
+  expect.soft(run('digest', '--year', '2026', '--out', explicit)).toContain('~/yearwoven/other.json')
+  run(...collect)
+  const summary = run('apply', 'minimal.json', '--year', '2026')
+  expect.soft(summary).toContain('Using default stats file: ~/yearwoven/2026/stats.')
+  expect.soft(summary).toContain('Wrote ~/yearwoven/2026/yearbook.json')
+  const arg = summary.match(/^yearwoven build --yearbook (.+) --open$/m)![1]
+  expect.soft(arg).toBe('~/yearwoven/2026/yearbook.json')
+  const expanded = execFileSync('sh', ['-c', 'printf "%s" ' + arg], { env, encoding: 'utf8', cwd: home })
+  expect(await realpath(isAbsolute(expanded) ? expanded : join(home, expanded)))
+    .toBe(await realpath(join(backup, '2026/yearbook.json')))
+  run('build', '--yearbook', expanded)
+})
+
+test('filesystem errors hide absolute home paths on reads and writes', async () => {
+  const dir = join(home, 'private-home')
+  await mkdir(join(dir, 'yearwoven/2026/digest.json'), { recursive: true })
+  const run = (...args: string[]) => cliWithEnv({ HOME: dir, USERPROFILE: dir }, ...args)
+  expect(run('digest', '--year', '2026', '--out', 'valid.json').status).toBe(0)
+  const debug = cliWithEnv({ HOME: dir, USERPROFILE: dir, YEARWOVEN_DEBUG: '1' }, 'build', '--yearbook', join(dir, 'missing.json'))
+  expect.soft(debug.stderr).not.toContain(dir)
+  for (const args of [['digest', '--year', '2026'], ['merge', 'valid.json'], ['build', '--yearbook', join(dir, 'missing.json')]]) {
+    const result = run(...args)
+    expect(result.status).toBe(1)
+    expect.soft(result.stderr).not.toContain(dir)
+    expect.soft(result.stderr).toContain(args[0] === 'build' ? 'ENOENT' : 'EISDIR')
+    expect.soft(result.stderr).toContain(args[0] === 'build' ? '~/missing.json' : '~/yearwoven/2026/digest.json')
+  }
+})
+
+test('ZIP fallback with empty PATH supports stats only', async () => {
+  const run = (...args: string[]) => cliWithEnv({ PATH: '' }, ...args)
+  expect(run(...collect, '--out', 'offline.json').status).toBe(0)
+  expect(run('merge', 'offline.json', '--out', 'offline-merged.json').status).toBe(0)
+  await cp('dist/viewer.html', join(home, 'viewer.html'))
+  expect(run('build', '--year', '2026', '--stats', 'offline-merged.json').status).toBe(0)
+  await writeFile(join(home, 'offline-minimal.json'), '{"schemaVersion":1}')
+  expect(cli('digest', '--year', '2026', '--out', 'offline-digest.json').status).toBe(0)
+  for (const args of [['digest'], ['digest', '--no-git'], ['merge', 'offline-digest.json'],
+    ['apply', 'offline-minimal.json', '--stats', 'offline.json']]) {
+    expect(run(...args)).toEqual({ status: 1, stderr: 'yearwoven: Could not read Git identities for redaction\n' })
+  }
+})
+
+test('apply hides home and suggests a shell-safe yearbook path', async () => {
+  expect(cli(...collect, '--claude-dir', claude.dir).status).toBe(0)
+  await writeFile(join(home, 'minimal.json'), JSON.stringify({ schemaVersion: 1 }))
+  for (const path of ['yearwoven/2026/yearbook.json', "my books/Finch's $HOME.json"]) {
+    const out = path.startsWith('yearwoven') ? [] : ['--out', join(home, path)]
+    const result = cli('apply', '--year', '2026', 'minimal.json', ...out)
+    expect(result.status, result.stderr).toBe(0)
+    expect.soft(result.stderr).not.toContain(home)
+    const command = result.stderr.match(/^yearwoven build --yearbook (.+) --open$/m)![1]
+    expect.soft(execFileSync('sh', ['-c', 'printf "%s\\n" ' + command], {
+      env: { HOME: home }, encoding: 'utf8', cwd: home,
+    })).toBe(join(home, path) + '\n')
+  }
 })
 
 test('apply counts local prompts, merges stats, reports drops privately and writes a yearbook', async () => {
@@ -394,7 +582,7 @@ test.each([
     await writeFile(enrichment, JSON.stringify({ schemaVersion: 1, topics: [], eras: [], rapidFire: [] }))
   }
   const roots = vi.spyOn(gitSource, 'resolveProjectRoots').mockResolvedValue({
-    repos: new Map([[repo, 'synthetic']]), skipped: 0,
+    repos: new Map([[repo, 'synthetic']]), gitDirs: new Set([repo]), skipped: 0,
   })
   // Only discovery is simulated for vanished repositories. Run real Git outside
   // the checkout so neither its config nor the host's config supplies a name.

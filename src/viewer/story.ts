@@ -6,7 +6,7 @@ import { topProjects } from './scenes/topProjects.js'
 import { topTopics } from './scenes/topTopics.js'
 import type { Bounds } from './canvas.js'
 import { prepare, type Copy } from './type.js'
-import { buildViewModel, type SceneId, type SceneVM, type ViewOptions } from '../core/viewmodel.js'
+import { buildViewModel, type PublicPayload, type SceneId, type SceneVM, type ViewOptions } from '../core/viewmodel.js'
 import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 import { INTRO_MS, WovenAnimator, type Intro } from './woven/animator.js'
 import type { arts } from './woven/arts.js'
@@ -41,13 +41,26 @@ export const scenes: Record<SceneId, Scene> = {
 }
 export interface Card { scene: Scene; vm: SceneVM }
 
-export function loadYearbook(): Yearbook {
-  const book: unknown = JSON.parse(document.getElementById('yearbook')?.textContent ?? '')
-  return parseYearbook(book)
+type Story = Yearbook | PublicPayload
+
+function isPublicPayload(value: unknown): value is PublicPayload {
+  if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'yearwoven.public'
+    || !('scenes' in value) || !Array.isArray(value.scenes) || !('meta' in value)) return false
+  const alternate = 'withoutCost' in value ? value.withoutCost : []
+  return (!value.scenes.length || 'stats' in value) && Array.isArray(alternate)
+    && [...value.scenes, ...alternate].every(vm => vm.mode === 'public' && vm.id !== 'topProjects')
 }
 
-export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
-  const models = buildViewModel(book, options)
+export function loadYearbook(): Story {
+  const book: unknown = JSON.parse(document.getElementById('yearbook')?.textContent ?? '')
+  return isPublicPayload(book) ? book : parseYearbook(book)
+}
+
+export function buildStory(book: Story, options: ViewOptions): Card[] {
+  if (!('stats' in book)) return []
+  const models = book.kind === 'yearwoven.public'
+    ? book.scenes.map(vm => options.showCost ? vm : book.withoutCost?.find(other => other.id === vm.id) ?? vm)
+    : buildViewModel(book, options)
   const ids = new Set(models.map(vm => vm.id))
   return models.flatMap((vm): Card[] => {
     // Fold the source split and project totals into their
@@ -55,6 +68,8 @@ export function buildStory(book: Yearbook, options: ViewOptions): Card[] {
     if (vm.id === 'crew' && ids.has('topModels') ||
         vm.id === 'built' && ids.has('topProjects')) return []
     const scene = scenes[vm.id]
+    // The hosted scenes are reused on cost changes. Keep playback data separate.
+    vm = { ...vm, data: { ...vm.data } }
     const { data } = vm
     switch (vm.id) {
       case 'rapidFire':
