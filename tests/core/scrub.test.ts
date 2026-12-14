@@ -175,6 +175,26 @@ test.each([
 const home = ['', 'home', 'demo'].join('/')
 const windowsHome = ['C:', 'Users', 'Test'].join('\\')
 
+test.each(['mysql', 'mariadb'])('handles shell spelling and short long-form passwords for %s', client => {
+  const cmd = client + ' -u demo '
+  for (const arg of ['-pAb3', '"-"pAb3', '--password=x', '--password=Ab3', '--password="Ab3"', '--password="a b c"']) {
+    expect.soft(scrub(cmd + arg), arg).toBe(cmd + '«redacted»')
+  }
+  for (const redirect of ['2>&1', '0<&3']) {
+    expect.soft(scrub(cmd + redirect + ' -pAb3')).toBe(cmd + redirect + ' «redacted»')
+  }
+  for (const arg of ['-p', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
+    expect.soft(scrub(cmd + arg)).toBe(cmd + arg)
+  }
+})
+
+test.each([
+  'find . -name mysql -print0',
+  'docker run --name mysql -p3306:3306 mysql',
+])('keeps database names used as option operands in %s', command => {
+  expect(scrub(command)).toBe(command)
+})
+
 test.each([
   ["Here's mysql -u demo -pAb3", "Here's mysql -u demo «redacted»"],
   ['mariadb -udemo "-pAb3"', 'mariadb -udemo «redacted»'],
@@ -186,6 +206,7 @@ test.each([
   ['mysql -pabc\\ def -pSECRET', 'mysql «redacted» «redacted»'],
   ['find . | mysql -print0', 'find . | mysql «redacted»'],
   ['find . -exec mysql -print0', 'find . -exec mysql «redacted»'],
+  ['ssh demo-name mysql -pAb3', 'ssh demo-name mysql «redacted»'],
   ['ssh host mysql -p2222', 'ssh host mysql «redacted»'],
   ['mysql -p"2222"more', 'mysql «redacted»'],
   ['mysql -pabc1', 'mysql «redacted»'],

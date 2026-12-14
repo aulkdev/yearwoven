@@ -52,8 +52,9 @@ function isRelativeMkdir(text: string, start: number) {
 // A MySQL password can be a single character. Keep quoted and escaped
 // parts of the same argument together, including an unfinished quote.
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
-  const databaseCommand = /\b(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
-  const shellToken = /[;&|\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|"'\\])+/g
+  // A find -name or Docker --name operand is not a command.
+  const databaseCommand = /\b(?<!(?:^|\s)--?name[ \t]+["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
+  const shellToken = /[<>]&|[;&|<>\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
   // Start at the command so an apostrophe in preceding prose cannot
   // swallow the flag. Resume after each command separator.
   while (databaseCommand.exec(text)) {
@@ -61,7 +62,10 @@ function databasePasswords(text: string, ranges: { start: number; end: number }[
     let token
     while ((token = shellToken.exec(text))) {
       if (/^[;&|\r\n]$/.test(token[0])) break
-      if (/^["']?-p./.test(token[0]))
+      // Match the shell argument but replace its entire original spelling.
+      const arg = token[0].replace(/\\(.)|"(?:\\.|[^"\\])*"?|'[^']*'?/g, (part, escaped) =>
+        escaped ?? part.slice(1, part.endsWith(part[0]) ? -1 : undefined))
+      if (/^(?:-p|--password=)./.test(arg))
         ranges.push({ start: token.index, end: shellToken.lastIndex })
     }
     if (!token) return

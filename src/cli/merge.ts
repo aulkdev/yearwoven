@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { Digest } from '../core/digest.js'
-import { identities, saveDigest } from './digest.js'
+import { discoverRoots, identities, saveDigest } from './digest.js'
 import { countSessions } from '../core/derive.js'
 import { merge as combine, mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { parseStatsFile } from '../core/stats-file.js'
@@ -58,7 +58,8 @@ async function readMergeInput(path: string) {
 
 export async function merge(args: Extract<Args, { command: 'merge' }>) {
   const files = await Promise.all(args.files.map(readMergeInput))
-  const options = files.every(f => f.kind === 'yearwoven.digest') ? { redact: await identities() } : undefined
+  const roots = files.every(f => f.kind === 'yearwoven.digest') ? await discoverRoots(files[0].year) : undefined
+  const options = roots && { redact: await identities(roots.gitDirs) }
   const { raw, machines } = files.every(f => f.kind === 'yearwoven.stats')
     ? mergeStatsWithMachines(files) : { raw: combine(files, options) }
   if (args.year && args.year !== raw.year) throw new Error('Input year does not match --year')

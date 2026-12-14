@@ -244,6 +244,26 @@ it('scrubs conditional and worktree identities across linked checkouts', async (
   expect(json).toContain('Review this with «redacted» and «redacted»')
 })
 
+it('checks main and linked identities with linked-only history', async () => {
+  await commit('base')
+  const linked = join(home, 'linked')
+  await git(['worktree', 'add', '-b', 'linked', linked])
+  await git(['config', 'extensions.worktreeConfig', 'true'])
+  await git(['config', '--worktree', 'user.name', 'Primary Finch'])
+  await git(['-C', linked, 'config', '--worktree', 'user.name', 'Linked Wren'])
+  const nested = join(linked, 'src/sub')
+  await mkdir(nested, { recursive: true })
+  const prompt = 'Review with Primary Finch and Linked Wren today'
+  const json = await digestPrompts([nested], prompt)
+  expect.soft(json).not.toMatch(/Primary Finch|Linked Wren/)
+  expect.soft(json).toContain('Review with «redacted» and «redacted» today')
+
+  await rm(join(home, 'digest.json'))
+  await writeFile(join(repo, '.git/config.worktree'), '[broken\n')
+  await expect(digestPrompts([nested], prompt)).rejects.toThrow('Could not read Git identities for redaction')
+  await expect(readFile(join(home, 'digest.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 it('aborts digest discovery on a broken repository config below a nested cwd', async () => {
   const nested = join(repo, 'src')
   await mkdir(nested)

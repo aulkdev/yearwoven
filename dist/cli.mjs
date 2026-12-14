@@ -1373,7 +1373,7 @@ async function countTopics(e, events) {
 
 // src/cli/build.ts
 import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3, stat as stat3 } from "node:fs/promises";
-import { basename as basename4, dirname as dirname6, join as join6 } from "node:path";
+import { basename as basename5, dirname as dirname6, join as join6 } from "node:path";
 
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
@@ -2295,14 +2295,15 @@ function isRelativeMkdir(text2, start) {
   return hasPath;
 }
 function databasePasswords(text2, ranges) {
-  const databaseCommand = /\b(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
-  const shellToken = /[;&|\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|"'\\])+/g;
+  const databaseCommand = /\b(?<!(?:^|\s)--?name[ \t]+["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
+  const shellToken = /[<>]&|[;&|<>\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
   while (databaseCommand.exec(text2)) {
     shellToken.lastIndex = databaseCommand.lastIndex;
     let token2;
     while (token2 = shellToken.exec(text2)) {
       if (/^[;&|\r\n]$/.test(token2[0])) break;
-      if (/^["']?-p./.test(token2[0]))
+      const arg = token2[0].replace(/\\(.)|"(?:\\.|[^"\\])*"?|'[^']*'?/g, (part, escaped) => escaped ?? part.slice(1, part.endsWith(part[0]) ? -1 : void 0));
+      if (/^(?:-p|--password=)./.test(arg))
         ranges.push({ start: token2.index, end: shellToken.lastIndex });
     }
     if (!token2) return;
@@ -3038,7 +3039,10 @@ async function resolveProjectRoots(cwds, labels, requireIdentities = false) {
       const commonDir = await revParse("--git-common-dir");
       known = true;
       const common2 = await realpath(commonDir);
-      if (requireIdentities) gitDirs.add(await revParse("--absolute-git-dir"));
+      if (requireIdentities) {
+        gitDirs.add(common2);
+        gitDirs.add(await revParse("--absolute-git-dir"));
+      }
       let label = repos.get(common2);
       if (!label) {
         let root = dirname3(common2);
@@ -3146,18 +3150,44 @@ async function* gitEvents(locations, emails, opts) {
 }
 
 // src/cli/paths.ts
+import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, isAbsolute, join as join3, relative, sep } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute, join as join3, relative, sep } from "node:path";
+function physicalPath(path) {
+  const suffix = [];
+  for (; ; ) {
+    try {
+      return join3(realpathSync.native(path), ...suffix);
+    } catch {
+      const parent = dirname4(path);
+      if (parent === path) return void 0;
+      suffix.unshift(basename4(path));
+      path = parent;
+    }
+  }
+}
 function displayPath(path) {
   const quote = (value) => /^[\w./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
-  if (!isAbsolute(path)) return quote(path);
-  const fromHome = relative(homedir4(), path);
-  if (!fromHome) return "~";
-  if (!isAbsolute(fromHome) && fromHome !== ".." && !fromHome.startsWith(".." + sep))
-    return "~/" + quote(fromHome);
-  const fromCwd = relative(process.cwd(), path) || ".";
+  const home = physicalPath(homedir4());
+  const destination = physicalPath(path);
+  const cwd = physicalPath(".");
+  if (!home || !destination || !cwd) return "[unavailable path]";
+  const inside = (value) => !isAbsolute(value) && value !== ".." && !value.startsWith(".." + sep);
+  const fromHome = relative(home, destination);
+  if (inside(fromHome) && (isAbsolute(path) || !inside(relative(home, cwd))))
+    return fromHome ? "~/" + quote(fromHome) : "~";
+  const fromCwd = relative(cwd, destination) || ".";
   return quote(fromCwd.startsWith("-") ? "./" + fromCwd : fromCwd);
+}
+function displayError(error) {
+  if (error instanceof Error && "path" in error && typeof error.path === "string") {
+    const code = "code" in error ? error.code : "File error";
+    const dest = "dest" in error && typeof error.dest === "string" ? " -> " + displayPath(error.dest) : "";
+    return code + " " + displayPath(error.path) + dest;
+  }
+  if (process.env.YEARWOVEN_DEBUG === "1" && error instanceof Error) return error.stack ?? error.message;
+  return error instanceof Error ? error.message : String(error);
 }
 function outputDir(year) {
   return join3(homedir4(), "yearwoven", String(year));
@@ -3174,7 +3204,7 @@ async function saveStats(raw, out, command, machines) {
 }
 
 // src/cli/digest.ts
-async function discoverRoots(claudeDir, codexDir, year, labels) {
+async function discoverRoots(year, labels = /* @__PURE__ */ new Map(), claudeDir = join4(homedir5(), ".claude"), codexDir = join4(homedir5(), ".codex")) {
   return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels, true);
 }
 async function identities(gitDirs = []) {
@@ -3220,7 +3250,7 @@ async function digest({
   codexDir = join4(homedir5(), ".codex")
 }) {
   const labels = /* @__PURE__ */ new Map();
-  const roots = noGit ? void 0 : await discoverRoots(claudeDir, codexDir, year, labels);
+  const roots = noGit ? void 0 : await discoverRoots(year, labels, claudeDir, codexDir);
   let warnings = 0;
   const coverage2 = {};
   const opts = (source5) => ({
@@ -3276,7 +3306,8 @@ async function readMergeInput(path) {
 }
 async function merge2(args) {
   const files = await Promise.all(args.files.map(readMergeInput));
-  const options2 = files.every((f) => f.kind === "yearwoven.digest") ? { redact: await identities() } : void 0;
+  const roots = files.every((f) => f.kind === "yearwoven.digest") ? await discoverRoots(files[0].year) : void 0;
+  const options2 = roots && { redact: await identities(roots.gitDirs) };
   const { raw, machines } = files.every((f) => f.kind === "yearwoven.stats") ? mergeStatsWithMachines(files) : { raw: merge(files, options2) };
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
@@ -3333,7 +3364,7 @@ async function sendFile(root, url2, head, res) {
   } catch (error) {
     if (!res.headersSent) missing();
     else res.destroy();
-    if (process.env.YEARWOVEN_DEBUG === "1") console.error(error);
+    if (process.env.YEARWOVEN_DEBUG === "1") console.error(displayError(error));
   }
 }
 async function serve(out, host = buildDefaults.host, port = buildDefaults.port) {
@@ -3465,7 +3496,7 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
   } catch (error) {
     if (error.code !== "EEXIST" || !(await stat3(out)).isDirectory()) throw error;
   }
-  if (process.platform !== "win32" && (created || basename4(await realpath3(out)) === "yearwoven-out"))
+  if (process.platform !== "win32" && (created || basename5(await realpath3(out)) === "yearwoven-out"))
     await chmod(out, 448);
   await writePrivate(path, html);
   console.error("Wrote " + displayPath(path));
@@ -3519,7 +3550,7 @@ async function apply({
   const paths = /* @__PURE__ */ new Map();
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
   const labels = /* @__PURE__ */ new Map();
-  const roots = await discoverRoots(claudeDir, codexDir, year, labels);
+  const roots = await discoverRoots(year, labels, claudeDir, codexDir);
   const guard = { projectLabels: [], extraTerms: await identities(roots.gitDirs) };
   for (const message of messages) console.error(message);
   const terms = /* @__PURE__ */ new Map();
@@ -3659,8 +3690,8 @@ try {
     console.error(error.message + "\n" + usage2);
     process.exitCode = 2;
   } else {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(process.env.YEARWOVEN_DEBUG === "1" ? error : "yearwoven: " + message.replace(/[\r\n]+/g, " "));
+    const message = displayError(error);
+    console.error(process.env.YEARWOVEN_DEBUG === "1" ? message : "yearwoven: " + message.replace(/[\r\n]+/g, " "));
     process.exitCode = 1;
   }
 }

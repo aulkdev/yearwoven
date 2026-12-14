@@ -9,7 +9,8 @@ import { git, gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { displayPath, outputDir } from './paths.js'
 
-export async function discoverRoots(claudeDir: string, codexDir: string, year: number, labels: Map<string, string>) {
+export async function discoverRoots(year: number, labels = new Map<string, string>(),
+  claudeDir = join(homedir(), '.claude'), codexDir = join(homedir(), '.codex')) {
   return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels, true)
 }
 
@@ -57,7 +58,7 @@ export async function saveDigest(file: Digest, out?: string) {
 export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
-  const roots = noGit ? undefined : await discoverRoots(claudeDir, codexDir, year, labels)
+  const roots = noGit ? undefined : await discoverRoots(year, labels, claudeDir, codexDir)
   let warnings = 0
   const coverage: Stats['coverage'] = {}
   const opts = (source: keyof typeof coverage): SourceOpts => ({

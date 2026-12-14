@@ -61,7 +61,11 @@ export async function resolveProjectRoots(cwds: string[], labels: Map<string, st
       const commonDir = await revParse('--git-common-dir')
       known = true
       const common = await realpath(commonDir)
-      if (requireIdentities) gitDirs.add(await revParse('--absolute-git-dir'))
+      if (requireIdentities) {
+        // Linked-only history still needs the main worktree's effective config.
+        gitDirs.add(common)
+        gitDirs.add(await revParse('--absolute-git-dir'))
+      }
       let label = repos.get(common)
       if (!label) {
         let root = dirname(common)

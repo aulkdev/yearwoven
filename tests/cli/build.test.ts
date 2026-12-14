@@ -6,7 +6,7 @@ import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
-import { afterAll, beforeAll, expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
 import { isLoopback, serve } from '../../src/cli/serve.js'
@@ -276,6 +276,24 @@ test('server binds the requested host and serves index.html; 404 elsewhere; no d
       }).on('error', reject).end()
     })
     expect(status, path).toBe(404)
+  }
+})
+
+test('server debug diagnostics hide home on filesystem errors', async ({ onTestFinished }) => {
+  const { server, port } = await serve(home, '127.0.0.1', 0)
+  onTestFinished(() => { server.close() })
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  vi.stubEnv('YEARWOVEN_DEBUG', '1')
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect((await fetch('http://127.0.0.1:' + port + '/missing.png')).status).toBe(404)
+    const message = String(log.mock.calls[0][0])
+    expect(message).not.toContain(home)
+    expect(message).toContain('~/missing.png')
+  } finally {
+    log.mockRestore()
+    vi.unstubAllEnvs()
   }
 })
 

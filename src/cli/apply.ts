@@ -51,7 +51,7 @@ export async function apply({ enrichment, year: requested, showTerms, stats, out
   const paths = new Map<object, string>()
   const { value, dropped, totals } = parseEnrichment(raw, year, paths)
   const labels = new Map<string, string>()
-  const roots = await discoverRoots(claudeDir, codexDir, year, labels)
+  const roots = await discoverRoots(year, labels, claudeDir, codexDir)
   const guard = { projectLabels: [], extraTerms: await identities(roots.gitDirs) }
   for (const message of messages) console.error(message)
   // Keep matched terms out of serializable validation results and the yearbook.
