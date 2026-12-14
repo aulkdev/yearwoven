@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const email = /[\w.%+-]+@(?:[\w-]+\.)+[a-z]{2,}\b/gi
 const patterns = [
-  /(?<![\w./-])\/home\/[^/\s"'<>]+(?:\/[^\s"'<>]*)?/g,
-  /(?<![\w./-])\/Users\/[^\s"'<>]+/g,
+  // A file URL or JSON whitespace escape can immediately precede a local root.
+  /(?:(?<![\w./-])|(?<=\bfile:\/\/(?:localhost)?|\\[nrtf]))\/(?:home|Users)\/[^\s"'<>]+/g,
   /[a-z]:[\\/]Users[\\/][^\s"'<>]+/gi,
   email,
   /\bsk-ant-[\w-]+…?/g,
@@ -41,7 +41,7 @@ export function findLeaks(files, forbidden) {
 }
 
 function git(...args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  return execFileSync('git', args, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 })
 }
 
 function checkPrivate() {
@@ -51,15 +51,16 @@ function checkPrivate() {
         .filter(line => line && !line.startsWith('#'))
     : []
 
-  const staged = new Set(git('diff', '--cached', '--name-only', '-z').split('\0'))
   let count = 0
   for (const path of git('ls-files', '-z').split('\0').filter(Boolean)) {
-    const current = lstatSync(path, { throwIfNoEntry: false })?.isFile()
-      ? readFileSync(path, 'utf8') : undefined
-    // A later edit can hide a leak that is still in the index.
-    const indexed = staged.has(path) ? git('show', ':' + path) : undefined
-    const copies = [{ path, text: current ?? '' }]
-    if (indexed !== undefined && indexed !== current) copies.push({ path, text: indexed })
+    // An unstaged edit or deletion can hide even a committed leak.
+    const indexed = git('show', ':' + path)
+    const copies = [{ path, text: indexed }]
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    let current
+    if (stat?.isSymbolicLink()) current = readlinkSync(path)
+    else if (stat?.isFile()) current = readFileSync(path, 'utf8')
+    if (current !== undefined && current !== indexed) copies.push({ path, text: current })
     const hits = findLeaks(copies, forbidden)
     const label = hits.some(hit => hit.line === 0) ? '[private file name]' : path
     for (const { line } of hits) {
@@ -72,5 +73,11 @@ function checkPrivate() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  checkPrivate()
+  try {
+    checkPrivate()
+  } catch {
+    // Git and filesystem errors can include the private path itself.
+    console.error('Privacy check failed: unable to scan tracked files')
+    process.exitCode = 1
+  }
 }

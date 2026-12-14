@@ -23,11 +23,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check:private
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: git diff --exit-code -- dist/ && test -z "$(git status --porcelain -- dist/)"
-      - run: pnpm check:private
+      - run: |
+          status=$(git status --porcelain -- dist/)
+          if ! git diff --quiet -- dist/ || test -n "$status"; then
+            echo "Distribution is out of date. Run pnpm build."
+            exit 1
+          fi
 
   e2e:
     runs-on: ubuntu-latest

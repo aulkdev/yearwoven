@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -40,6 +40,17 @@ it('matches /Users only as an absolute path', () => {
   expect(findLeaks([{ path: 'a.txt', text: 'open ' + users + '/x' }], [])).toHaveLength(1)
 })
 
+it.each(['home', 'Users'])('detects %s paths in file URLs and after escaped whitespace', root => {
+  const match = ['', root, 'alice', 'src', 'index.ts:7'].join('/')
+  const path = 'sample.txt'
+  for (const prefix of ['at file://', 'at file://localhost', 'trace\\n', 'trace\\r', 'trace\\t']) {
+    expect.soft(findLeaks([{ path, text: prefix + match }], []), prefix).toEqual([{ path, line: 1, match }])
+  }
+  for (const prefix of ['docs', '../docs', 'https://example.com']) {
+    expect(findLeaks([{ path, text: prefix + match }], [])).toEqual([])
+  }
+})
+
 it('allows public addresses and treats forbidden entries literally', () => {
   const text = '123+me@users.noreply.github.com jane@example.com privateXrepo'
   expect(findLeaks([{ path: 'safe.txt', text }], ['private.repo'])).toEqual([])
@@ -61,7 +72,9 @@ function createRepo() {
   const check = () => spawnSync(process.execPath, [resolve('scripts/check-private.mjs')], {
     cwd, env, encoding: 'utf8',
   })
-  return { cwd, git, check }
+  const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com',
+    'commit', '-qm', 'fixture')
+  return { cwd, env, git, check, commit }
 }
 
 it('checks tracked names once, even without a private list, without printing the name', () => {
@@ -98,4 +111,85 @@ it('ignores documented private outputs and keeps fixtures visible', () => {
     'merged.json', 'enrichment.json', 'yearbook.json', 'yearwoven-out/index.html', 'yearwoven-prompt.txt']
   const result = execFileSync('git', ['check-ignore', '--no-index', ...files, 'fixtures/stats.json'], { encoding: 'utf8' })
   expect(result.trim().split('\n')).toEqual(files)
+})
+
+it('reports a committed leak cleaned only in the working copy without a term list', () => {
+  const { cwd, git, check, commit } = createRepo()
+  const file = join(cwd, 'sample.txt')
+  writeFileSync(file, ['', 'home', 'alice'].join('/'))
+  git('add', 'sample.txt')
+  commit()
+  writeFileSync(file, 'public')
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stdout.trim()).toBe('1 leak')
+  expect(result.stderr.trim()).toBe('sample.txt:1: potential private data')
+})
+
+it('reports a committed dangling symlink target once on a clean checkout', () => {
+  const { cwd, git, check, commit } = createRepo()
+  symlinkSync(['', 'Users', 'alice', 'missing'].join('/'), join(cwd, 'ref'))
+  git('add', 'ref')
+  commit()
+  expect(git('status', '--porcelain').toString()).toBe('')
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stdout.trim()).toBe('1 leak')
+  expect(result.stderr.trim()).toBe('ref:1: potential private data')
+})
+
+it('checks changed working symlink text without reading the destination', () => {
+  const { cwd, git, check, commit } = createRepo()
+  const link = join(cwd, 'ref')
+  writeFileSync(join(cwd, 'target'), ['', 'home', 'alice'].join('/'))
+  symlinkSync('target', link)
+  git('add', 'ref')
+  commit()
+  expect(check().status).toBe(0)
+  unlinkSync(link)
+  symlinkSync(['', 'home', 'alice'].join('/'), link)
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stderr.trim()).toBe('ref:1: potential private data')
+})
+
+it('fails closed without printing the tracked name when an index blob is missing', () => {
+  const { git, check } = createRepo()
+  const name = ['fixture', 'invalid.test'].join('@')
+  const length = git('hash-object', '--stdin').toString().trim().length
+  git('update-index', '--add', '--cacheinfo', '100644', '1'.repeat(length), name)
+  const result = check()
+  expect(result.status).toBe(1)
+  expect(result.stderr.trim()).toBe('Privacy check failed: unable to scan tracked files')
+  expect(result.stdout).toBe('')
+})
+
+const unitSteps = readFileSync('.github/workflows/ci.yml', 'utf8').split('  e2e:')[0]
+  .split(/^ +- run: /m).map(step => step.trim())
+
+it('checks checkout privacy before the CI build', () => {
+  const scan = unitSteps.indexOf('pnpm check:private')
+  expect(scan).toBeGreaterThan(-1)
+  expect(scan).toBeLessThan(unitSteps.indexOf('pnpm build'))
+})
+
+it('rejects changed and untracked dist files in CI without printing contents or names', () => {
+  const { cwd, env, git, commit } = createRepo()
+  const step = unitSteps[unitSteps.indexOf('pnpm build') + 1].replace(/^\|/, '')
+  const run = () => spawnSync('bash', ['-e', '-c', step], { cwd, env, encoding: 'utf8' })
+  mkdirSync(join(cwd, 'dist'))
+  const file = join(cwd, 'dist/cli.mjs')
+  writeFileSync(file, 'private-marker')
+  git('add', 'dist')
+  commit()
+  expect(run().status).toBe(0)
+  writeFileSync(file, 'public')
+  const changed = run()
+  expect(changed.status).toBe(1)
+  expect(changed.stdout + changed.stderr).not.toContain('private-marker')
+  git('restore', 'dist')
+  writeFileSync(join(cwd, 'dist/private-marker'), 'extra')
+  const extra = run()
+  expect(extra.status).toBe(1)
+  expect(extra.stdout + extra.stderr).not.toContain('private-marker')
 })
