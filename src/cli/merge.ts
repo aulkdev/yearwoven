@@ -1,19 +1,19 @@
 import { readFile } from 'node:fs/promises'
 import type { Digest } from '../core/digest.js'
-import { saveDigest } from './digest.js'
+import { discoverRoots, identities, saveDigest } from './digest.js'
 import { countSessions } from '../core/derive.js'
 import { merge as combine, mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { parseStatsFile } from '../core/stats-file.js'
 import { sourceIds } from '../core/types.js'
 import type { Args } from './args.js'
-import { saveStats } from './paths.js'
+import { displayPath, saveStats } from './paths.js'
 
 async function readInput(path: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, 'utf8'))
   } catch (error) {
     // JSON.parse diagnostics can quote private file contents.
-    if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${path}`, { cause: error })
+    if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${displayPath(path)}`, { cause: error })
     throw error
   }
 }
@@ -26,7 +26,7 @@ export async function readStatsInput(path: string, collectYear?: number) {
       const advice = collectYear === undefined
         ? 'Check the --stats path or run yearwoven collect --out with the requested filename.'
         : `Please run yearwoven collect --year ${collectYear} first.`
-      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error })
+      throw new Error(`Missing stats file ${displayPath(path)}. ${advice}`, { cause: error })
     }
     throw error
   }
@@ -52,14 +52,16 @@ function isDigest(f: unknown): f is Digest {
 async function readMergeInput(path: string) {
   const file = await readInput(path)
   if (!record(file) || file.kind !== 'yearwoven.digest') return parseStatsFile(file)
-  if (!isDigest(file)) throw new Error('Invalid digest file ' + path)
+  if (!isDigest(file)) throw new Error('Invalid digest file ' + displayPath(path))
   return file
 }
 
 export async function merge(args: Extract<Args, { command: 'merge' }>) {
   const files = await Promise.all(args.files.map(readMergeInput))
+  const roots = files.every(f => f.kind === 'yearwoven.digest') ? await discoverRoots(files[0].year) : undefined
+  const options = roots && { redact: await identities(roots.gitDirs) }
   const { raw, machines } = files.every(f => f.kind === 'yearwoven.stats')
-    ? mergeStatsWithMachines(files) : { raw: combine(files) }
+    ? mergeStatsWithMachines(files) : { raw: combine(files, options) }
   if (args.year && args.year !== raw.year) throw new Error('Input year does not match --year')
   if ('kind' in raw) return saveDigest(raw, args.out)
   await saveStats(raw, args.out, 'merge', machines)

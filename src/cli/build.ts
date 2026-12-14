@@ -9,7 +9,7 @@ import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 import { defaultYear, type Args } from './args.js'
 import { identities } from './digest.js'
 import { readStatsInput } from './merge.js'
-import { collectPath } from './paths.js'
+import { collectPath, displayPath } from './paths.js'
 import { openStory } from './serve.js'
 
 async function readYearbook(path: string): Promise<Yearbook> {
@@ -18,7 +18,7 @@ async function readYearbook(path: string): Promise<Yearbook> {
   try {
     book = JSON.parse(text)
   } catch (error) {
-    throw new Error(`Invalid JSON in ${path}`, { cause: error })
+    throw new Error(`Invalid JSON in ${displayPath(path)}`, { cause: error })
   }
   return parseYearbook(book)
 }
@@ -27,7 +27,7 @@ export async function loadStats(paths: string[], year?: number, report: (message
   const collectYear = paths.length ? undefined : year ?? defaultYear()
   if (collectYear !== undefined) {
     paths = [collectPath(collectYear)]
-    report('Using default stats file: ' + paths[0])
+    report('Using default stats file: ' + displayPath(paths[0]))
   }
   const files = await Promise.all(paths.map(path => readStatsInput(path, collectYear)))
   const { raw, machines } = mergeStatsWithMachines(files)
@@ -94,7 +94,7 @@ export async function build({ stats, year, yearbook, publicOnly, noCost, out = '
   if (process.platform !== 'win32' && (created || basename(await realpath(out)) === 'yearwoven-out'))
     await chmod(out, 0o700)
   await writePrivate(path, html)
-  console.error('Wrote ' + path)
+  console.error('Wrote ' + displayPath(path))
   if (publicOnly) console.error('This page is meant for hosting. Review it before publishing.')
   else console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")
   if (open) await openStory(out, host, port)
