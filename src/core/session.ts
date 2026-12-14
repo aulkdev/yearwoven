@@ -29,6 +29,13 @@ export function stretchFromHistory(session: SessionAgg) {
   return !!(session.historyOnly || session.stretchHistoryOnly)
 }
 
+// Only a transcript dial can supply an implicit total. Older mixed saves
+// with a history dial have no measurement unless one was saved separately.
+export function transcriptMinutes(session: SessionAgg) {
+  if (!session.prompts || session.historyOnly) return undefined
+  return session.transcriptMinutes ?? (session.stretchHistoryOnly ? undefined : session.minutes)
+}
+
 export function stretchMinutes(session: SessionAgg) {
   const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 60000)
   // Older files kept no event timeline. A longer span is only provably

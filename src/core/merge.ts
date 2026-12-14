@@ -1,5 +1,5 @@
 import { mergeDigests, type Digest } from './digest.js'
-import { stretchFromHistory, stretchMinutes } from './session.js'
+import { stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -76,22 +76,16 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
       (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts)
   })
   const historyOnly = a.historyOnly && b.historyOnly
-  // A gapped transcript still measures active time. Keep the largest
-  // transcript total across duplicates without counting history as work.
-  // Older mixed saves kept only the history dial, so their total is unknown.
-  const transcriptMinutes = [a, b].filter(s => !s.historyOnly)
-    .map(s => s.transcriptMinutes ?? (stretchFromHistory(s) ? undefined : s.minutes))
-    .filter(n => n !== undefined)
+  // Even a recording ineligible for the dial can have the most active time.
+  const totals = [a, b].map(transcriptMinutes).filter(n => n !== undefined)
   // Preserve a pre-dial winner's span before first and last become the union.
   const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? undefined : stretchMinutes(trace))
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
     ...(historyOnly && { historyOnly: true }),
-    ...(!historyOnly && stretchFromHistory(trace) && {
-      stretchHistoryOnly: true,
-      ...(transcriptMinutes.length > 0 && { transcriptMinutes: Math.max(...transcriptMinutes) }),
-    }),
+    ...(!historyOnly && stretchFromHistory(trace) && { stretchHistoryOnly: true }),
+    ...(totals.length > 0 && { transcriptMinutes: Math.max(...totals) }),
     ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
     ...(trace.stretchPrompts !== undefined
       ? { stretchPrompts: trace.stretchPrompts }

@@ -1680,6 +1680,10 @@ var gapMinutes = 6 * 60;
 function stretchFromHistory(session) {
   return !!(session.historyOnly || session.stretchHistoryOnly);
 }
+function transcriptMinutes(session) {
+  if (!session.prompts || session.historyOnly) return void 0;
+  return session.transcriptMinutes ?? (session.stretchHistoryOnly ? void 0 : session.minutes);
+}
 function stretchMinutes(session) {
   const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 6e4);
   if (session.stretchPrompts === void 0 && span > gapMinutes && span !== session.minutes) return void 0;
@@ -2018,18 +2022,22 @@ function growth(raw, dates) {
   const span = dates.filter((d) => d >= since && d <= until);
   const clock = localClock(raw.timeZone);
   function window(days) {
-    let count4 = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0;
-    if (!comparable || span.length < 2 * growthDays) return { count: count4, minutes, prompts, tools, interrupts };
+    let count4 = 0, measured = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0;
+    if (!comparable || span.length < 2 * growthDays) return { count: count4, measured, minutes, prompts, tools, interrupts };
     for (const s of Object.values(raw.sessions)) {
       if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue;
       if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue;
       count4++;
-      minutes += s.transcriptMinutes ?? s.minutes;
+      const active = transcriptMinutes(s);
+      if (active !== void 0) {
+        measured++;
+        minutes += active;
+      }
       prompts += s.prompts;
       tools += s.tools;
       interrupts += s.interrupts ?? 0;
     }
-    return { count: count4, minutes, prompts, tools, interrupts };
+    return { count: count4, measured, minutes, prompts, tools, interrupts };
   }
   const early = window(span.slice(0, growthDays));
   const late = window(span.slice(-growthDays));
@@ -2038,7 +2046,7 @@ function growth(raw, dates) {
     return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] };
   }
   return {
-    sessionMinutes: compare2("minutes", "count"),
+    sessionMinutes: compare2("minutes", "measured"),
     autonomy: compare2("tools", "prompts"),
     interruptsPerSession: compare2("interrupts", "count")
   };
@@ -2490,7 +2498,7 @@ function mergeSession(a, b) {
     return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts);
   });
   const historyOnly = a.historyOnly && b.historyOnly;
-  const transcriptMinutes = [a, b].filter((s) => !s.historyOnly).map((s) => s.transcriptMinutes ?? (stretchFromHistory(s) ? void 0 : s.minutes)).filter((n) => n !== void 0);
+  const totals = [a, b].map(transcriptMinutes).filter((n) => n !== void 0);
   const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? void 0 : stretchMinutes(trace));
   return {
     source: a.source,
@@ -2499,10 +2507,8 @@ function mergeSession(a, b) {
     prompts: Math.max(a.prompts, b.prompts),
     tools: Math.max(a.tools, b.tools),
     ...historyOnly && { historyOnly: true },
-    ...!historyOnly && stretchFromHistory(trace) && {
-      stretchHistoryOnly: true,
-      ...transcriptMinutes.length > 0 && { transcriptMinutes: Math.max(...transcriptMinutes) }
-    },
+    ...!historyOnly && stretchFromHistory(trace) && { stretchHistoryOnly: true },
+    ...totals.length > 0 && { transcriptMinutes: Math.max(...totals) },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
     ...trace.stretchPrompts !== void 0 ? { stretchPrompts: trace.stretchPrompts } : { legacyPrompts: trace.legacyPrompts ?? trace.prompts },
     ...trace.start && { start: trace.start },

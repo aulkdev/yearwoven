@@ -1,6 +1,6 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
-import { stretchFromHistory, stretchMinutes } from './session.js'
+import { stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
@@ -104,27 +104,32 @@ function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
   const clock = localClock(raw.timeZone)
   // Compare complete human sessions only, excluding history and background runs.
   function window(days: string[]) {
-    let count = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0
-    if (!comparable || span.length < 2 * growthDays) return { count, minutes, prompts, tools, interrupts }
+    let count = 0, measured = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0
+    if (!comparable || span.length < 2 * growthDays) return { count, measured, minutes, prompts, tools, interrupts }
     for (const s of Object.values(raw.sessions)) {
       if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue
       if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue
       count++
-      minutes += s.transcriptMinutes ?? s.minutes
+      // A missing duration affects only the time average. A measured zero still counts.
+      const active = transcriptMinutes(s)
+      if (active !== undefined) {
+        measured++
+        minutes += active
+      }
       prompts += s.prompts
       tools += s.tools
       interrupts += s.interrupts ?? 0
     }
-    return { count, minutes, prompts, tools, interrupts }
+    return { count, measured, minutes, prompts, tools, interrupts }
   }
   const early = window(span.slice(0, growthDays))
   const late = window(span.slice(-growthDays))
-  function compare(metric: 'minutes' | 'tools' | 'interrupts', denominator: 'count' | 'prompts') {
+  function compare(metric: 'minutes' | 'tools' | 'interrupts', denominator: 'count' | 'measured' | 'prompts') {
     if (!early[denominator] || !late[denominator]) return { early: 0, late: 0 }
     return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] }
   }
   return {
-    sessionMinutes: compare('minutes', 'count'), autonomy: compare('tools', 'prompts'),
+    sessionMinutes: compare('minutes', 'measured'), autonomy: compare('tools', 'prompts'),
     interruptsPerSession: compare('interrupts', 'count'),
   }
 }

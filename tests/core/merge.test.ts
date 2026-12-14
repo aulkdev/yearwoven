@@ -8,7 +8,7 @@ import { parseStatsFile } from '../../src/core/parse-stats.js'
 import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
-import type { RawAggregates } from '../../src/core/types.js'
+import type { RawAggregates, Stats } from '../../src/core/types.js'
 
 const date = '2026-01-01'
 const start = Date.UTC(2026, 0, 1)
@@ -77,7 +77,7 @@ test('merge sums days, unions session ids (same session on both → once), union
     sessions: ['a', 'b', 'shared'], prompts: 5, tools: 5, minutes: 21, midnightPrompt: true,
   })
   expect(merged.sessions.shared).toEqual({
-    first: start + 3600000, last: start + 482 * 60000, minutes: 15,
+    first: start + 3600000, last: start + 482 * 60000, minutes: 15, transcriptMinutes: 15,
     start: '2026-01-01T01:00', activity: [1, 1], stretchPrompts: 2,
     source: 'codex', project: '__proto__', prompts: 2, tools: 2, interrupts: 1,
   })
@@ -474,6 +474,81 @@ test.each([25, 0, undefined])('a saved mixed history dial only persists known tr
       expect.soft(derive(raw, { asOf: '', models: [] }).growth.sessionMinutes).toEqual({ early: minutes, late: 27 })
     }
   }
+})
+
+test('every merge permutation keeps the maximum known transcript time and the winning dial', () => {
+  const event = { source: 'claude-code', sessionKey: 's' } as const
+  const pricing = { asOf: '', models: [] }
+  function recording(prompts: number[], kind: 'current' | 'history' | 'legacy' = 'current', assistant?: number) {
+    const b = builder()
+    for (const minute of prompts)
+      b.add({ ...event, kind: 'prompt', ts: start + minute * 60000, historyOnly: kind === 'history' })
+    if (assistant !== undefined) b.add({ ...event, kind: 'assistant', ts: start + assistant * 60000 })
+    const raw = b.result()
+    if (kind === 'legacy') {
+      delete raw.sessions.s.stretchPrompts
+      raw.sessions.s.elapsedMinutes = 421
+    }
+    return raw
+  }
+  function* permutations(keys: string[]): Generator<string[]> {
+    if (!keys.length) yield []
+    for (const key of keys)
+      for (const rest of permutations(keys.filter(k => k !== key))) yield [key, ...rest]
+  }
+  function check(inputs: Record<string, RawAggregates>, minutes: number | undefined, dial: Stats['longestSession'], late = 20) {
+    const december = builder()
+    december.setCoverage('claude-code', { from: date, transcriptFrom: date, to: '2026-12-31' })
+    for (const minute of [0, late])
+      december.add({ ...event, kind: 'prompt', sessionKey: 'late', ts: Date.UTC(2026, 11, 15, 0, minute) })
+    for (const order of permutations(Object.keys(inputs))) {
+      const label = order.join(' → ')
+      const raw = order.map(key => inputs[key]).reduce((a, b) =>
+        parseStatsFile(JSON.parse(JSON.stringify(createStatsFile(mergeRaw(a, b), 'test')))).raw)
+      expect.soft(raw.sessions.s.transcriptMinutes, label).toBe(minutes)
+      // Check the January dial before December can win longest session.
+      expect.soft(derive(raw, pricing).longestSession, label).toEqual(dial)
+      const { growth } = derive(mergeRaw(raw, december.result()), pricing)
+      expect.soft(growth.sessionMinutes, label).toEqual(minutes === undefined ? { early: 0, late: 0 } : { early: minutes, late })
+    }
+  }
+
+  const full = recording([0, 15, 25, 421], 'legacy'), prefix = recording([0, 15])
+  const midnight = '2026-01-01T00:00'
+  const prefixDial = { minutes: 15, prompts: 2, start: midnight, activity: [1, 1] }
+  check({ full, prefix }, 25, prefixDial)
+
+  const gap = recording([0, 15, 421], 'legacy'), history = recording([0, 15, 421], 'history')
+  const short = recording([0, 5])
+  check({ gap, history }, 15, { ...prefixDial, lowerBound: true })
+  check({ gap, history, short }, 15, { minutes: 5, prompts: 2, start: midnight, activity: [2] })
+
+  const withAssistant = recording([0, 15, 421], 'legacy', 25), longer = recording([0, 15, 30], 'history')
+  const historyDial = { minutes: 30, prompts: 3, start: midnight, activity: [1, 1, 1], lowerBound: true }
+  check({ history, longer }, undefined, historyDial)
+  check({ withAssistant, history }, 25, { ...prefixDial, lowerBound: true })
+  check({ withAssistant, history, longer }, 25, historyDial)
+  check({ full, prefix, history, longer }, 25, prefixDial)
+
+  const mixed = mergeRaw(gap, longer)
+  delete mixed.sessions.s.transcriptMinutes // Round-1 mixed save.
+  check({ mixed, full }, 25, historyDial, 27)
+  check({ mixed, zero: recording([0, 0, 421], 'legacy') }, 0, historyDial, 27)
+  check({ mixed, history }, undefined, historyDial, 27)
+
+  const background = builder()
+  background.add({ ...event, kind: 'tool', ts: start + 10 * 60000 })
+  background.add({ ...event, kind: 'assistant', ts: start + 30 * 60000 })
+  check({ human: recording([0], 'current', 5), background: background.result() }, 5,
+    { minutes: 5, prompts: 1, start: midnight, activity: [1] })
+  check({ longer, background: background.result() }, undefined, historyDial)
+
+  const preDial = recording([0, 60])
+  delete preDial.sessions.s.stretchPrompts
+  delete preDial.sessions.s.elapsedMinutes
+  delete preDial.sessions.s.start
+  delete preDial.sessions.s.activity
+  check({ preDial, current: recording([600, 601, 602, 603, 604, 605]) }, 5, { minutes: 45, prompts: 2 })
 })
 
 test('a pre-dial winner keeps its own prompts separately from the merged maximum', () => {
