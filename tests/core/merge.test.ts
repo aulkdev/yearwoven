@@ -802,3 +802,66 @@ test('a shorter recording cannot break a three-way dial tie in any order', () =>
     expect.soft(dial, files.map(f => f.machine).join()).toMatchObject({ minutes: 15, prompts: 2, activity: [1, 1], project: 'apple' })
   }
 })
+
+test('legacy cached tools alongside a real Claude session preserve unlinked messages', () => {
+  const date = '2026-05-02'
+  function saved(dailyTotal: boolean, cachedModel = false) {
+    const b = builder()
+    const base = { source: 'claude-code', sessionKey: 'cache:' + date, ts: Date.UTC(2026, 4, 2, 12), dailyTotal } as const
+    b.add({ ...base, kind: 'tool', tool: 'other' })
+    if (cachedModel) b.add({ ...base, kind: 'assistant', model: 'm', tokens })
+    b.add({ source: 'claude-code', sessionKey: 'real', ts: Date.UTC(2026, 4, 2, 13),
+      kind: 'assistant', model: cachedModel ? 'm2' : 'm', tokens: { input: 23, output: 0, cacheRead: 0, cacheWrite: 0 } })
+    return parseStatsFile(createStatsFile(b.result(), 'test', ['a', 'b']))
+  }
+  const old = saved(false), current = saved(true)
+  for (const files of [[old], [old, current], [current, old]]) {
+    const raw = mergeStatsFiles(files)
+    expect.soft(raw.models.m).toMatchObject({ messages: 1, input: 23 })
+    expect.soft(raw.days[date]).toMatchObject({ assistant: 1, tools: 1, sessions: ['real'] })
+    expect.soft(raw.overlap).toBeFalsy()
+    expect.soft(raw.warnings).toEqual([expect.stringMatching(/legacy Claude cache/i)])
+  }
+  const resaved = createStatsFile(mergeStatsFiles([old]), 'test', ['a', 'b'])
+  expect(mergeStatsFiles([resaved, current])).toEqual(resaved.raw)
+  const mixed = mergeStatsFiles([saved(false, true)])
+  expect.soft(mixed.models.m2.messages).toBe(1)
+  expect(mixed.days[date].assistant).toBe(2)
+})
+
+test('synced out-of-order prompts keep the first project in source order', () => {
+  const b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', project: 'pear' } as const
+  for (const minute of [0, 15]) b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 17, minute) })
+  b.add({ ...event, kind: 'assistant', model: 'm', ts: Date.UTC(2026, 5, 1, 17, 16),
+    tokens: { input: 42, output: 0, cacheRead: 0, cacheWrite: 0 } })
+  b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 9), project: 'apple' })
+  const current = b.result(), old = structuredClone(current)
+  old.sessions.s.project = 'pear'
+  delete old.sessions.s.stretchProject
+  expect.soft(current.sessions.s.project).toBe('pear')
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)]) {
+    expect.soft(raw.days['2026-06-01'].prompts).toBe(3)
+    expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+    expect.soft(raw.warnings).toEqual([])
+    expect.soft(derive(raw, defaultPricing).longestSession).toMatchObject({ project: 'pear', minutes: 16 })
+  }
+})
+
+test('dial ties between distinct projects that collate equally use code-unit order', () => {
+  const a = builder(), b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', kind: 'prompt' } as const
+  const composed = 'caf\u00e9', decomposed = 'cafe\u0301'
+  for (const minute of [0, 15, 480]) {
+    const ts = Date.UTC(2026, 5, 1, 0, minute)
+    if (minute < 480) a.add({ ...event, project: composed, ts })
+    b.add({ ...event, project: decomposed, ts })
+  }
+  const left = a.result(), right = b.result()
+  for (const raw of [mergeRaw(left, right), mergeRaw(right, left)]) {
+    expect.soft(raw.sessions.s.stretchProject).toBeUndefined()
+    expect.soft(derive(raw, defaultPricing).longestSession).toMatchObject({
+      project: decomposed, minutes: 15, prompts: 2, activity: [1, 1],
+    })
+  }
+})

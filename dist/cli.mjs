@@ -1125,6 +1125,7 @@ async function* claudeCodeEvents(claudeDir, opts) {
     covered.add(date4);
     if (!history) transcriptDates.add(date4);
   }
+  let sourceOrder = 0;
   for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
     const id = name(row.sessionId);
     if (!id || history && promptedSessions.has(id)) continue;
@@ -1134,6 +1135,7 @@ async function* claudeCodeEvents(claudeDir, opts) {
     const base = {
       source,
       ts,
+      sourceOrder: sourceOrder++,
       sessionKey: createHash("sha256").update(source + ":" + id).digest("hex").slice(0, 16),
       project: cwd ? projectLabel(cwd, home, opts.labels) : void 0
     };
@@ -1267,27 +1269,22 @@ function usageDelta(info, key2, totals) {
   const cached = count2(usage3.cached_input_tokens);
   const output = count2(usage3.output_tokens);
   if (input === void 0 && cached === void 0 && output === void 0) return;
-  const total = {
-    input: prev?.input ?? 0,
-    cacheRead: prev?.cacheRead ?? 0,
-    output: output ?? prev?.output ?? 0,
-    cacheWrite: 0
-  };
-  if (input === void 0) total.pendingCache = cached ?? prev?.pendingCache;
-  else {
-    total.cacheRead = Math.min(input, cached ?? prev?.pendingCache ?? total.cacheRead);
-    total.input = input - total.cacheRead;
+  const gross = input ?? prev?.gross ?? 0;
+  const total = { gross, output: output ?? prev?.output ?? 0 };
+  const increase = gross - (prev?.gross ?? 0);
+  const produced = total.output - (prev?.output ?? 0);
+  if (input === void 0) {
+    total.pendingCache = cached ?? prev?.pendingCache;
+    total.cached = prev?.cached;
+  } else {
+    const split = cached ?? (increase < 0 ? void 0 : prev?.pendingCache ?? prev?.cached);
+    if (split !== void 0) total.cached = Math.min(gross, split);
   }
-  const delta = {
-    input: total.input - (prev?.input ?? 0),
-    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
-    output: total.output - (prev?.output ?? 0),
-    cacheWrite: 0
-  };
   totals.set(key2, total);
-  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return;
-  if (!delta.input && !delta.cacheRead && !delta.output) return;
-  return delta;
+  if (increase < 0 || produced < 0 || !increase && !produced) return;
+  const priorCacheLimit = prev?.cached ?? prev?.gross ?? 0;
+  const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit));
+  return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 };
 }
 async function* fileEvents(path, home, opts, totals) {
   let sessionKey;
@@ -1871,7 +1868,7 @@ var StatsBuilder = class {
     session.last = Math.max(session.last, ts);
     let times = this.times.get(sessionKey);
     if (!times) this.times.set(sessionKey, times = []);
-    times.push({ ts, project: e.project });
+    times.push({ ts, order: e.sourceOrder ?? times.length, project: e.project });
     this.include(day.sessions, sessionKey);
     if (project) this.include(project.sessions, sessionKey);
     switch (e.kind) {
@@ -1927,11 +1924,13 @@ var StatsBuilder = class {
     for (const day of Object.values(this.raw.days)) day.minutes = 0;
     for (const [key2, events] of this.times) {
       const session = this.raw.sessions[key2];
-      events.sort((a, b) => a.ts - b.ts);
-      const firstProject = events.find((e) => e.project !== void 0)?.project;
-      if (firstProject !== void 0) session.project = firstProject;
+      let first;
+      for (const event of events)
+        if (event.project !== void 0 && (!first || event.order < first.order)) first = event;
+      if (first) session.project = first.project;
       const prompts = this.promptTimes.get(key2);
       if (!prompts) continue;
+      events.sort((a, b) => a.ts - b.ts || a.order - b.order);
       const times = events.map((e) => e.ts);
       prompts.sort((a, b) => a - b);
       const { start, elapsed, count: count4 } = longestStretch(session.historyOnly ? prompts : times, prompts);
@@ -2619,7 +2618,8 @@ function mergeSession(a, b) {
   const tracePrompts = (s) => s.stretchPrompts ?? s.legacyPrompts ?? s.prompts;
   const [trace] = [a, b].sort((x, y) => {
     const left = stretchMinutes(x), right = stretchMinutes(y);
-    return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || tracePrompts(y) - tracePrompts(x) || (stretchProject(x) ?? "").localeCompare(stretchProject(y) ?? "");
+    const xLabel = stretchProject(x) ?? "", yLabel = stretchProject(y) ?? "";
+    return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || tracePrompts(y) - tracePrompts(x) || xLabel.localeCompare(yLabel) || (xLabel < yLabel ? -1 : xLabel > yLabel ? 1 : 0);
   });
   const historyOnly = a.historyOnly && b.historyOnly;
   const totals = [a, b].map(transcriptMinutes).filter((n) => n !== void 0);
@@ -2699,12 +2699,18 @@ function mergeCoverage(a, b) {
   }
   return result;
 }
+var cacheNote = "Legacy Claude cache mixed with session data. Retained message counts may include cached totals.";
 var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
   return mergeStatsWithMachines(files).raw;
 }
-function normalizeCache(file) {
+function normalizeCache(file, notes) {
   let raw;
+  if (file.raw.warnings.includes(cacheNote)) {
+    notes.add(cacheNote);
+    raw = structuredClone(file.raw);
+    raw.warnings = raw.warnings.filter((message) => message !== cacheNote);
+  }
   for (const [key2, session] of Object.entries(file.raw.sessions)) {
     if (session.source !== "claude-code" || session.prompts || !/^cache:\d{4}-\d{2}-\d{2}$/.test(key2)) continue;
     const date4 = key2.slice(6);
@@ -2713,8 +2719,12 @@ function normalizeCache(file) {
     const day = raw.days[date4];
     delete raw.sessions[key2];
     day.sessions = day.sessions.filter((id) => id !== key2);
-    const models = day.usageBySource?.["claude-code"]?.unlinkedByModel ?? {};
-    for (const name3 of Object.keys(models)) {
+    const models = Object.keys(day.usageBySource?.["claude-code"]?.unlinkedByModel ?? {});
+    if (models.length && day.sessions.some((id) => file.raw.sessions[id]?.source === "claude-code")) {
+      notes.add(cacheNote);
+      continue;
+    }
+    for (const name3 of models) {
       if (day.assistant > 0) day.assistant--;
       const model = raw.models[name3];
       if (model?.messages > 0) model.messages--;
@@ -2815,7 +2825,8 @@ function uniqueHistories(files) {
 }
 function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
-  const unique = uniqueHistories(files.map(normalizeCache));
+  const notes = /* @__PURE__ */ new Set();
+  const unique = uniqueHistories(files.map((file) => normalizeCache(file, notes)));
   const machines = [...new Set(unique.flatMap(machineIds))].sort();
   const raws = unique.map(({ raw, machine }) => ({
     ...raw,
@@ -2851,6 +2862,7 @@ function mergeStatsWithMachines(files) {
     };
   });
   if (raws.length > 1) uniqueCommits(merged.projects);
+  merged.warnings.push(...notes);
   if (collisions.size || raws.some((r) => r.overlap)) merged.overlap = true;
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
@@ -3363,6 +3375,7 @@ async function merge2(args) {
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
   await saveStats(raw, args.out, "merge", machines);
+  if (raw.warnings.includes(cacheNote)) console.error(cacheNote);
   if (raw.overlap) console.error(overlapNote);
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
@@ -3497,6 +3510,7 @@ async function loadStats(paths, year, report = console.error) {
   const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
   const { raw, machines } = mergeStatsWithMachines(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
+  if (raw.warnings.includes(cacheNote)) report(cacheNote);
   if (raw.overlap) report(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);

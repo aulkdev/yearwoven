@@ -316,3 +316,12 @@ it('an unbilled first event keeps the session project separate from the stretch'
   const { raw } = await collect()
   expect(raw.sessions[raw.projects.apple.sessions[0]]).toMatchObject({ project: 'apple', stretchProject: 'pear' })
 })
+
+it('a pending assistant keeps its source position even at a timestamp tie', async () => {
+  await writeFile(join(dir, 'projects/tie.jsonl'), [
+    { type: 'assistant', cwd: '/u/apple', timestamp: '2026-06-01T09:00:00', message: { id: 'pending' } },
+    ...['09:00', '09:15'].map(time => ({ type: 'user', cwd: '/u/pear', timestamp: '2026-06-01T' + time, message: { content: 'Continue' } })),
+  ].map(row => JSON.stringify({ ...row, sessionId: 'tie' })).join('\n'))
+  const { raw } = await collect()
+  expect(raw.sessions[raw.projects.apple.sessions[0]].project).toBe('apple')
+})

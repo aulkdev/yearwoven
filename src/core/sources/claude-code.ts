@@ -97,7 +97,7 @@ function userText(content: unknown): string {
   return parts.join('\n')
 }
 
-type Base = Pick<ActivityEvent, 'source' | 'sessionKey' | 'ts' | 'project'>
+type Base = Pick<ActivityEvent, 'source' | 'sessionKey' | 'ts' | 'project' | 'sourceOrder'>
 
 function* assistantEvents(base: Base, message: Row, messages: Set<string>,
   pending: Map<string, ActivityEvent>, tools: Set<string>): Generator<ActivityEvent> {
@@ -209,6 +209,7 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
     if (!history) transcriptDates.add(date)
   }
 
+  let sourceOrder = 0
   for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
     const id = name(row.sessionId)
     if (!id || (history && promptedSessions.has(id))) continue
@@ -216,7 +217,7 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
     const ts = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : row.timestamp
     if (new Date(ts).getFullYear() !== opts.year) continue
     const base: Base = {
-      source, ts,
+      source, ts, sourceOrder: sourceOrder++,
       sessionKey: createHash('sha256').update(source + ':' + id).digest('hex').slice(0, 16),
       project: cwd ? projectLabel(cwd, home, opts.labels) : undefined,
     }

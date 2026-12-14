@@ -42,7 +42,7 @@ function newProject(): ProjectAgg {
 export class StatsBuilder {
   private readonly clock: ReturnType<typeof localClock>
   private readonly raw: RawAggregates
-  private readonly times = new Map<string, { ts: number; project?: string }[]>()
+  private readonly times = new Map<string, { ts: number; order: number; project?: string }[]>()
   private readonly promptTimes = new Map<string, number[]>()
   private readonly messages = new Set<string>()
   private readonly commits = new Set<string>()
@@ -115,7 +115,7 @@ export class StatsBuilder {
     session.last = Math.max(session.last, ts)
     let times = this.times.get(sessionKey)
     if (!times) this.times.set(sessionKey, times = [])
-    times.push({ ts, project: e.project })
+    times.push({ ts, order: e.sourceOrder ?? times.length, project: e.project })
     this.include(day.sessions, sessionKey)
 
     if (project) this.include(project.sessions, sessionKey)
@@ -175,12 +175,14 @@ export class StatsBuilder {
     for (const day of Object.values(this.raw.days)) day.minutes = 0
     for (const [key, events] of this.times) {
       const session = this.raw.sessions[key]
-      // An assistant can arrive late while waiting for a billed chunk.
-      events.sort((a, b) => a.ts - b.ts)
-      const firstProject = events.find(e => e.project !== undefined)?.project
-      if (firstProject !== undefined) session.project = firstProject
+      // Session attribution follows source order, even for delayed assistants.
+      let first: typeof events[number] | undefined
+      for (const event of events)
+        if (event.project !== undefined && (!first || event.order < first.order)) first = event
+      if (first) session.project = first.project
       const prompts = this.promptTimes.get(key)
       if (!prompts) continue
+      events.sort((a, b) => a.ts - b.ts || a.order - b.order)
       const times = events.map(e => e.ts)
       prompts.sort((a, b) => a - b)
       const { start, elapsed, count } = longestStretch(session.historyOnly ? prompts : times, prompts)

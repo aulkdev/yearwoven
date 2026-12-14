@@ -415,3 +415,16 @@ test('duplicating the only contributor’s history preserves one machine in buil
   expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', 'repeated.json'], { cwd: home }).status).toBe(0)
   expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
 })
+
+test('build warns when legacy cached tools share a day with unlinked Claude usage', async () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  const base = { source: 'claude-code', ts: Date.UTC(2026, 4, 2, 12) } as const
+  b.add({ ...base, sessionKey: 'cache:2026-05-02', kind: 'tool' })
+  b.add({ ...base, sessionKey: 'real', kind: 'assistant', model: 'm',
+    tokens: { input: 23, output: 0, cacheWrite: 0, cacheRead: 0 } })
+  await writeStatsFile(join(home, 'mixed.json'), createStatsFile(b.result(), 'test', ['a', 'b']))
+  const result = cli('--stats', 'mixed.json', '--out', 'mixed')
+  expect(result.status, result.stderr).toBe(0)
+  expect((await injected('mixed')).stats.models[0]).toMatchObject({ name: 'm', messages: 1 })
+  expect(result.stderr).toMatch(/legacy Claude cache/i)
+})

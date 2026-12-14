@@ -21,6 +21,7 @@ export interface ActivityEvent {
   source: SourceId
   sessionKey: string // sha256(source+sessionId).slice(0,16)
   ts: number // epoch ms
+  sourceOrder?: number // original row position for readers that delay events
   kind: 'prompt' | 'assistant' | 'tool' | 'interrupt' | 'commit'
   project?: string // label only
   model?: string

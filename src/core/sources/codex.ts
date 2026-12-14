@@ -94,7 +94,7 @@ function userText(payload: Row): string | undefined {
 
 const injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i
 
-type Baseline = Tokens & { pendingCache?: number }
+type Baseline = { gross: number; output: number; cached?: number; pendingCache?: number }
 
 function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): Tokens | undefined {
   if (!isRow(info) || !isRow(info.total_token_usage)) return
@@ -104,26 +104,26 @@ function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): 
   const cached = count(usage.cached_input_tokens)
   const output = count(usage.output_tokens)
   if (input === undefined && cached === undefined && output === undefined) return
-  // Cached input is a subset of gross input. Wait for a gross reading
-  // before splitting it, or a cache-only increase looks like an input reset.
-  const total: Baseline = { input: prev?.input ?? 0, cacheRead: prev?.cacheRead ?? 0,
-    output: output ?? prev?.output ?? 0, cacheWrite: 0 }
-  if (input === undefined) total.pendingCache = cached ?? prev?.pendingCache
-  else {
-    total.cacheRead = Math.min(input, cached ?? prev?.pendingCache ?? total.cacheRead)
-    total.input = input - total.cacheRead
+  const gross = input ?? prev?.gross ?? 0
+  const total: Baseline = { gross, output: output ?? prev?.output ?? 0 }
+  const increase = gross - (prev?.gross ?? 0)
+  const produced = total.output - (prev?.output ?? 0)
+  if (input === undefined) {
+    // Defer a cache-only reading until its gross input is known.
+    total.pendingCache = cached ?? prev?.pendingCache
+    total.cached = prev?.cached
+  } else {
+    // A gross reset invalidates both the old split and any pending reading.
+    const split = cached ?? (increase < 0 ? undefined : prev?.pendingCache ?? prev?.cached)
+    if (split !== undefined) total.cached = Math.min(gross, split)
   }
-  const delta = {
-    input: total.input - (prev?.input ?? 0),
-    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
-    output: total.output - (prev?.output ?? 0),
-    cacheWrite: 0,
-  }
-  // A decrease starts a new baseline. Only subsequent increases count.
   totals.set(key, total)
-  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return
-  if (!delta.input && !delta.cacheRead && !delta.output) return
-  return delta
+  if (increase < 0 || produced < 0 || (!increase && !produced)) return
+  // A late split can describe input already counted. Charge only new input,
+  // and only the provable cached portion when the previous split was unknown.
+  const priorCacheLimit = prev?.cached ?? prev?.gross ?? 0
+  const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit))
+  return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 }
 }
 
 async function* fileEvents(

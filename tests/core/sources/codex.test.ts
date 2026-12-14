@@ -225,3 +225,30 @@ it.each([
   ])
   expect(totals).toMatchObject({ input: 110 - cacheRead, cacheRead, output: 7 })
 })
+
+it('a gross reset without a cache reading invalidates the previous split', async () => {
+  expect(await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 },
+    { input_tokens: 10, output_tokens: 1 },
+    { input_tokens: 20, cached_input_tokens: 0, output_tokens: 2 },
+  ])).toMatchObject({ input: 80, cacheRead: 30, output: 6 })
+})
+
+it('a late cache reading cannot erase gross input or output increases', async () => {
+  const totals = await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 },
+    { input_tokens: 110, output_tokens: 6 },
+    { input_tokens: 115, cached_input_tokens: 40, output_tokens: 7 },
+  ])
+  expect([totals.input + totals.cacheRead, totals.output]).toEqual([115, 7])
+})
+
+it('a partial reset discards even a small pending cache reading', async () => {
+  expect(await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 2, output_tokens: 5 },
+    { cached_input_tokens: 3 },
+    { input_tokens: 10, output_tokens: 1 },
+    { input_tokens: 20, cached_input_tokens: 8, output_tokens: 2 },
+    { input_tokens: 30, cached_input_tokens: 9, output_tokens: 3 },
+  ])).toMatchObject({ input: 117, cacheRead: 3, output: 7 })
+})

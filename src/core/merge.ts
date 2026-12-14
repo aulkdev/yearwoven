@@ -68,6 +68,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   const tracePrompts = (s: SessionAgg) => s.stretchPrompts ?? s.legacyPrompts ?? s.prompts
   const [trace] = [a, b].sort((x, y) => {
     const left = stretchMinutes(x), right = stretchMinutes(y)
+    const xLabel = stretchProject(x) ?? '', yLabel = stretchProject(y) ?? ''
     return Number(y.prompts > 0) - Number(x.prompts > 0) ||
       Number(left === undefined) - Number(right === undefined) ||
       Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) ||
@@ -75,7 +76,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
       recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
       String(x.activity).localeCompare(String(y.activity)) ||
       tracePrompts(y) - tracePrompts(x) ||
-      (stretchProject(x) ?? '').localeCompare(stretchProject(y) ?? '')
+      xLabel.localeCompare(yLabel) || (xLabel < yLabel ? -1 : xLabel > yLabel ? 1 : 0)
   })
   const historyOnly = a.historyOnly && b.historyOnly
   // Even a recording ineligible for the dial can have the most active time.
@@ -155,6 +156,7 @@ function mergeCoverage(a: Coverage, b: Coverage): Coverage {
   return result
 }
 
+export const cacheNote = 'Legacy Claude cache mixed with session data. Retained message counts may include cached totals.'
 export const overlapNote = 'Overlapping sessions. Some totals may be doubled.'
 
 type StatsInput = Pick<StatsFile, 'raw' | 'machine' | 'machines'>
@@ -165,8 +167,14 @@ export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
 
 // Older collectors emitted one synthetic assistant per cached model and day.
 // Match the reserved Claude key and its day, leaving observed sessions intact.
-function normalizeCache(file: StatsInput): StatsInput {
+function normalizeCache(file: StatsInput, notes: Set<string>): StatsInput {
   let raw: RawAggregates | undefined
+  // A saved normalization warning is not a difference in recorded history.
+  if (file.raw.warnings.includes(cacheNote)) {
+    notes.add(cacheNote)
+    raw = structuredClone(file.raw)
+    raw.warnings = raw.warnings.filter(message => message !== cacheNote)
+  }
   for (const [key, session] of Object.entries(file.raw.sessions)) {
     if (session.source !== 'claude-code' || session.prompts || !/^cache:\d{4}-\d{2}-\d{2}$/.test(key)) continue
     const date = key.slice(6)
@@ -175,8 +183,14 @@ function normalizeCache(file: StatsInput): StatsInput {
     const day = raw.days[date]
     delete raw.sessions[key]
     day.sessions = day.sessions.filter(id => id !== key)
-    const models = day.usageBySource?.['claude-code']?.unlinkedByModel ?? {}
-    for (const name of Object.keys(models)) {
+    const models = Object.keys(day.usageBySource?.['claude-code']?.unlinkedByModel ?? {})
+    // A previous merge can mix unlabelled transcript usage into this pool.
+    // Even a tools-only cache creates the reserved key.
+    if (models.length && day.sessions.some(id => file.raw.sessions[id]?.source === 'claude-code')) {
+      notes.add(cacheNote)
+      continue
+    }
+    for (const name of models) {
       if (day.assistant > 0) day.assistant--
       const model = raw.models[name]
       if (model?.messages > 0) model.messages--
@@ -298,7 +312,9 @@ function uniqueHistories(files: readonly StatsInput[]) {
 
 export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (!files.length) throw new Error('Expected at least one stats file')
-  const unique = uniqueHistories(files.map(normalizeCache))
+  // Add normalization warnings after comparing histories so synced copies still match.
+  const notes = new Set<string>()
+  const unique = uniqueHistories(files.map(file => normalizeCache(file, notes)))
   const machines = [...new Set(unique.flatMap(machineIds))].sort()
   const raws = unique.map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),
@@ -328,6 +344,7 @@ export function mergeStatsWithMachines(files: readonly StatsInput[]) {
     }
   })
   if (raws.length > 1) uniqueCommits(merged.projects)
+  merged.warnings.push(...notes)
   if (collisions.size || raws.some(r => r.overlap)) merged.overlap = true
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)
