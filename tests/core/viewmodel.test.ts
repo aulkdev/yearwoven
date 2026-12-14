@@ -502,6 +502,7 @@ test.each([
 test.each([
   'API spend USD987654.321', 'Rates as of March 17, 2098', '17 March 2098', '2098-03-17', '03/17/2098',
   'Mar 17, 2098', '17.03.2098', '03-17-2098', 'USD: 42', '42.50 EUR', '42 &euro;',
+  'Rates as of March 17th, 2098', 'Rates as of 17th March 2098', 'API rates 2098-3-17', 'API spend 987654.321 US dollars',
 ])('hosted --no-cost replaces pricing category %s', category => {
   const book = fixture('synthetic')
   Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17' })
@@ -521,8 +522,7 @@ test.each(['Shell $HOME tricks', 'Doll art', 'USD notes'])('only hosted --no-cos
 
 test.each([
   'Spent {prompts} US dollars', 'Spent {tokens.total}$', '支出USD{prompts}', 'Counted {prompts} $HOME scripts',
-  'Rates as of March 17th, 2098', 'Rates as of 17th March 2098', 'API rates 2098-3-17',
-])('hosted --no-cost drops price or pricing date in %s', text => {
+])('hosted --no-cost drops currency wording in %s', text => {
   const book = fixture('synthetic')
   book.stats.cost.asOf = '2098-03-17'
   book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
