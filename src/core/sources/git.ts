@@ -70,7 +70,7 @@ export async function resolveProjectRoots(cwds: string[], labels: Map<string, st
 type ProjectRoots = Awaited<ReturnType<typeof resolveProjectRoots>>
 
 export async function* gitEvents(
-  locations: string[] | ProjectRoots, emails: string[], opts: SourceOpts & { logMaxBuffer?: number },
+  locations: string[] | ProjectRoots, emails: string[], opts: Pick<SourceOpts, 'year' | 'labels' | 'onWarn'> & { logMaxBuffer?: number },
 ): AsyncGenerator<ActivityEvent> {
   const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations
   if (!roots.repos.size && !roots.skipped) return
@@ -94,7 +94,7 @@ export async function* gitEvents(
     '--fixed-strings', '--pretty=%H%x09%at',
   ]
   let skipped = roots.skipped
-  let oversized = 0, partial = 0
+  let oversized = 0, partial = 0, branchesOnly = 0
   let configured = authors.size > 0
   for (const [common, label] of roots.repos) {
     let log: string
@@ -114,8 +114,23 @@ export async function* gitEvents(
       if (!local.size) { skipped++; continue }
       configured = true
       const promisor = await config('--name-only', '--get-regexp', '^(remote\\..*\\.promisor|extensions\\.partialclone)$')
-      log = await git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
-        ...(promisor ? [] : ['--numstat'])], opts.logMaxBuffer)
+      // --branches misses detached tips, including those in linked worktrees.
+      let trees = ''
+      try {
+        trees = await git([...dir, 'worktree', 'list', '--porcelain', '-z'])
+      } catch {
+        // Older Git lacks -z. Detached tips are optional, so keep scanning branches quietly.
+      }
+      const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map(m => m[1])
+      const walk = (tips: string[]) => git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
+        ...(promisor ? [] : ['--numstat']), ...tips, '--'], opts.logMaxBuffer)
+      try {
+        log = await walk(detached)
+      } catch (error) {
+        if (!detached.length) throw error
+        log = await walk([])
+        branchesOnly++
+      }
       if (promisor) partial++
     } catch (error) {
       // Summarize failures without exposing paths or Git diagnostics.
@@ -131,6 +146,7 @@ export async function* gitEvents(
     opts.onWarn('No Git email configured, skipping commits')
     return
   }
+  if (branchesOnly) opts.onWarn('Detached history omitted for repos: ' + branchesOnly)
   if (partial) opts.onWarn('Line counts omitted for partial clones: ' + partial)
   if (oversized) opts.onWarn(`${oversized} ${oversized === 1 ? 'repo' : 'repos'} skipped: git output too large`)
   if (skipped) opts.onWarn('Skipped Git locations: ' + skipped)

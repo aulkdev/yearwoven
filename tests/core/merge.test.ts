@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { derive } from '../../src/core/derive.js'
 import { parseStatsFile } from '../../src/core/parse-stats.js'
-import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
+import { defaultPricing } from '../../src/core/pricing.js'
+import { mergeRaw, mergeStatsFiles, mergeStatsWithMachines } from '../../src/core/merge.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
 import type { RawAggregates, Stats } from '../../src/core/types.js'
@@ -206,6 +207,22 @@ test('rejects incomplete stats instead of silently dropping required aggregates'
   }
 })
 
+test('only machine IDs common to every copy of a merged history are required', () => {
+  const x = builder(), y = builder()
+  record(x, 'x', 1)
+  record(y, 'y', 2)
+  const shared = x.result(), merged = y.result()
+  const files = [
+    { raw: shared, machine: 'a' },
+    { raw: shared, machine: 'b' },
+    { raw: merged, machine: 'first', machines: ['a', 'b', 'd'] },
+    { raw: merged, machine: 'second', machines: ['b', 'c'] },
+  ]
+  // Both copies require b. The smaller copy adds only c, so a is unnecessary.
+  for (const order of [files, [...files].reverse()])
+    expect.soft(mergeStatsWithMachines(order).machines).toEqual(['b', 'c'])
+})
+
 test('identical synced aggregates count once regardless of machine', () => {
   const b = builder()
   record(b, 'a', 8)
@@ -373,6 +390,102 @@ test('a merged dial keeps the prompt count of its winning stretch', () => {
   expect(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({
     minutes: 15, prompts: 2, start: '2026-01-01T10:00', activity: [1, 1],
   })
+})
+
+test('merges long requests and hourly writes without changing input histories', () => {
+  function history(sessionKey: string) {
+    const b = builder()
+    const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000000, cacheWrite1h: 400000 }
+    b.add({ source: 'claude-code', kind: 'assistant', ts: start, sessionKey, project: 'demo',
+      model: 'claude-haiku-5-5', tokens: { ...counts, longContext: counts } })
+    return b.result()
+  }
+  const a = history('a'), b = history('b')
+  const before = structuredClone([a, b])
+  const s = derive(mergeRaw(a, b), defaultPricing)
+  expect([a, b]).toEqual(before)
+  expect(s.cost.byProject.demo).toBeCloseTo(2 * (0.4 + 0.6 * 0.625), 9)
+  expect(s.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 2000000, total: 2000000 })
+})
+
+test('parses legacy stats and merges them with hourly writes and long requests in either order', () => {
+  const legacy = builder(), current = builder()
+  const model = 'claude-haiku-5-5'
+  const event = { source: 'claude-code', kind: 'assistant', ts: start, project: 'demo', model } as const
+  const old = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000000 }
+  const counts = { ...old, cacheWrite1h: 400000 }
+  legacy.add({ ...event, sessionKey: 'a', tokens: old })
+  current.add({ ...event, sessionKey: 'b', tokens: { ...counts, longContext: counts } })
+  const file = JSON.stringify(createStatsFile(legacy.result(), 'test'))
+  expect(file).not.toMatch(/cacheWrite1h|longContext/)
+  const a = parseStatsFile(JSON.parse(file)).raw, b = current.result()
+  for (const raw of [mergeRaw(a, b), mergeRaw(b, a)]) {
+    expect(raw.tokensBySource['claude-code']?.[model]).toEqual({ ...counts, cacheWrite: 2000000, longContext: counts })
+    const stats = derive(raw, defaultPricing)
+    expect(stats.tokens.total).toBe(2000000)
+    expect(stats.cost.byProject.demo).toBeCloseTo(0.125 + 0.4 + 0.6 * 0.625, 9)
+  }
+})
+
+test('synced v1 histories retain richer pricing once in either order', () => {
+  function history(machine: string, rich: boolean) {
+    const b = builder()
+    const event = { source: 'claude-code', sessionKey: 'same', ts: start, project: 'demo' } as const
+    b.add({ ...event, kind: 'prompt' })
+    b.add({ ...event, kind: 'prompt', ts: start + 60000 })
+    const counts = { input: 100001, output: 0, cacheWrite: 0, cacheRead: 0 }
+    b.add({ ...event, kind: 'assistant', model: 'claude-haiku-5-5',
+      tokens: rich ? { ...counts, longContext: counts } : counts })
+    b.add({ ...event, project: undefined, kind: 'assistant', model: 'longContext',
+      tokens: rich ? { ...tokens, cacheWrite1h: 2 } : tokens })
+    return parseStatsFile(JSON.parse(JSON.stringify({ ...createStatsFile(b.result(), 'test', [machine]), machine })))
+  }
+  const old = history('a', false), current = history('b', true)
+  for (const files of [[old, current], [current, old]]) {
+    const { raw, machines } = mergeStatsWithMachines(files)
+    expect.soft(machines).toHaveLength(1)
+    expect.soft(derive(raw, defaultPricing).prompts).toBe(2)
+    expect.soft(derive(raw, defaultPricing).cost.usd).toBeCloseTo(0.0500005, 9)
+    expect.soft(raw).toEqual(current.raw)
+  }
+  const other = structuredClone(current)
+  other.raw.models.longContext.cacheWrite1h = 1
+  expect(mergeStatsFiles([current, other]).overlap).toBe(true)
+  expect(mergeStatsFiles([old, current, other]).days[date].prompts).toBe(6)
+  const distinct = structuredClone(old)
+  distinct.raw.tools.cacheWrite1h = 1
+  expect(mergeStatsFiles([current, distinct]).overlap).toBe(true)
+})
+
+test('rejects invalid pricing subsets in every stats token pool', () => {
+  const b = builder()
+  record(b, 'a', 8)
+  const file = createStatsFile(b.result(), 'test')
+  const day = file.raw.days[date]
+  day.unlinkedByModel = { model: { ...tokens } }
+  day.usageBySource!.codex!.unlinkedByModel = { model: { ...tokens } }
+  expect(() => parseStatsFile(file)).not.toThrow()
+  for (const pool of [file.raw.models.__proto__, file.raw.tokensBySource.codex!.__proto__,
+    file.raw.projects.__proto__.tokensByModel.__proto__, day.tokens, day.unlinkedByModel.model,
+    day.usageBySource!.codex!.unlinkedByModel.model]) {
+    pool.longContext = { ...tokens, input: 1000000 }
+    expect.soft(() => parseStatsFile(file)).toThrow(/Incomplete yearwoven.stats/)
+    delete pool.longContext
+  }
+  day.tokens = { ...tokens, cacheWrite1h: 2, longContext: { ...tokens, cacheWrite1h: 2 } }
+  expect(() => parseStatsFile(file)).not.toThrow()
+  for (const invalid of [
+    { cacheWrite1h: 4 }, { cacheWrite1h: -1 }, { cacheWrite1h: 0.5 }, { cacheWrite1h: null },
+    { longContext: null }, { longContext: {} }, { longContext: { ...tokens, output: -1 } },
+    { longContext: { ...tokens, cacheRead: 0.5 } }, { longContext: { ...tokens, cacheWrite: 4 } },
+    { cacheWrite1h: 1, longContext: { ...tokens, cacheWrite1h: 2 } },
+    { cacheWrite1h: 2, longContext: { ...tokens, cacheWrite: 1, cacheWrite1h: 2 } },
+    { cacheWrite1h: 2, longContext: { ...tokens, cacheWrite1h: 1 } },
+    { input: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    day.tokens = Object.assign({ ...tokens }, invalid)
+    expect.soft(() => parseStatsFile(file)).toThrow(/Incomplete yearwoven.stats/)
+  }
 })
 
 test('a background recording cannot take a human dial in either merge order', () => {

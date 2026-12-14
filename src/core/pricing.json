@@ -28,6 +28,7 @@
     {
       "match": "^claude-haiku-5-5$",
       "input": 0.1,
+      "longContextMultiplier": 5,
       "output": 0.5,
       "cacheWrite": 0.125,
       "cacheRead": 0.01,
