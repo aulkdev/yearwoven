@@ -140,3 +140,76 @@ test('keeps scanning assignments inside ambiguous Pass lines', () => {
 test('redacts attached quoted passwords with spaces', () => {
   expect(scrub('mysql -p"ab cd"')).toBe('mysql «redacted»')
 })
+
+test('limits Pass status to a whole logical line', () => {
+  expect(scrub('User: demo Pass: tEsTs')).toBe('User: demo Pass: «redacted»')
+  expect(scrub('log\r\n  Pass: tests\nnext')).toBe('log\r\n  Pass: tests\nnext')
+})
+
+const home = ['', 'home', 'demo'].join('/')
+const windowsHome = ['C:', 'Users', 'Test'].join('\\')
+
+test.each(['mysql -p123456', 'mysql -p"123456"', 'tool -p123456', 'mysql -p12'])(
+  'hides numeric passwords in %s', command => {
+    expect(scrub(command)).toBe(command.split(' ')[0] + ' «redacted»')
+    expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted» ' + command.split(' ')[0] + ' «redacted»')
+    expect(scrub('ssh -p123456')).toBe('ssh -p123456')
+  })
+
+test.each([
+  ['', 'home', 'Test van der Example', 'bin'].join('/'),
+  ['C:', 'Users', 'Test van der Example', 'bin'].join('\\'),
+])('covers a second home in a path list ending with %s', second => {
+  expect(scrub('PATH=' + home + '/bin:' + second)).toBe('PATH=«redacted»')
+})
+
+test.each([
+  windowsHome + '\\OneDrive - Example Corp\\Payroll.xlsx',
+  home + '/my private project/build.key',
+])('hides ambiguous directory continuations in %s', path => {
+  expect(scrub('Review ' + path + ' then edit src/x')).toBe('Review «redacted» then edit src/x')
+})
+
+test.each(['Phone:', 'mobile:', 'Tel:'])('prioritizes %s over date-shaped phone digits', label => {
+  expect(scrub(label + ' 0800-12-12 345')).toBe(label + ' «redacted»')
+})
+
+test('merges overlapping repository and global identities', () => {
+  const redact = ['Sample Surname', 'Demo Sample']
+  expect(scrub('Please credit Demo Sample Surname here', { redact })).toBe('Please credit «redacted» here')
+})
+
+test.each(['"', "'"])('ends a quoted bare home at its closing %s', quote => {
+  expect(scrub('Please use ' + quote + home + quote + ' then edit src/components'))
+    .toBe('Please use «redacted» then edit src/components')
+})
+
+test('keeps find print actions only in command context', () => {
+  expect(scrub('Run find ./src -print0')).toBe('Run find ./src -print0')
+  expect(scrub('find . -print')).toBe('find . -print')
+  expect(scrub('find . | mysql -print0')).toBe('find . | mysql «redacted»')
+  expect(scrub('find . -p123456')).toBe('find . «redacted»')
+})
+
+test.each(['mkdir -p src/x; echo done', 'Use `mkdir -p src/x` before building', 'mkdir -p src/x&& echo done'])(
+  'keeps mkdir delimiters in %s', input => {
+    expect(scrub(input)).toBe(input)
+    expect(scrub(input.replace('mkdir', 'tool'))).not.toContain('src/x')
+  })
+
+test('keeps passwords private in commands launched by find', () => {
+  expect(scrub('find . -exec mysql -print0')).toBe('find . -exec mysql «redacted»')
+})
+
+test('keeps apostrophes inside a double-quoted home private', () => {
+  expect(scrub('Use "' + home + " O'Example" + '" then edit src/x')).toBe('Use «redacted» then edit src/x')
+})
+
+test('covers adjacent bare homes in a path list', () => {
+  expect(scrub('PATH=' + home + ':' + home + ' van der Example')).toBe('PATH=«redacted»')
+  expect(scrub('PATH=' + home + ';' + windowsHome + ' van der Example')).toBe('PATH=«redacted»')
+})
+
+test('keeps short numeric passwords private at shell boundaries', () => {
+  expect(scrub('mysql -p12; echo done')).not.toContain('12')
+})

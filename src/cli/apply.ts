@@ -7,7 +7,7 @@ import { codexEvents } from '../core/sources/codex.js'
 import { countTopics } from '../core/topics.js'
 import type { Args } from './args.js'
 import { loadStats } from './build.js'
-import { identities } from './digest.js'
+import { discoverRoots, identities } from './digest.js'
 import { collectPath } from './paths.js'
 
 async function readEnrichment(path: string) {
@@ -44,11 +44,16 @@ function hint(reason: string) {
 export async function apply({ enrichment, year: requested, showTerms, stats, out, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'apply' }>) {
   const raw = await readEnrichment(enrichment)
-  const { book, sessions } = await loadStats(stats, requested)
+  // Stats diagnostics can include paths. Hold them until identity lookup succeeds.
+  const messages: string[] = []
+  const { book, sessions } = await loadStats(stats, requested, message => messages.push(message))
   const { year } = book.meta
   const paths = new Map<object, string>()
   const { value, dropped, totals } = parseEnrichment(raw, year, paths)
-  const guard = { projectLabels: [], extraTerms: await identities() }
+  const labels = new Map<string, string>()
+  const roots = await discoverRoots(claudeDir, codexDir, year, labels)
+  const guard = { projectLabels: [], extraTerms: await identities(roots.repos.keys()) }
+  for (const message of messages) console.error(message)
   // Keep matched terms out of serializable validation results and the yearbook.
   const terms = new Map<string, string>()
   const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? undefined : (path, term) =>
@@ -56,7 +61,7 @@ export async function apply({ enrichment, year: requested, showTerms, stats, out
       : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')))
   let warnings = 0
   const opts: SourceOpts = {
-    year, includeText: true, labels: new Map(), onWarn: () => warnings++, onCoverage: () => {},
+    year, includeText: true, labels, onWarn: () => warnings++, onCoverage: () => {},
   }
   async function* localEvents() {
     yield* claudeCodeEvents(claudeDir, opts)

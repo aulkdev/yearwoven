@@ -2209,9 +2209,9 @@ var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
 var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi;
-var homeContinuation = new RegExp(`[\\\\/][^\\s"']*(?:[ \\t]+(?:\\p{Lu}[\\p{L}.-]*[ \\t]+)*[^\\s\\\\/"']+[\\\\/][^\\s"']*)*`, "uy");
+var homeContinuation = /[\\/][^\s"']*(?:[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))[^\\/"'\r\n]*[\\/][^\s"']*)*/iy;
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
-var phone = /(\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
+var phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell)(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi;
 var longToken = /[\w+/-]{32,}={0,2}/g;
 var assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi;
 function looksLikeAddress(value) {
@@ -2228,7 +2228,9 @@ function looksLikeToken(value) {
 }
 var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi;
-var pathCommand = /(?:^|[;&|\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i;
+var sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+$/;
+var findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/;
+var pathCommand = /(?:^|[;&|`\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i;
 var passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i;
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
@@ -2264,28 +2266,41 @@ function createScrubber(options2) {
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
+        if (pattern === identity) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
         if (pattern === attachedPassword) {
           const value = match[1] ?? match[2] ?? match[3];
-          if (value.length < 4 || /^\d+$/.test(value)) continue;
+          if (/^\d+$/.test(value) && sshCommand.test(text2.slice(0, match.index))) continue;
+          if (value.length < 4 && !/^\d/.test(value)) continue;
+          if (/^-print0?$/.test(match[0]) && findCommand.test(text2.slice(0, match.index))) continue;
         }
         if (pattern === credentialFlag && match[1]) {
           const command = pathCommand.exec(text2.slice(0, match.index));
           if (command && /^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue;
-          if (command?.[1].toLowerCase() === "mkdir" && /^[\w./-]+$/.test(match[2])) continue;
+          if (command?.[1].toLowerCase() === "mkdir" && /^[\w./-]+(?:[;&|`]|$)/.test(match[2])) continue;
         }
         if (pattern === assignment && /^pass:[ \t]+$/i.test(match[1])) {
           const line = text2.slice(match.index).split(/[\r\n]/, 1)[0];
-          if (passStatus.test(line)) continue;
+          if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text2.slice(0, match.index))) continue;
           ranges.push({ start: match.index + match[1].length, end: match.index + line.length });
           continue;
         }
         if (pattern === homePath) {
+          const quote = text2[match.index - 1];
+          const close = quote === '"' || quote === "'" ? match[0].indexOf(quote) : -1;
+          if (close >= 0) {
+            homePath.lastIndex = match.index + close + 1;
+            ranges.push({ start: match.index - 1, end: homePath.lastIndex });
+            continue;
+          }
           homeContinuation.lastIndex = homePath.lastIndex;
-          if (homeContinuation.test(text2)) homePath.lastIndex = homeContinuation.lastIndex;
-          ranges.push({ start: match.index, end: homePath.lastIndex });
+          const end = homeContinuation.test(text2) ? homeContinuation.lastIndex : homePath.lastIndex;
+          const list2 = /[:;](?:[a-z]:)?$/i.exec(match[0]);
+          if (list2) homePath.lastIndex = match.index + list2.index + 1;
+          else if (end > homePath.lastIndex) homePath.lastIndex++;
+          ranges.push({ start: match.index, end });
           continue;
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0);
@@ -3009,6 +3024,9 @@ async function saveStats(raw, out, command, machines) {
 }
 
 // src/cli/digest.ts
+async function discoverRoots(claudeDir, codexDir, year, labels) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+}
 async function identities(repos = []) {
   const redact = [userInfo().username];
   for (const repo of [void 0, ...repos]) {
@@ -3018,8 +3036,8 @@ async function identities(repos = []) {
         const stdout = await git([...dir, "config", "--get-all", key2]);
         redact.push(...stdout.trim().split(/\r?\n/));
       } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === 1))
-          console.error("Could not read Git " + key2 + " for redaction");
+        if (error instanceof Error && "code" in error && error.code === 1 && "stdout" in error && error.stdout === "" && "stderr" in error && error.stderr === "") continue;
+        throw new Error("Could not read Git identities for redaction");
       }
     }
   }
@@ -3047,7 +3065,7 @@ async function digest({
   codexDir = join4(homedir5(), ".codex")
 }) {
   const labels = /* @__PURE__ */ new Map();
-  const roots = noGit ? void 0 : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+  const roots = noGit ? void 0 : await discoverRoots(claudeDir, codexDir, year, labels);
   let warnings = 0;
   const coverage2 = {};
   const opts = (source5) => ({
@@ -3215,15 +3233,15 @@ async function readYearbook(path) {
   }
   return parseYearbook(book);
 }
-async function loadStats(paths, year) {
+async function loadStats(paths, year, report = console.error) {
   if (!paths.length) {
     paths = [collectPath(year ?? defaultYear())];
-    console.error("Using default stats file: " + paths[0]);
+    report("Using default stats file: " + paths[0]);
   }
   const files = await Promise.all(paths.map(readStatsInput));
   const raw = mergeStatsFiles(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
-  if (raw.overlap) console.error(overlapNote);
+  if (raw.overlap) report(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);
   const machines = machineIds(files).length;
@@ -3313,18 +3331,22 @@ async function apply({
   codexDir = join7(homedir6(), ".codex")
 }) {
   const raw = await readEnrichment(enrichment2);
-  const { book, sessions } = await loadStats(stats2, requested);
+  const messages = [];
+  const { book, sessions } = await loadStats(stats2, requested, (message) => messages.push(message));
   const { year } = book.meta;
   const paths = /* @__PURE__ */ new Map();
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
-  const guard = { projectLabels: [], extraTerms: await identities() };
+  const labels = /* @__PURE__ */ new Map();
+  const roots = await discoverRoots(claudeDir, codexDir, year, labels);
+  const guard = { projectLabels: [], extraTerms: await identities(roots.repos.keys()) };
+  for (const message of messages) console.error(message);
   const terms = /* @__PURE__ */ new Map();
   const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? void 0 : (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
   let warnings = 0;
   const opts = {
     year,
     includeText: true,
-    labels: /* @__PURE__ */ new Map(),
+    labels,
     onWarn: () => warnings++,
     onCoverage: () => {
     }

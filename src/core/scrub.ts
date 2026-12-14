@@ -8,9 +8,11 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '
 const pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/
 // A home name may contain arbitrary words. Without a separator, hide the rest of the line.
 const homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi
-const homeContinuation = /[\\/][^\s"']*(?:[ \t]+(?:\p{Lu}[\p{L}.-]*[ \t]+)*[^\s\\/"']+[\\/][^\s"']*)*/uy
+// A space can be part of a directory name. Keep scanning to the next separator
+// unless prose clearly introduces a separate operation or an absolute path.
+const homeContinuation = /[\\/][^\s"']*(?:[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))[^\\/"'\r\n]*[\\/][^\s"']*)*/iy
 const ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi
-const phone = /(\b\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g
+const phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell)(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi
 const longToken = /[\w+/-]{32,}={0,2}/g
 const assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi
 
@@ -35,7 +37,9 @@ function looksLikeToken(value: string) {
 const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
 
 const attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi
-const pathCommand = /(?:^|[;&|\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i
+const sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+$/
+const findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/
+const pathCommand = /(?:^|[;&|`\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i
 const passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i
 
 const patterns = [
@@ -72,29 +76,46 @@ export function createScrubber(options?: ScrubOptions) {
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
+        // A second identity may start inside this one. Resume one Unicode character
+        // after the start so the range merger sees both, even for repeated terms.
+        if (pattern === identity) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
         if (pattern === phone && match[1]) continue // scan numbers after an ISO date separately
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue
         if (pattern === longToken && !looksLikeToken(match[0])) continue
         if (pattern === attachedPassword) {
           const value = match[1] ?? match[2] ?? match[3]
-          if (value.length < 4 || /^\d+$/.test(value)) continue
+          if (/^\d+$/.test(value) && sshCommand.test(text.slice(0, match.index))) continue
+          if (value.length < 4 && !/^\d/.test(value)) continue
+          if (/^-print0?$/.test(match[0]) && findCommand.test(text.slice(0, match.index))) continue
         }
         if (pattern === credentialFlag && match[1]) {
           const command = pathCommand.exec(text.slice(0, match.index))
           if (command && /^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue
-          if (command?.[1].toLowerCase() === 'mkdir' && /^[\w./-]+$/.test(match[2])) continue
+          if (command?.[1].toLowerCase() === 'mkdir' && /^[\w./-]+(?:[;&|`]|$)/.test(match[2])) continue
         }
         if (pattern === assignment && /^pass:[ \t]+$/i.test(match[1])) {
           const line = text.slice(match.index).split(/[\r\n]/, 1)[0]
-          if (passStatus.test(line)) continue
+          if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text.slice(0, match.index))) continue
           // The apparent status word may precede the actual secret.
           ranges.push({ start: match.index + match[1].length, end: match.index + line.length })
           continue
         }
         if (pattern === homePath) {
+          const quote = text[match.index - 1]
+          const close = quote === '"' || quote === "'" ? match[0].indexOf(quote) : -1
+          if (close >= 0) {
+            homePath.lastIndex = match.index + close + 1
+            ranges.push({ start: match.index - 1, end: homePath.lastIndex })
+            continue
+          }
           homeContinuation.lastIndex = homePath.lastIndex
-          if (homeContinuation.test(text)) homePath.lastIndex = homeContinuation.lastIndex
-          ranges.push({ start: match.index, end: homePath.lastIndex })
+          const end = homeContinuation.test(text) ? homeContinuation.lastIndex : homePath.lastIndex
+          // Resume at the next list entry or just past the username separator.
+          // The continuation may itself contain another multiword home.
+          const list = /[:;](?:[a-z]:)?$/i.exec(match[0])
+          if (list) homePath.lastIndex = match.index + list.index + 1
+          else if (end > homePath.lastIndex) homePath.lastIndex++
+          ranges.push({ start: match.index, end })
           continue
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0)

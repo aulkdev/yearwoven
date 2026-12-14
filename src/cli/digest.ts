@@ -9,6 +9,10 @@ import { git, gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
+export async function discoverRoots(claudeDir: string, codexDir: string, year: number, labels: Map<string, string>) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+}
+
 export async function identities(repos: Iterable<string> = []) {
   const redact = [userInfo().username]
   for (const repo of [undefined, ...repos]) {
@@ -18,9 +22,10 @@ export async function identities(repos: Iterable<string> = []) {
         const stdout = await git([...dir, 'config', '--get-all', key])
         redact.push(...stdout.trim().split(/\r?\n/))
       } catch (error) {
-        // Git exits 1 for an unset key. Don't print diagnostics containing identity values.
-        if (!(error instanceof Error && 'code' in error && error.code === 1))
-          console.error('Could not read Git ' + key + ' for redaction')
+        // Only a silent exit 1 means unset. Never forward Git diagnostics or partial identities.
+        if (error instanceof Error && 'code' in error && error.code === 1 &&
+          'stdout' in error && error.stdout === '' && 'stderr' in error && error.stderr === '') continue
+        throw new Error('Could not read Git identities for redaction')
       }
     }
   }
@@ -45,7 +50,7 @@ export async function saveDigest(file: Digest, out?: string) {
 export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
-  const roots = noGit ? undefined : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+  const roots = noGit ? undefined : await discoverRoots(claudeDir, codexDir, year, labels)
   let warnings = 0
   const coverage: Stats['coverage'] = {}
   const opts = (source: keyof typeof coverage): SourceOpts => ({

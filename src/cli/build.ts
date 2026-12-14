@@ -21,15 +21,15 @@ async function readYearbook(path: string): Promise<Yearbook> {
   return parseYearbook(book)
 }
 
-export async function loadStats(paths: string[], year?: number) {
+export async function loadStats(paths: string[], year?: number, report: (message: string) => void = console.error) {
   if (!paths.length) {
     paths = [collectPath(year ?? defaultYear())]
-    console.error('Using default stats file: ' + paths[0])
+    report('Using default stats file: ' + paths[0])
   }
   const files = await Promise.all(paths.map(readStatsInput))
   const raw = mergeStatsFiles(files)
   if (year && year !== raw.year) throw new Error('Stats year does not match --year')
-  if (raw.overlap) console.error(overlapNote)
+  if (raw.overlap) report(overlapNote)
   const stats = derive(raw, defaultPricing)
   const sources = Object.keys(stats.coverage) as Yearbook['meta']['sources']
   const machines = machineIds(files).length
