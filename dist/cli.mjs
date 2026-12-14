@@ -2278,7 +2278,7 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
-var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+(?!--)\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my;
 var mkdirArgument = /([^ \t\r\n]+)[ \t]*/y;
 function isRelativeMkdir(text2, start) {
@@ -2295,16 +2295,14 @@ function isRelativeMkdir(text2, start) {
   return hasPath;
 }
 function databasePasswords(text2, ranges) {
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"']*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
   const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
-  const prompts = /* @__PURE__ */ new Set();
   const tail = /[^\r\n]*/y;
   while (command.test(text2)) {
     word.lastIndex = command.lastIndex;
     let match;
     while ((match = word.exec(text2)) && !match[1]) {
       const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, "$1$2$3");
-      if (arg === "-p") prompts.add(match.index);
       if (!/^(?:-p|--password=)./.test(arg)) continue;
       tail.lastIndex = word.lastIndex;
       tail.test(text2);
@@ -2315,7 +2313,6 @@ function databasePasswords(text2, ranges) {
     if (!match) break;
     command.lastIndex = word.lastIndex;
   }
-  return prompts;
 }
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
@@ -2349,15 +2346,11 @@ function createScrubber(options2) {
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
-    const prompts = databasePasswords(text2, ranges);
+    databasePasswords(text2, ranges);
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
         if (pattern === credentialFlag) {
-          if (prompts.has(match.index)) {
-            pattern.lastIndex = match.index + 2;
-            continue;
-          }
           if (isRelativeMkdir(text2, match.index)) continue;
         }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);

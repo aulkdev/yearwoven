@@ -403,3 +403,26 @@ test.each([
 ])('preserves or strengthens base redaction for %s', (input, expected) => {
   expect(scrub(input)).toBe(expected)
 })
+
+test.each([
+  ['docker login -u mysql -p DemoPass7', 'docker login -u mysql «redacted»'],
+  ['docker login --username mariadb -p "Demo Pass"', 'docker login --username mariadb «redacted»'],
+  ['docker login -u demo-mariadb -p DemoPass7', 'docker login -u demo-mariadb «redacted»'],
+  ['docker login -u mysql-backup -p DemoPass7', 'docker login -u mysql-backup «redacted»'],
+])('a username that names a database client keeps the password check: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test.each([
+  'docker run --name=dev-mysql -p3306:3306 mysql:8 && echo ready',
+  'find . -iname "*mysql" -print0 | sort -z',
+  'find . -name db-mariadb -print0',
+])('a naming operand that only contains a client name is not a command: %s', input => {
+  expect(scrub(input)).toBe(input)
+})
+
+test('a genuine bare prompt still checks the next credential flag', () => {
+  expect(scrub('mysql -u demo -p --token demo')).toBe('mysql -u demo -p «redacted»')
+  expect(scrub('mysql -u demo -p --protocol TCP')).toBe('mysql -u demo -p --protocol TCP')
+  expect(scrub('find . -name x -exec mysql -pAb3 \;')).toBe('find . -name x -exec mysql «redacted»')
+})

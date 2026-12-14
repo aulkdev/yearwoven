@@ -29,7 +29,7 @@ function looksLikeToken(value: string) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value)
 }
 
-const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+(?!--)\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
 // Check only the command at this flag and its complete, whitespace-delimited
 // arguments. The base flag rule already ignores "-p --" (two characters).
 const mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my
@@ -53,10 +53,10 @@ function isRelativeMkdir(text: string, start: number) {
 // the end of even a one-character password ambiguous.
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
   // A find or Docker naming operand is not a command.
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
+  // The whole operand counts, so dev-mysql or "*mysql" is a name too.
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"']*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
   // Ignore redirections. Only unquoted command separators end the search.
   const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
-  const prompts = new Set<number>()
   const tail = /[^\r\n]*/y
   while (command.test(text)) {
     word.lastIndex = command.lastIndex
@@ -64,7 +64,6 @@ function databasePasswords(text: string, ranges: { start: number; end: number }[
     while ((match = word.exec(text)) && !match[1]) {
       // The flag itself can be split across quotes, as in "-"pAb3.
       const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, '$1$2$3')
-      if (arg === '-p') prompts.add(match.index)
       if (!/^(?:-p|--password=)./.test(arg)) continue
       tail.lastIndex = word.lastIndex
       tail.test(text)
@@ -75,7 +74,6 @@ function databasePasswords(text: string, ranges: { start: number; end: number }[
     if (!match) break
     command.lastIndex = word.lastIndex
   }
-  return prompts
 }
 
 const patterns = [
@@ -112,16 +110,11 @@ export function createScrubber(options?: ScrubOptions) {
     // Match against the same normalized line. Replacing a phone number inside
     // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
-    const prompts = databasePasswords(text, ranges)
+    databasePasswords(text, ranges)
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
         if (pattern === credentialFlag) {
-          // A bare database -p prompts interactively. Check the next flag independently.
-          if (prompts.has(match.index)) {
-            pattern.lastIndex = match.index + 2
-            continue
-          }
           if (isRelativeMkdir(text, match.index)) continue
         }
         // A literal may also overlap itself. Advance by one Unicode character.
