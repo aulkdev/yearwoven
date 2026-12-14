@@ -51,7 +51,7 @@ export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.c
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts('claude-code'))
     yield* codexEvents(codexDir, opts('codex'))
-    if (roots) yield* gitEvents(roots, [], opts('claude-code'))
+    if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ })
   }
   const file = await buildDigest(events(), year, { year, coverage, redact: await identities() })
   if (warnings) console.error('Source warnings: ' + warnings)

@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { derive } from '../core/derive.js'
 import { writePrivate } from '../core/stats-file.js'
-import { machineIds, overlapNote, mergeStatsFiles } from '../core/merge.js'
+import { mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { defaultPricing } from '../core/pricing.js'
 import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 import { defaultYear, type Args } from './args.js'
@@ -28,16 +28,15 @@ export async function loadStats(paths: string[], year?: number) {
     console.error('Using default stats file: ' + paths[0])
   }
   const files = await Promise.all(paths.map(path => readStatsInput(path, collectYear)))
-  const raw = mergeStatsFiles(files)
+  const { raw, machines } = mergeStatsWithMachines(files)
   if (year && year !== raw.year) throw new Error('Stats year does not match --year')
   if (raw.overlap) console.error(overlapNote)
   const stats = derive(raw, defaultPricing)
   const sources = Object.keys(stats.coverage) as Yearbook['meta']['sources']
-  const machines = machineIds(files).length
   const book: Yearbook = {
     kind: 'yearwoven.yearbook', schemaVersion: 1, stats,
     meta: {
-      year: raw.year, generatedAt: new Date().toISOString(), sources, machines,
+      year: raw.year, generatedAt: new Date().toISOString(), sources, machines: machines.length,
       ...(raw.overlap && { overlap: true }), tool: 'yearwoven', coverage: stats.coverage, timeZone: raw.timeZone,
     },
   }

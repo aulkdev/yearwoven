@@ -5,11 +5,16 @@ export type SourceId = typeof sourceIds[number]
 export type PhraseKey = 'thanks' | 'please' | 'sorry' | 'wait' | 'perfect' | 'wtf' | 'lgtm' | 'again'
 export type ToolCategory = 'edit' | 'read' | 'search' | 'shell' | 'web' | 'agent' | 'other'
 
-export interface Tokens {
+export interface TokenCounts {
   input: number
   output: number
   cacheWrite: number
   cacheRead: number
+  cacheWrite1h?: number // subset of cacheWrite
+}
+
+export interface Tokens extends TokenCounts {
+  longContext?: TokenCounts // subset of usage from requests above the model threshold
 }
 
 export interface ActivityEvent {
