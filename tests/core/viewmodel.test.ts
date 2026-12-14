@@ -510,10 +510,24 @@ test.each([
   expect(topics.data.rows).toEqual([{ label: copy.category, value: 2 }])
 })
 
-test.each(['Shell $HOME tricks', 'Doll art', 'USD notes'])('hosted --no-cost keeps unrelated title %s', text => {
+// --no-cost fails closed: any currency mention falls back, even a harmless one.
+test.each(['Shell $HOME tricks', 'Doll art', 'USD notes'])('only hosted --no-cost drops currency-like title %s', text => {
   const book = fixture('synthetic')
   book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
-  expect(publicPayload(book, [], true).scenes.find(vm => vm.id === 'title')!.texts.title).toBe(text)
+  const title = (noCost: boolean) => publicPayload(book, [], noCost).scenes.find(vm => vm.id === 'title')!.texts.title
+  expect(title(false)).toBe(text)
+  expect(title(true)).not.toBe(text)
+})
+
+test.each([
+  'Spent {prompts} US dollars', 'Spent {tokens.total}$', '支出USD{prompts}', 'Counted {prompts} $HOME scripts',
+  'Rates as of March 17th, 2098', 'Rates as of 17th March 2098', 'API rates 2098-3-17',
+])('hosted --no-cost drops price or pricing date in %s', text => {
+  const book = fixture('synthetic')
+  book.stats.cost.asOf = '2098-03-17'
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const payload = JSON.stringify(publicPayload(book, [], true))
+  expect(payload).not.toMatch(/dollars|\$|USD|17th|2098/)
 })
 
 test('NFC and decomposed short Git names stay below the four-character cutoff', () => {

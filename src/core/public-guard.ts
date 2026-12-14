@@ -98,6 +98,8 @@ export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: st
 const currency = /[$€]|(?<!\p{L})(?:u\.?s\.?d|e\.?u\.?r|dollars?|euros?)(?!\p{L})/u
 const pricePattern = new RegExp(String.raw`(?:${currency.source})[^\p{L}\p{N}$€]*\p{Nd}|\p{Nd}[^\p{L}\p{N}$€]*(?:${currency.source})`, 'u')
 
+const anyCurrency = /[$€£¥]|usd|eur|dollar|euro/i
+
 function check(text: string, ctx: GuardContext, onMatch?: (term: string) => void) {
   const value = fold(text)
   const normalized = forms(value)
@@ -110,7 +112,9 @@ function check(text: string, ctx: GuardContext, onMatch?: (term: string) => void
   if (project) return reject('project', project)
   const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0]
   if (topic) return reject('topic', topic)
-  if (ctx.noCost && pricePattern.test(value)) return reject('price', '[redacted]')
+  // Fail closed: with cost left out, any currency mention is rejected, even
+  // when it can't be tied to a number ("Doll art" compacts to "dollart").
+  if (ctx.noCost && (pricePattern.test(value) || anyCurrency.test(value.replace(/[^\p{L}$€£¥]/gu, '')))) return reject('price', '[redacted]')
   if (value.includes('@')) return reject('email', '@')
   if (key.test(value) || token.test(value)) return reject('key', '[redacted]')
   const link = value.match(url)

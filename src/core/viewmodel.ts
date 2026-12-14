@@ -380,7 +380,9 @@ function pricingDates(asOf: string) {
   const [year, month, day] = asOf.split('-')
   const long = new Date(asOf).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
   const months = [month, String(+month), copy.months[+month - 1], long]
-  return [asOf, ...months.flatMap(m => [day, String(+day)].flatMap(d => [m + d + year, d + m + year]))]
+  const n = +day, suffix = n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'
+  const days = [day, String(n), n + suffix, day + suffix]
+  return [asOf, ...months.flatMap(m => days.flatMap(d => [m + d + year, d + m + year, year + m + d]))]
 }
 
 function hostingTerms(stats: Stats, identities: string[], noCost: boolean) {

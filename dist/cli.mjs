@@ -1056,6 +1056,7 @@ function guardPublic(text2, ctx, onMatch) {
 }
 var currency = new RegExp("[$\u20AC]|(?<!\\p{L})(?:u\\.?s\\.?d|e\\.?u\\.?r|dollars?|euros?)(?!\\p{L})", "u");
 var pricePattern = new RegExp(String.raw`(?:${currency.source})[^\p{L}\p{N}$€]*\p{Nd}|\p{Nd}[^\p{L}\p{N}$€]*(?:${currency.source})`, "u");
+var anyCurrency = /[$€£¥]|usd|eur|dollar|euro/i;
 function check(text2, ctx, onMatch) {
   const value = fold(text2);
   const normalized = forms(value);
@@ -1067,7 +1068,7 @@ function check(text2, ctx, onMatch) {
   if (project) return reject("project", project);
   const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0];
   if (topic) return reject("topic", topic);
-  if (ctx.noCost && pricePattern.test(value)) return reject("price", "[redacted]");
+  if (ctx.noCost && (pricePattern.test(value) || anyCurrency.test(value.replace(/[^\p{L}$€£¥]/gu, "")))) return reject("price", "[redacted]");
   if (value.includes("@")) return reject("email", "@");
   if (key.test(value) || token.test(value)) return reject("key", "[redacted]");
   const link = value.match(url);
@@ -2222,7 +2223,9 @@ function pricingDates(asOf) {
   const [year, month, day] = asOf.split("-");
   const long = new Date(asOf).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
   const months = [month, String(+month), copy.months[+month - 1], long];
-  return [asOf, ...months.flatMap((m) => [day, String(+day)].flatMap((d) => [m + d + year, d + m + year]))];
+  const n = +day, suffix = n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th";
+  const days = [day, String(n), n + suffix, day + suffix];
+  return [asOf, ...months.flatMap((m) => days.flatMap((d) => [m + d + year, d + m + year, year + m + d]))];
 }
 function hostingTerms(stats2, identities2, noCost) {
   const { byModel, unpriced, asOf } = stats2.cost;
