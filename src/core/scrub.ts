@@ -49,30 +49,18 @@ function isRelativeMkdir(text: string, start: number) {
   return hasPath
 }
 
-// Only parse up to the flag. Shell expansions and remote quoting make
-// the end of even a one-character password ambiguous.
+// Fail closed: shell quoting, expansions and remote commands make both the
+// command and the end of a password ambiguous. On any line that mentions a
+// database client, mask each attached password flag through the end of the
+// line. Only flags known not to carry a password are left alone.
+const databaseClient = /\b(?:mysql|mariadb)\b/i
+const attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!rint0?\b|rune\b|erm\b|ath\b|\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
-  // A find or Docker naming operand is not a command.
-  // The whole operand counts, so dev-mysql or "*mysql" is a name too.
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"';|&$()<>`]*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
-  // Ignore redirections. Only unquoted command separators end the search.
-  const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
-  const tail = /[^\r\n]*/y
-  while (command.test(text)) {
-    word.lastIndex = command.lastIndex
-    let match
-    while ((match = word.exec(text)) && !match[1]) {
-      // The flag itself can be split across quotes, as in "-"pAb3.
-      const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, '$1$2$3')
-      if (!/^(?:-p|--password=)./.test(arg)) continue
-      tail.lastIndex = word.lastIndex
-      tail.test(text)
-      ranges.push({ start: match.index, end: tail.lastIndex })
-      word.lastIndex = tail.lastIndex
-      break
-    }
-    if (!match) break
-    command.lastIndex = word.lastIndex
+  for (const line of text.matchAll(/[^\r\n]+/g)) {
+    if (!databaseClient.test(line[0])) continue
+    attachedPassword.lastIndex = 0
+    const flag = attachedPassword.exec(line[0])
+    if (flag) ranges.push({ start: line.index + flag.index, end: line.index + line[0].length })
   }
 }
 
@@ -117,9 +105,10 @@ export function createScrubber(options?: ScrubOptions) {
         if (pattern === credentialFlag) {
           if (isRelativeMkdir(text, match.index)) continue
           // A value that looks like another flag is still masked, but the
-          // flag can carry its own secret, as in "-p --token x".
-          const value = /\s(--\S)/.exec(match[0])
-          if (value) pattern.lastIndex = match.index + value.index + 1
+          // flag can carry its own secret, as in "-p --token x". Only an
+          // unquoted value directly after the flag is rescanned.
+          const value = /^-p\s+(?=--)/i.exec(match[0])
+          if (value) pattern.lastIndex = match.index + value[0].length
         }
         // A literal may also overlap itself. Advance by one Unicode character.
         if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)

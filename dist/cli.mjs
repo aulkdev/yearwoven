@@ -2294,24 +2294,14 @@ function isRelativeMkdir(text2, start) {
   }
   return hasPath;
 }
+var databaseClient = /\b(?:mysql|mariadb)\b/i;
+var attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!rint0?\b|rune\b|erm\b|ath\b|\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g;
 function databasePasswords(text2, ranges) {
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"';|&$()<>`]*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
-  const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
-  const tail = /[^\r\n]*/y;
-  while (command.test(text2)) {
-    word.lastIndex = command.lastIndex;
-    let match;
-    while ((match = word.exec(text2)) && !match[1]) {
-      const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, "$1$2$3");
-      if (!/^(?:-p|--password=)./.test(arg)) continue;
-      tail.lastIndex = word.lastIndex;
-      tail.test(text2);
-      ranges.push({ start: match.index, end: tail.lastIndex });
-      word.lastIndex = tail.lastIndex;
-      break;
-    }
-    if (!match) break;
-    command.lastIndex = word.lastIndex;
+  for (const line of text2.matchAll(/[^\r\n]+/g)) {
+    if (!databaseClient.test(line[0])) continue;
+    attachedPassword.lastIndex = 0;
+    const flag = attachedPassword.exec(line[0]);
+    if (flag) ranges.push({ start: line.index + flag.index, end: line.index + line[0].length });
   }
 }
 var patterns2 = [
@@ -2352,8 +2342,8 @@ function createScrubber(options2) {
       while (match = pattern.exec(text2)) {
         if (pattern === credentialFlag) {
           if (isRelativeMkdir(text2, match.index)) continue;
-          const value = /\s(--\S)/.exec(match[0]);
-          if (value) pattern.lastIndex = match.index + value.index + 1;
+          const value = /^-p\s+(?=--)/i.exec(match[0]);
+          if (value) pattern.lastIndex = match.index + value[0].length;
         }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;

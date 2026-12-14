@@ -213,8 +213,6 @@ test.each([
   ['mysql -p"ab cd"', 'mysql «redacted»'],
   ['mysql -p12; echo done', 'mysql «redacted»'],
   ['mysql -pabc\\ def -pSECRET', 'mysql «redacted»'],
-  ['find . | mysql -print0', 'find . | mysql «redacted»'],
-  ['find . -exec mysql -print0', 'find . -exec mysql «redacted»'],
   ['ssh demo-name mysql -pAb3', 'ssh demo-name mysql «redacted»'],
   ['ssh host mysql -p2222', 'ssh host mysql «redacted»'],
   ['mysql -p"2222"more', 'mysql «redacted»'],
@@ -229,12 +227,27 @@ test.each([
   expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
 })
 
-test('limits database password redaction to the current line and command context', () => {
+// Fail closed: on a line that mentions a database client, any attached -p is
+// masked, even another tool's port. Other lines are left alone.
+test('limits database password redaction to lines that mention a client', () => {
   expect(scrub('mysql -pX; echo done\r\nssh -p22')).toBe('mysql «redacted»\r\nssh -p22')
-  for (const op of [';', '&&', '||', '|', '&', '\n']) {
-    const line = 'mysql -P3306 ' + op + ' ssh -p22'
-    expect(scrub(line)).toBe(line)
-  }
+  expect(scrub('mysql -P3306\nssh -p22')).toBe('mysql -P3306\nssh -p22')
+  for (const op of [';', '&&', '||', '|', '&'])
+    expect(scrub('mysql -P3306 ' + op + ' ssh -p22')).toBe('mysql -P3306 ' + op + ' ssh «redacted»')
+})
+
+test.each(['find . | mysql -print0', 'find . -name mysql -prune', 'find . -name mysql -perm 644'])(
+  'find flags are not passwords on a client line: %s', command => {
+    expect(scrub(command)).toBe(command)
+  })
+
+test.each([
+  ['docker login -p "abc --token " && docker login -p "DemoPass7"', 'docker login «redacted» && docker login «redacted»'],
+  ['docker run --name=${USER}-mysql image sh -c "mysql -pAb3"', 'docker run --name=${USER}-mysql image sh -c "mysql «redacted»'],
+  ['find . -name "$USER-mysql" -exec sh -c "mysql -pAb3" \\;', 'find . -name "$USER-mysql" -exec sh -c "mysql «redacted»'],
+  ['find . -name "$USER-mysql" -print0 | sort -z', 'find . -name "$USER-mysql" -print0 | sort -z'],
+])('quoted values and variable names cannot hide a later password: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
 })
 
 test.each([
@@ -245,7 +258,7 @@ test.each([
   'ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
   'ssh -o BatchMode=yes -p22 | cat', 'ssh -o "BatchMode=yes" -p2222 host',
   'tool -v -p2222;', 'ssh -v -p2222secret', 'ssh -v -p2222"more"',
-  'ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -P3306; ssh -p22',
+  'ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"',
 ])('matches base for %s and hides it in a home tail', command => {
   expect(scrub(command)).toBe(command)
   expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
