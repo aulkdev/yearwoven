@@ -447,6 +447,35 @@ test('growth keeps transcript minutes when measured history wins the dial in eit
   }
 })
 
+test.each([25, 0, undefined])('a saved mixed history dial only persists known transcript minutes (%s)', minutes => {
+  const event = { source: 'claude-code', sessionKey: 's', kind: 'prompt' } as const
+  function gapped(active: number) {
+    const b = builder()
+    b.setCoverage('claude-code', { from: date, transcriptFrom: date, to: '2026-12-31' })
+    for (const minute of [0, active, 421]) b.add({ ...event, ts: start + minute * 60000 })
+    for (const minute of [0, 27]) b.add({ ...event, sessionKey: 'late', ts: Date.UTC(2026, 11, 15, 0, minute) })
+    const raw = b.result()
+    delete raw.sessions.s.stretchPrompts
+    raw.sessions.s.elapsedMinutes = 421
+    return raw
+  }
+  const b = builder()
+  for (const minute of [0, 30]) b.add({ ...event, ts: start + minute * 60000, historyOnly: true })
+  const history = b.result()
+  const mixed = mergeRaw(gapped(15), history)
+  delete mixed.sessions.s.transcriptMinutes // Older saves kept only the history dial.
+  const saved = parseStatsFile(JSON.parse(JSON.stringify(createStatsFile(mixed, 'test')))).raw
+  const other = minutes === undefined ? history : gapped(minutes)
+  for (const raw of [mergeRaw(saved, other), mergeRaw(other, saved)]) {
+    expect(raw.sessions.s).toMatchObject({ stretchHistoryOnly: true, minutes: 30 })
+    if (minutes === undefined) expect.soft(raw.sessions.s).not.toHaveProperty('transcriptMinutes')
+    else {
+      expect.soft(raw.sessions.s.transcriptMinutes).toBe(minutes)
+      expect.soft(derive(raw, { asOf: '', models: [] }).growth.sessionMinutes).toEqual({ early: minutes, late: 27 })
+    }
+  }
+})
+
 test('a pre-dial winner keeps its own prompts separately from the merged maximum', () => {
   const a = builder(), b = builder()
   const event = { source: 'codex', sessionKey: 's', kind: 'prompt' } as const

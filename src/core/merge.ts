@@ -78,7 +78,10 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   const historyOnly = a.historyOnly && b.historyOnly
   // A gapped transcript still measures active time. Keep the largest
   // transcript total across duplicates without counting history as work.
-  const transcriptMinutes = (s: SessionAgg) => s.historyOnly ? 0 : s.transcriptMinutes ?? s.minutes
+  // Older mixed saves kept only the history dial, so their total is unknown.
+  const transcriptMinutes = [a, b].filter(s => !s.historyOnly)
+    .map(s => s.transcriptMinutes ?? (stretchFromHistory(s) ? undefined : s.minutes))
+    .filter(n => n !== undefined)
   // Preserve a pre-dial winner's span before first and last become the union.
   const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? undefined : stretchMinutes(trace))
   return {
@@ -87,7 +90,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
     ...(historyOnly && { historyOnly: true }),
     ...(!historyOnly && stretchFromHistory(trace) && {
       stretchHistoryOnly: true,
-      transcriptMinutes: Math.max(transcriptMinutes(a), transcriptMinutes(b)),
+      ...(transcriptMinutes.length > 0 && { transcriptMinutes: Math.max(...transcriptMinutes) }),
     }),
     ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
     ...(trace.stretchPrompts !== undefined

@@ -7,6 +7,7 @@ import { angle, field, mark } from './grid.js'
 import { MONTHS, PAPER, TEXT } from './palette.js'
 
 const day = 1440
+const markerRadius = .032
 const turn = Math.PI * 2
 const windMs = 2500
 const shimmerMs = 600
@@ -56,10 +57,20 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
       bins[slot] += prompts
     }
   }
+  const midpoint = (i: number) => (i * 15 + Math.min(span, (i + 1) * 15)) / 2
   // Fold the omitted tail of day seven onto the preceding turn at the
   // same clock positions, combining stitches that share a quarter.
   if (extra) {
-    const firstOmitted = Math.ceil(span / 15)
+    let firstOmitted = Math.ceil(span / 15)
+    if (compressed && start) {
+      // Include remapped quarters hidden by the end marker in the fold.
+      const end = point(span)
+      while (firstOmitted * 15 > laps[count - 1].from) {
+        const p = point(midpoint(firstOmitted - 1))
+        if (Math.hypot(p.x - end.x, p.y - end.y) > markerRadius * r) break
+        firstOmitted--
+      }
+    }
     for (let i = firstOmitted; i < bins.length; i++)
       bins[i - day / 15] += bins[i]
     bins.splice(firstOmitted)
@@ -69,7 +80,7 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
     // Leave space for both clock markers on the compressed thread.
     const minute = compressed && !extra
       ? span * (i + 1) / (quarters + 1)
-      : (i * 15 + Math.min(span, (i + 1) * 15)) / 2
+      : midpoint(i)
     return [{ count, minute, ink: lapAt(minute).ink, ...point(minute) }]
   })
   // Separate nearby clocks along the rim, including at the midnight seam.
@@ -209,7 +220,7 @@ export function drawThread(ctx: CanvasRenderingContext2D, dial: Dial, ms: number
       : 1 - Math.min(.18 * r / Math.abs(dx), .085 * r / Math.abs(dy))
     ctx.lineTo(p.x + dx * reach, p.y + dy * reach)
     stroke(color, 2)
-    bead(p, r * .032, PAPER)
+    bead(p, r * markerRadius, PAPER)
     bead(p, r * .024, color)
   }
   if (progress < 1) {

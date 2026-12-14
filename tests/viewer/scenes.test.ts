@@ -505,6 +505,22 @@ test.each([30, 31])('compressed quarters combine counts and keep the endpoint pr
   expect(Math.hypot(last.x - end.x, last.y - end.y)).toBeGreaterThan(.032 * dial.r)
 })
 
+test('a compressed stitch on the last folded quarter clears the end marker', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[579] = 1
+  book.stats.longestSession = { minutes: 10095, elapsedMinutes: 10155, prompts: 1, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('00:15')
+  expect(dial.knots.map(k => k.count)).toEqual([1])
+  const end = dial.point(dial.span)
+  const knot = dial.knots[0]
+  expect.soft(Math.hypot(knot.x - end.x, knot.y - end.y)).toBeGreaterThan(.032 * dial.r)
+  expect(knot.minute).toBe(5 * 1440 + 7.5)
+})
+
 test('a quarter starting at the shortened lap endpoint folds exactly once', () => {
   const book = structuredClone(yearbook)
   const activity = Array(672).fill(0)

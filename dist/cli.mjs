@@ -2490,7 +2490,7 @@ function mergeSession(a, b) {
     return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts);
   });
   const historyOnly = a.historyOnly && b.historyOnly;
-  const transcriptMinutes = (s) => s.historyOnly ? 0 : s.transcriptMinutes ?? s.minutes;
+  const transcriptMinutes = [a, b].filter((s) => !s.historyOnly).map((s) => s.transcriptMinutes ?? (stretchFromHistory(s) ? void 0 : s.minutes)).filter((n) => n !== void 0);
   const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? void 0 : stretchMinutes(trace));
   return {
     source: a.source,
@@ -2501,7 +2501,7 @@ function mergeSession(a, b) {
     ...historyOnly && { historyOnly: true },
     ...!historyOnly && stretchFromHistory(trace) && {
       stretchHistoryOnly: true,
-      transcriptMinutes: Math.max(transcriptMinutes(a), transcriptMinutes(b))
+      ...transcriptMinutes.length > 0 && { transcriptMinutes: Math.max(...transcriptMinutes) }
     },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
     ...trace.stretchPrompts !== void 0 ? { stretchPrompts: trace.stretchPrompts } : { legacyPrompts: trace.legacyPrompts ?? trace.prompts },
