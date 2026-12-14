@@ -11,3 +11,7 @@ test('counts whole phrases and aliases case insensitively', () => {
 test('ignores fenced code', () => {
   expect(countPhrases('wait ```ts\nthanks\n``` please ```sorry```')).toEqual({ wait: 1, please: 1 })
 })
+
+test('ignores everything after an unclosed code fence', () => {
+  expect(countPhrases('please fix\n```ts\nthanks\nwait again')).toEqual({ please: 1 })
+})
