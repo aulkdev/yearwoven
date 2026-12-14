@@ -360,20 +360,28 @@ test('digest redacts the identity of a discovered repository', async () => {
   const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }
   execFileSync('git', ['init', '-q', repo], { env })
   execFileSync('git', ['-C', repo, 'config', 'user.name', 'Local Author'], { env })
+  // A scoped --local query alone misses included identities.
+  const included = join(home, 'included-config')
+  await writeFile(included, '[user]\n name = Included Author\n')
+  execFileSync('git', ['-C', repo, 'config', 'include.path', included], { env })
   await writeFile(join(dir, 'projects/one.jsonl'), JSON.stringify({
     type: 'user', sessionId: 'one', cwd: repo, timestamp: '2026-06-01T12:00:00Z',
-    message: { content: 'Review changes by Local Author today' },
+    message: { content: 'Review changes by Local Author today with Included Author' },
   }))
   const result = cli('digest', '--year', '2026', '--claude-dir', dir, '--out', 'identity.json')
   expect(result.status).toBe(0)
   const json = await readFile(join(home, 'identity.json'), 'utf8')
   expect(json).toContain('Review changes by «redacted» today')
   expect(json + result.stderr).not.toContain('Local Author')
+  expect(json).toContain('today with «redacted»')
+  expect(json + result.stderr).not.toContain('Included Author')
 })
 
 test.each([
   ['digest', 'global'], ['digest', 'repository'],
   ['apply', 'global'], ['apply', 'repository'],
+  ['digest', 'missing'], ['digest', 'missing with fallback'],
+  ['apply', 'missing'], ['apply', 'missing with fallback'],
 ])('%s aborts before writing on %s identity failure', async (command, scope) => {
   const repo = join(home, 'synthetic-repo', '.git')
   const file = command + '-' + scope + '.json'
@@ -388,7 +396,17 @@ test.each([
   const roots = vi.spyOn(gitSource, 'resolveProjectRoots').mockResolvedValue({
     repos: new Map([[repo, 'synthetic']]), skipped: 0,
   })
+  // Only discovery is simulated for vanished repositories. Run real Git outside
+  // the checkout so neither its config nor the host's config supplies a name.
+  const realGit = gitSource.git
+  if (scope.startsWith('missing')) {
+    const config = join(home, 'fallback-config')
+    await writeFile(config, scope === 'missing' ? '' : '[user]\n name = Global Author\n email = global@example.com\n')
+    vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  }
   const git = vi.spyOn(gitSource, 'git').mockImplementation(async args => {
+    if (scope.startsWith('missing')) return realGit(['-C', home, ...args])
     if (args.includes(repo) === (scope === 'repository') && args.includes('user.email'))
       throw Object.assign(new Error('Synthetic Author ' + repo), { code: 128, stdout: '', stderr: repo })
     return 'Synthetic Author'
@@ -405,6 +423,7 @@ test.each([
     log.mockRestore()
     git.mockRestore()
     roots.mockRestore()
+    vi.unstubAllEnvs()
   }
 })
 

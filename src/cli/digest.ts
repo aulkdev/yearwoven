@@ -15,11 +15,10 @@ export async function discoverRoots(claudeDir: string, codexDir: string, year: n
 
 export async function identities(repos: Iterable<string> = []) {
   const redact = [userInfo().username]
-  for (const repo of [undefined, ...repos]) {
-    const dir = repo ? ['--git-dir', repo] : []
+  async function read(args: string[]) {
     for (const key of ['user.name', 'user.email']) {
       try {
-        const stdout = await git([...dir, 'config', '--get-all', key])
+        const stdout = await git([...args, '--get-all', key])
         redact.push(...stdout.trim().split(/\r?\n/))
       } catch (error) {
         // Only a silent exit 1 means unset. Never forward Git diagnostics or partial identities.
@@ -28,6 +27,14 @@ export async function identities(repos: Iterable<string> = []) {
         throw new Error('Could not read Git identities for redaction')
       }
     }
+  }
+  await read(['config'])
+  for (const repo of repos) {
+    const config = ['--git-dir', repo, 'config']
+    // Effective config includes conditional and worktree identities, but can
+    // silently fall back to global values if the repository disappeared.
+    await read(config)
+    await read([...config, '--local'])
   }
   return [...new Set(redact)]
 }

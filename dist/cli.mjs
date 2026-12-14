@@ -2209,7 +2209,7 @@ var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
 var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi;
-var homeContinuation = /[\\/][^\s"']*(?:[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))[^\\/"'\r\n]*[\\/][^\s"']*)*/iy;
+var homeContinuation = /[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))(?:(?!(?<!\S)(?:&&|\|\||[|;])[ \t])[^\\/"'\r\n])*[\\/]/iy;
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
 var phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell)(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi;
 var longToken = /[\w+/-]{32,}={0,2}/g;
@@ -2228,7 +2228,8 @@ function looksLikeToken(value) {
 }
 var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi;
-var sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+$/;
+var sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+(?:-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[bBcDEeFIiJLlmOoQRSWw][ \t]*[\w./~@:=,-]+)[ \t]+)*$/;
+var sshPort = /-p(?:"\d+"|'\d+'|\d+)(?=\s|[;&|`]|$)/y;
 var findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/;
 var pathCommand = /(?:^|[;&|`\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i;
 var passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i;
@@ -2257,12 +2258,35 @@ function identityPattern({ redact = [] } = {}) {
   const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", "giu");
 }
+function argumentEnd(text2, start) {
+  let quote = "";
+  let i = start;
+  for (; i < text2.length; i++) {
+    const ch = text2[i];
+    if (ch === "\n" || ch === "\r" || !quote && /\s/.test(ch)) break;
+    const escape = ch === "`" || ch === "\\" && (quote || /[ \t\\`]/.test(text2[i + 1]));
+    if (quote !== "'" && escape && i + 1 < text2.length && !/[\r\n]/.test(text2[i + 1])) i++;
+    else if (ch === quote) quote = "";
+    else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+  }
+  return i;
+}
+function homeEnd(text2, start) {
+  let end = argumentEnd(text2, start);
+  while (text2[end - 1] !== '"' && text2[end - 1] !== "'") {
+    homeContinuation.lastIndex = end;
+    if (!homeContinuation.test(text2)) break;
+    end = argumentEnd(text2, homeContinuation.lastIndex);
+  }
+  return end;
+}
 function createScrubber(options2) {
   const identity = identityPattern(options2);
   const checks = identity ? [...patterns2, identity] : patterns2;
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
+    let coveredHomeEnd = 0;
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
@@ -2272,9 +2296,13 @@ function createScrubber(options2) {
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
         if (pattern === attachedPassword) {
           const value = match[1] ?? match[2] ?? match[3];
-          if (/^\d+$/.test(value) && sshCommand.test(text2.slice(0, match.index))) continue;
-          if (value.length < 4 && !/^\d/.test(value)) continue;
+          sshPort.lastIndex = match.index;
+          if (sshPort.test(text2) && sshCommand.test(text2.slice(0, match.index))) continue;
+          const end = argumentEnd(text2, match.index);
+          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex) continue;
           if (/^-print0?$/.test(match[0]) && findCommand.test(text2.slice(0, match.index))) continue;
+          ranges.push({ start: match.index, end: Math.max(end, pattern.lastIndex) });
+          continue;
         }
         if (pattern === credentialFlag && match[1]) {
           const command = pathCommand.exec(text2.slice(0, match.index));
@@ -2289,18 +2317,19 @@ function createScrubber(options2) {
         }
         if (pattern === homePath) {
           const quote = text2[match.index - 1];
-          const close = quote === '"' || quote === "'" ? match[0].indexOf(quote) : -1;
-          if (close >= 0) {
-            homePath.lastIndex = match.index + close + 1;
-            ranges.push({ start: match.index - 1, end: homePath.lastIndex });
-            continue;
+          const quoted = quote === '"' || quote === "'";
+          const start2 = quoted ? match.index - 1 : match.index;
+          const nameEnd = homePath.lastIndex;
+          if (start2 >= coveredHomeEnd || !quoted && nameEnd >= coveredHomeEnd) {
+            const end = quoted ? homeEnd(text2, start2) : /[\\/]/.test(text2[nameEnd]) ? homeEnd(text2, nameEnd) : nameEnd;
+            coveredHomeEnd = Math.max(coveredHomeEnd, end);
+            ranges.push({ start: start2, end });
           }
-          homeContinuation.lastIndex = homePath.lastIndex;
-          const end = homeContinuation.test(text2) ? homeContinuation.lastIndex : homePath.lastIndex;
+          const close = quoted ? match[0].indexOf(quote) : -1;
           const list2 = /[:;](?:[a-z]:)?$/i.exec(match[0]);
-          if (list2) homePath.lastIndex = match.index + list2.index + 1;
-          else if (end > homePath.lastIndex) homePath.lastIndex++;
-          ranges.push({ start: match.index, end });
+          if (close >= 0) homePath.lastIndex = match.index + close + 1;
+          else if (list2) homePath.lastIndex = match.index + list2.index + 1;
+          else if (/[\\/]/.test(text2[nameEnd])) homePath.lastIndex++;
           continue;
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0);
@@ -3029,17 +3058,22 @@ async function discoverRoots(claudeDir, codexDir, year, labels) {
 }
 async function identities(repos = []) {
   const redact = [userInfo().username];
-  for (const repo of [void 0, ...repos]) {
-    const dir = repo ? ["--git-dir", repo] : [];
+  async function read(args) {
     for (const key2 of ["user.name", "user.email"]) {
       try {
-        const stdout = await git([...dir, "config", "--get-all", key2]);
+        const stdout = await git([...args, "--get-all", key2]);
         redact.push(...stdout.trim().split(/\r?\n/));
       } catch (error) {
         if (error instanceof Error && "code" in error && error.code === 1 && "stdout" in error && error.stdout === "" && "stderr" in error && error.stderr === "") continue;
         throw new Error("Could not read Git identities for redaction");
       }
     }
+  }
+  await read(["config"]);
+  for (const repo of repos) {
+    const config = ["--git-dir", repo, "config"];
+    await read(config);
+    await read([...config, "--local"]);
   }
   return [...new Set(redact)];
 }

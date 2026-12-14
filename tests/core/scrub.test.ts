@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { scrub } from '../../src/core/scrub.js'
 
 test.each([
@@ -213,3 +213,74 @@ test('covers adjacent bare homes in a path list', () => {
 test('keeps short numeric passwords private at shell boundaries', () => {
   expect(scrub('mysql -p12; echo done')).not.toContain('12')
 })
+
+test('keeps doubled apostrophes inside PowerShell home paths private', () => {
+  const path = windowsHome.replace('Test', "O''Connor")
+  expect(scrub("Get-Item '" + path + "\\Payroll.xlsx'")).toBe('Get-Item «redacted»')
+  expect(scrub("Get-Item '" + path + " Smith' today")).toBe('Get-Item «redacted» today')
+})
+
+test.each([
+  '"/home/' + 'Demo User"/Payroll.xlsx',
+  "'" + windowsHome + "'\\Payroll.xlsx",
+  '"' + home + '"/"Pay Roll.xlsx"',
+  '"' + windowsHome + '"\\"Pay Roll.xlsx"',
+  '"' + home + '"/Pay\\ Roll.xlsx',
+  '"' + home + '"-private/Payroll.xlsx',
+  '"' + home + '/docs && cat src/x"',
+])('covers the entire quoted home argument in %s', path => {
+  expect(scrub('Open ' + path + ' today')).toBe('Open «redacted» today')
+})
+
+test.each(['&&', '||', '|', ';'])('resumes at the unquoted shell operator %s', operator => {
+  const next = ' ' + operator + ' cat src/x'
+  expect(scrub('cd ' + home + '/docs' + next)).toBe('cd «redacted»' + next)
+  expect(scrub('cd ' + home + '/my private project/docs' + next)).toBe('cd «redacted»' + next)
+})
+
+test.each(['ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
+  'ssh -o BatchMode=yes -p22 | cat'])('preserves numeric SSH ports in %s', command => {
+  expect(scrub(command)).toBe(command)
+})
+
+test.each(['tool -v -p2222;', 'ssh host mysql -p2222', 'ssh -v -p2222secret', 'ssh -v -p2222"more"'])(
+  'keeps ambiguous port-like values private in %s', command => {
+    expect(scrub(command)).not.toMatch(/2222|secret|more/)
+  })
+
+test.each([(home + '/bin:').repeat(500), ('"' + home + '/bin":').repeat(400)])(
+  'bounds scanning while covering nested homes in long path list %#', entries => {
+    const input = 'PATH=' + entries + home + ' van der Example/bin'
+    // Count matched characters instead of timing a shared CI worker.
+    const exec = RegExp.prototype.exec
+    let matched = 0
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, text) {
+      const result = exec.call(this, text)
+      if (text?.length === 1) matched++
+      if (text === input && result) matched += result[0].length
+      return result
+    })
+    let output
+    try {
+      output = scrub(input)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(output).toBe('PATH=«redacted»')
+    expect(matched).toBeLessThan(input.length * 10)
+  })
+
+test('keeps shell operators inside path components private', () => {
+  expect(scrub('cd ' + home + '/"docs && cat src/x" today')).toBe('cd «redacted» today')
+  expect(scrub('cd ' + home + '/Project A; Corp/Payroll.xlsx today')).toBe('cd «redacted» today')
+  expect(scrub('cd ' + home + '/docs later && cat src/x')).toBe('cd «redacted» later && cat src/x')
+})
+
+test('keeps ambiguous directories after a quoted home prefix private', () => {
+  expect(scrub('Open "' + home + '"/my private project/Payroll.xlsx today')).toBe('Open «redacted» today')
+})
+
+test.each(['ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -p"2222"more'])(
+  'hides the entire mixed argument in %s', input => {
+    expect(scrub(input)).toBe(input.slice(0, input.indexOf('-p')) + '«redacted»')
+  })
