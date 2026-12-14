@@ -2180,17 +2180,32 @@ function isRecord(value) {
 }
 var source3 = (v) => sourceIds.some((id) => id === v);
 var count3 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+var fields = ["input", "output", "cacheWrite", "cacheRead"];
+function validCounts(t) {
+  return isRecord(t) && fields.every((key2) => count3(t[key2])) && (t.cacheWrite1h === void 0 || count3(t.cacheWrite1h) && count3(t.cacheWrite) && t.cacheWrite1h <= t.cacheWrite);
+}
+function validTokens(t) {
+  if (!validCounts(t)) return false;
+  const long = t.longContext;
+  if (long === void 0) return true;
+  if (!validCounts(long) || !fields.every((key2) => long[key2] <= t[key2])) return false;
+  const hour2 = t.cacheWrite1h ?? 0, longHour = long.cacheWrite1h ?? 0;
+  return longHour <= hour2 && long.cacheWrite - longHour <= t.cacheWrite - hour2;
+}
+function tokenMap(value) {
+  return isRecord(value) && Object.values(value).every(validTokens);
+}
 function dailyUsage2(day, projects) {
   const { bySource: bySource2, usageBySource } = day;
   return isRecord(bySource2) && Object.entries(bySource2).every(([key2, n]) => source3(key2) ? count3(n) : n === 0) && validPool(day, projects) && (usageBySource === void 0 || isRecord(usageBySource) && Object.entries(usageBySource).every(([key2, pool]) => source3(key2) && isRecord(pool) && validPool(pool, projects)));
 }
 function validPool({ promptsByProject, unlinkedByModel }, projects) {
-  return (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || isRecord(unlinkedByModel) && Object.values(unlinkedByModel).every((t) => isRecord(t) && ["input", "output", "cacheWrite", "cacheRead"].every((key2) => count3(t[key2]))));
+  return (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || tokenMap(unlinkedByModel));
 }
 function hasAggregates(raw) {
   if (!isRecord(raw) || !isRecord(raw.projects)) return false;
   const projects = raw.projects;
-  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
+  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && Object.values(raw.tokensBySource).every(tokenMap) && Object.values(projects).every((p) => isRecord(p) && tokenMap(p.tokensByModel)) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && validTokens(day.tokens) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -2571,17 +2586,65 @@ var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
   return mergeStatsWithMachines(files).raw;
 }
+function legacyContent(raw, content) {
+  const detailed = /* @__PURE__ */ new Set();
+  function include(t) {
+    if (t.longContext !== void 0 || t.cacheWrite1h !== void 0) detailed.add(t);
+  }
+  Object.values(raw.models).forEach(include);
+  for (const models of Object.values(raw.tokensBySource)) Object.values(models).forEach(include);
+  for (const project of Object.values(raw.projects)) Object.values(project.tokensByModel).forEach(include);
+  for (const day of Object.values(raw.days)) {
+    include(day.tokens);
+    for (const pool of [day, ...Object.values(day.usageBySource ?? {})])
+      Object.values(pool.unlinkedByModel ?? {}).forEach(include);
+  }
+  if (!detailed.size) return content;
+  return JSON.stringify(raw, function(key2, value) {
+    if ((key2 === "longContext" || key2 === "cacheWrite1h") && detailed.has(this)) return void 0;
+    return value;
+  });
+}
+var machineIds = (file) => file.machines ?? [file.machine];
+function uniqueHistories(files) {
+  if (files.length === 1) return files;
+  const exact = /* @__PURE__ */ new Map();
+  const upgrades = /* @__PURE__ */ new Map();
+  for (const file of files) {
+    const content = JSON.stringify(file.raw);
+    const copies = exact.get(content);
+    if (copies) {
+      copies.push(file);
+      continue;
+    }
+    exact.set(content, [file]);
+    const legacy = legacyContent(file.raw, content);
+    if (legacy !== content) upgrades.set(legacy, upgrades.has(legacy) ? null : content);
+  }
+  const histories = /* @__PURE__ */ new Map();
+  for (const [content, copies] of exact) {
+    const id = upgrades.get(content) ?? content;
+    const group = histories.get(id) ?? [];
+    group.push(...copies);
+    histories.set(id, group);
+  }
+  const required = /* @__PURE__ */ new Set();
+  for (const group of histories.values())
+    if (group.length === 1) for (const id of machineIds(group[0])) required.add(id);
+  const extra = (file) => machineIds(file).filter((id) => !required.has(id)).length;
+  const key2 = (file) => JSON.stringify([[...machineIds(file)].sort(), file.machine]);
+  return Array.from(histories, ([id, group]) => {
+    const owner = group.reduce((a, b) => {
+      const difference = extra(a) - extra(b);
+      return difference < 0 || difference === 0 && key2(a) <= key2(b) ? a : b;
+    });
+    return { ...owner, raw: exact.get(id)[0].raw };
+  });
+}
 function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
-  const seen = /* @__PURE__ */ new Set();
-  const unique = files.filter(({ raw }) => {
-    if (files.length === 1) return true;
-    const content = JSON.stringify(raw);
-    if (seen.has(content)) return false;
-    seen.add(content);
-    return true;
-  });
-  const machines = [...new Set(unique.flatMap((f) => f.machines ?? [f.machine]))].sort();
+  const unique = uniqueHistories(files);
+  const machines = [...new Set(unique.flatMap(machineIds))].sort();
   const raws = unique.map(({ raw, machine }) => ({
     ...raw,
     warnings: raw.warnings.map((message) => `[${machine}] ${message}`)
@@ -2631,7 +2694,7 @@ function merge(files) {
 
 // src/core/yearbook.ts
 var record2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-var shape = (fields) => (v) => record2(v) && Object.entries(fields).every(([key2, valid2]) => valid2(v[key2]));
+var shape = (fields2) => (v) => record2(v) && Object.entries(fields2).every(([key2, valid2]) => valid2(v[key2]));
 var optional = (check) => (v) => v === void 0 || check(v);
 var list = (check, size) => (v) => Array.isArray(v) && (size === void 0 || v.length === size) && v.every(check);
 var boolean = (v) => typeof v === "boolean";
@@ -2937,7 +3000,7 @@ async function* gitEvents(locations, emails, opts) {
     "--pretty=%H%x09%at"
   ];
   let skipped = roots.skipped;
-  let oversized = 0, partial = 0;
+  let oversized = 0, partial = 0, branchesOnly = 0;
   let configured = authors.size > 0;
   for (const [common2, label] of roots.repos) {
     let log;
@@ -2966,14 +3029,21 @@ async function* gitEvents(locations, emails, opts) {
       } catch {
       }
       const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map((m) => m[1]);
-      log = await git([
+      const walk = (tips) => git([
         ...dir,
         ...args,
         ...Array.from(local, (e) => "--author=<" + e + ">"),
         ...promisor ? [] : ["--numstat"],
-        ...detached,
+        ...tips,
         "--"
       ], opts.logMaxBuffer);
+      try {
+        log = await walk(detached);
+      } catch (error) {
+        if (!detached.length) throw error;
+        log = await walk([]);
+        branchesOnly++;
+      }
       if (promisor) partial++;
     } catch (error) {
       if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
@@ -2988,6 +3058,7 @@ async function* gitEvents(locations, emails, opts) {
     opts.onWarn("No Git email configured, skipping commits");
     return;
   }
+  if (branchesOnly) opts.onWarn("Detached history omitted for repos: " + branchesOnly);
   if (partial) opts.onWarn("Line counts omitted for partial clones: " + partial);
   if (oversized) opts.onWarn(oversized + " repos skipped: git output too large");
   if (skipped) opts.onWarn("Skipped Git locations: " + skipped);

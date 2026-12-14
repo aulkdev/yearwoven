@@ -1,5 +1,5 @@
 import { validTrace } from './session.js'
-import { sourceIds, type RawAggregates } from './types.js'
+import { sourceIds, type RawAggregates, type TokenCounts } from './types.js'
 
 export interface StatsFile {
   kind: 'yearwoven.stats'
@@ -18,6 +18,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const source = (v: unknown) => sourceIds.some(id => id === v)
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 
+const fields = ['input', 'output', 'cacheWrite', 'cacheRead'] as const
+
+function validCounts(t: unknown): t is TokenCounts & Record<string, unknown> {
+  return isRecord(t) && fields.every(key => count(t[key]))
+    && (t.cacheWrite1h === undefined || count(t.cacheWrite1h) && count(t.cacheWrite) && t.cacheWrite1h <= t.cacheWrite)
+}
+
+function validTokens(t: unknown) {
+  if (!validCounts(t)) return false
+  const long = t.longContext
+  if (long === undefined) return true
+  if (!validCounts(long) || !fields.every(key => long[key] <= t[key])) return false
+  // Both hourly and short writes in long requests must fit the corresponding totals.
+  const hour = t.cacheWrite1h ?? 0, longHour = long.cacheWrite1h ?? 0
+  return longHour <= hour && long.cacheWrite - longHour <= t.cacheWrite - hour
+}
+
+function tokenMap(value: unknown) {
+  return isRecord(value) && Object.values(value).every(validTokens)
+}
+
 function dailyUsage(day: Record<string, unknown>, projects: Record<string, unknown>) {
   const { bySource, usageBySource } = day
   // Older CLI files contain zero-valued counters for unused sources.
@@ -30,9 +51,7 @@ function dailyUsage(day: Record<string, unknown>, projects: Record<string, unkno
 function validPool({ promptsByProject, unlinkedByModel }: Record<string, unknown>, projects: Record<string, unknown>) {
   return (promptsByProject === undefined || isRecord(promptsByProject)
     && Object.entries(promptsByProject).every(([key, n]) => Object.hasOwn(projects, key) && count(n)))
-    && (unlinkedByModel === undefined || isRecord(unlinkedByModel)
-      && Object.values(unlinkedByModel).every(t => isRecord(t)
-        && ['input', 'output', 'cacheWrite', 'cacheRead'].every(key => count(t[key]))))
+    && (unlinkedByModel === undefined || tokenMap(unlinkedByModel))
 }
 
 // Check the v1 containers and the fields that were optional during collection development.
@@ -41,9 +60,11 @@ function hasAggregates(raw: unknown): boolean {
   const projects = raw.projects
   return Number.isInteger(raw.year) && typeof raw.timeZone === 'string'
     && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings)
-    && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source)
+    && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source)
+    && Object.values(raw.tokensBySource).every(tokenMap)
+    && Object.values(projects).every(p => isRecord(p) && tokenMap(p.tokensByModel))
     && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source)
-    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && dailyUsage(day, projects)
+    && isRecord(raw.days) && Object.values(raw.days).every(day => isRecord(day) && validTokens(day.tokens) && dailyUsage(day, projects)
       && typeof day.midnightPrompt === 'boolean'
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)

@@ -235,3 +235,21 @@ test('synced copies count as one machine in direct builds and saved merges', asy
   expect(result.status).toBe(0)
   expect(JSON.parse(await readFile(join(home, 'merged.json'), 'utf8')).machines).toEqual(['a'])
 })
+
+test('synced history prefers the unique contributor in every build and saved merge order', async () => {
+  for (const [name, machine, sessionKey] of [['ax', 'a', 'x'], ['bx', 'b', 'x'], ['by', 'b', 'y']]) {
+    const builder = new StatsBuilder(2026, 'UTC')
+    builder.add({ source: 'codex', sessionKey, ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
+    await writeStatsFile(join(home, name + '.json'), { ...createStatsFile(builder.result(), 'test', [machine]), machine })
+  }
+  for (const order of ['012', '021', '102', '120', '201', '210', '10']) {
+    const files = [...order].map(i => ['ax.json', 'bx.json', 'by.json'][Number(i)])
+    expect(cli('--stats', files.join(','), '--out', 'order' + order).status).toBe(0)
+    const book = await injected('order' + order)
+    expect.soft(book.meta.machines, order).toBe(1)
+    expect(book.stats.prompts).toBe(files.length - 1)
+    const out = 'order' + order + '.json'
+    expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', out], { cwd: home }).status).toBe(0)
+    expect.soft(JSON.parse(await readFile(join(home, out), 'utf8')).machines, order).toEqual([files.length === 2 ? 'a' : 'b'])
+  }
+})

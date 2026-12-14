@@ -6,7 +6,7 @@ import { expect, test } from 'vitest'
 import { derive } from '../../src/core/derive.js'
 import { parseStatsFile } from '../../src/core/parse-stats.js'
 import { defaultPricing } from '../../src/core/pricing.js'
-import { mergeRaw, mergeStatsFiles } from '../../src/core/merge.js'
+import { mergeRaw, mergeStatsFiles, mergeStatsWithMachines } from '../../src/core/merge.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, readStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
 import type { RawAggregates } from '../../src/core/types.js'
@@ -383,5 +383,66 @@ test('parses legacy stats and merges them with hourly writes and long requests i
     const stats = derive(raw, defaultPricing)
     expect(stats.tokens.total).toBe(2000000)
     expect(stats.cost.byProject.demo).toBeCloseTo(0.125 + 0.4 + 0.6 * 0.625, 9)
+  }
+})
+
+test('synced v1 histories retain richer pricing once in either order', () => {
+  function history(machine: string, rich: boolean) {
+    const b = builder()
+    const event = { source: 'claude-code', sessionKey: 'same', ts: start, project: 'demo' } as const
+    b.add({ ...event, kind: 'prompt' })
+    b.add({ ...event, kind: 'prompt', ts: start + 60000 })
+    const counts = { input: 100001, output: 0, cacheWrite: 0, cacheRead: 0 }
+    b.add({ ...event, kind: 'assistant', model: 'claude-haiku-5-5',
+      tokens: rich ? { ...counts, longContext: counts } : counts })
+    b.add({ ...event, project: undefined, kind: 'assistant', model: 'longContext',
+      tokens: rich ? { ...tokens, cacheWrite1h: 2 } : tokens })
+    return parseStatsFile(JSON.parse(JSON.stringify({ ...createStatsFile(b.result(), 'test', [machine]), machine })))
+  }
+  const old = history('a', false), current = history('b', true)
+  for (const files of [[old, current], [current, old]]) {
+    const { raw, machines } = mergeStatsWithMachines(files)
+    expect.soft(machines).toHaveLength(1)
+    expect.soft(derive(raw, defaultPricing).prompts).toBe(2)
+    expect.soft(derive(raw, defaultPricing).cost.usd).toBeCloseTo(0.0500005, 9)
+    expect.soft(raw).toEqual(current.raw)
+  }
+  const other = structuredClone(current)
+  other.raw.models.longContext.cacheWrite1h = 1
+  expect(mergeStatsFiles([current, other]).overlap).toBe(true)
+  expect(mergeStatsFiles([old, current, other]).days[date].prompts).toBe(6)
+  const distinct = structuredClone(old)
+  distinct.raw.tools.cacheWrite1h = 1
+  expect(mergeStatsFiles([current, distinct]).overlap).toBe(true)
+})
+
+test('rejects invalid pricing subsets in every stats token pool', () => {
+  const b = builder()
+  record(b, 'a', 8)
+  const file = createStatsFile(b.result(), 'test')
+  const day = file.raw.days[date]
+  day.unlinkedByModel = { model: { ...tokens } }
+  day.usageBySource!.codex!.unlinkedByModel = { model: { ...tokens } }
+  expect(() => parseStatsFile(file)).not.toThrow()
+  for (const pool of [file.raw.models.__proto__, file.raw.tokensBySource.codex!.__proto__,
+    file.raw.projects.__proto__.tokensByModel.__proto__, day.tokens, day.unlinkedByModel.model,
+    day.usageBySource!.codex!.unlinkedByModel.model]) {
+    pool.longContext = { ...tokens, input: 1000000 }
+    expect.soft(() => parseStatsFile(file)).toThrow(/Incomplete yearwoven.stats/)
+    delete pool.longContext
+  }
+  day.tokens = { ...tokens, cacheWrite1h: 2, longContext: { ...tokens, cacheWrite1h: 2 } }
+  expect(() => parseStatsFile(file)).not.toThrow()
+  for (const invalid of [
+    { cacheWrite1h: 4 }, { cacheWrite1h: -1 }, { cacheWrite1h: 0.5 }, { cacheWrite1h: null },
+    { longContext: null }, { longContext: {} }, { longContext: { ...tokens, output: -1 } },
+    { longContext: { ...tokens, cacheRead: 0.5 } }, { longContext: { ...tokens, cacheWrite: 4 } },
+    { cacheWrite1h: 1, longContext: { ...tokens, cacheWrite1h: 2 } },
+    { cacheWrite1h: 2, longContext: { ...tokens, cacheWrite: 1, cacheWrite1h: 2 } },
+    { cacheWrite1h: 2, longContext: { ...tokens, cacheWrite1h: 1 } },
+    { input: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    day.tokens = Object.assign({ ...tokens }, invalid)
+    expect.soft(() => parseStatsFile(file)).toThrow(/Incomplete yearwoven.stats/)
   }
 })

@@ -1,3 +1,4 @@
+import { built } from '../../src/viewer/scenes/built.js'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
@@ -386,4 +387,22 @@ test('late coverage shows the detailed range and explains retention only for Cla
   expect(note()).toBe('Detailed data: Nov 10 – Dec 31')
   y.stats.coverage['claude-code'] = { ...range, transcriptFrom: '2026-01-01' }
   expect(note()).toBe('Detailed data: Nov 10 – Dec 12')
+})
+
+test('a resumed session keeps both prompted projects in Built and Top Projects', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const [i, project] of ['first', 'second'].entries())
+    b.add({ source: 'codex', sessionKey: 'shared', kind: 'prompt', project, ts: Date.UTC(2026, 0, i + 1) })
+  const y = fixture('synthetic')
+  y.stats = derive(b.result(), { asOf: '', models: [] })
+  delete y.enrichment
+  expect(y.stats.sessions).toBe(1)
+  expect(y.stats.projects[1]).toMatchObject({ sessions: 0, prompts: 1, activeDays: 1 })
+  const scenes = buildViewModel(y, reveal)
+  const scene = scenes.find(v => v.id === 'built')!
+  expect.soft(scene.data.projectCount).toBe(2)
+  expect.soft(built.copy(scene).details).toContain('second  ·  1 active day')
+  expect(scenes.find(v => v.id === 'topProjects')?.data.rows).toContainEqual(
+    expect.objectContaining({ label: 'second', value: 1 }))
+  expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: ['second'] }))).not.toContain('second')
 })

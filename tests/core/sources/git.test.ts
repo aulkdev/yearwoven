@@ -249,3 +249,16 @@ it('digest counts a Git-only day without setting chat coverage', async () => {
     values.mockRestore()
   }
 })
+
+it('keeps filtered branch history when a listed detached tip is unavailable', async () => {
+  const branch = await commit('branch')
+  await commit('other', 'other@example.com')
+  const linked = join(home, 'linked')
+  await git(['worktree', 'add', '--detach', linked])
+  const missing = 'f'.repeat(40)
+  await writeFile(join(repo, '.git', 'worktrees', 'linked', 'HEAD'), missing + '\n')
+  expect(await git(['worktree', 'list', '--porcelain', '-z'])).toContain('HEAD ' + missing + '\0detached')
+  const { events, raw } = await collect()
+  expect.soft(events.map(e => e.commit)).toEqual([{ key: branch, added: 1, deleted: 0 }])
+  expect(raw.warnings).toEqual(['Detached history omitted for repos: 1'])
+})

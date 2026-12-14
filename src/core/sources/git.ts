@@ -94,7 +94,7 @@ export async function* gitEvents(
     '--fixed-strings', '--pretty=%H%x09%at',
   ]
   let skipped = roots.skipped
-  let oversized = 0, partial = 0
+  let oversized = 0, partial = 0, branchesOnly = 0
   let configured = authors.size > 0
   for (const [common, label] of roots.repos) {
     let log: string
@@ -122,8 +122,15 @@ export async function* gitEvents(
         // Older Git lacks -z. Detached tips are optional, so keep scanning branches quietly.
       }
       const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map(m => m[1])
-      log = await git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
-        ...(promisor ? [] : ['--numstat']), ...detached, '--'], opts.logMaxBuffer)
+      const walk = (tips: string[]) => git([...dir, ...args, ...Array.from(local, e => '--author=<' + e + '>'),
+        ...(promisor ? [] : ['--numstat']), ...tips, '--'], opts.logMaxBuffer)
+      try {
+        log = await walk(detached)
+      } catch (error) {
+        if (!detached.length) throw error
+        log = await walk([])
+        branchesOnly++
+      }
       if (promisor) partial++
     } catch (error) {
       // Summarize failures without exposing paths or Git diagnostics.
@@ -139,6 +146,7 @@ export async function* gitEvents(
     opts.onWarn('No Git email configured, skipping commits')
     return
   }
+  if (branchesOnly) opts.onWarn('Detached history omitted for repos: ' + branchesOnly)
   if (partial) opts.onWarn('Line counts omitted for partial clones: ' + partial)
   if (oversized) opts.onWarn(oversized + ' repos skipped: git output too large')
   if (skipped) opts.onWarn('Skipped Git locations: ' + skipped)
