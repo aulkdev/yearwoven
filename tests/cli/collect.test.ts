@@ -6,6 +6,9 @@ import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { makeClaudeCodeFixture } from '../../fixtures/gen/claude-code.js'
 import { makeCodexFixture } from '../../fixtures/gen/codex.js'
+import { apply } from '../../src/cli/apply.js'
+import { digest, identities } from '../../src/cli/digest.js'
+import * as gitSource from '../../src/core/sources/git.js'
 import { defaultYear, parseArgs } from '../../src/cli/args.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
 import { derive } from '../../src/core/derive.js'
@@ -348,4 +351,115 @@ test('apply ignores other local sessions and activity after collection', async (
 test('the CLI rejects retired import flags on every former entry point', () => {
   for (const args of [['collect'], ['digest'], ['apply', 'a.json']])
     expect(() => parseArgs([...args, '--import', 'a.zip'])).toThrow(/Unknown flag/)
+})
+
+test('digest redacts the identity of a discovered repository', async () => {
+  const repo = join(home, 'identity-repo')
+  const dir = join(home, 'identity-logs')
+  await mkdir(join(dir, 'projects'), { recursive: true })
+  const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }
+  execFileSync('git', ['init', '-q', repo], { env })
+  execFileSync('git', ['-C', repo, 'config', 'user.name', 'Local Author'], { env })
+  // A scoped --local query alone misses included identities.
+  const included = join(home, 'included-config')
+  await writeFile(included, '[user]\n name = Included Author\n')
+  execFileSync('git', ['-C', repo, 'config', 'include.path', included], { env })
+  await writeFile(join(dir, 'projects/one.jsonl'), JSON.stringify({
+    type: 'user', sessionId: 'one', cwd: repo, timestamp: '2026-06-01T12:00:00Z',
+    message: { content: 'Review changes by Local Author today with Included Author' },
+  }))
+  const result = cli('digest', '--year', '2026', '--claude-dir', dir, '--out', 'identity.json')
+  expect(result.status).toBe(0)
+  const json = await readFile(join(home, 'identity.json'), 'utf8')
+  expect(json).toContain('Review changes by «redacted» today')
+  expect(json + result.stderr).not.toContain('Local Author')
+  expect(json).toContain('today with «redacted»')
+  expect(json + result.stderr).not.toContain('Included Author')
+})
+
+test.each([
+  ['digest', 'global'], ['digest', 'repository'],
+  ['apply', 'global'], ['apply', 'repository'],
+  ['digest', 'missing'], ['digest', 'missing with fallback'],
+  ['apply', 'missing'], ['apply', 'missing with fallback'],
+])('%s aborts before writing on %s identity failure', async (command, scope) => {
+  const repo = join(home, 'synthetic-repo', '.git')
+  const file = command + '-' + scope + '.json'
+  const out = join(home, file)
+  const options = { year: 2026, out, claudeDir: claude.dir, codexDir: codex.dir }
+  const stats = join(home, 'identity-stats.json')
+  const enrichment = join(home, 'identity-enrichment.json')
+  if (command === 'apply') {
+    expect(cli(...collect, '--claude-dir', claude.dir, '--out', stats).status).toBe(0)
+    await writeFile(enrichment, JSON.stringify({ schemaVersion: 1, topics: [], eras: [], rapidFire: [] }))
+  }
+  const roots = vi.spyOn(gitSource, 'resolveProjectRoots').mockResolvedValue({
+    repos: new Map([[repo, 'synthetic']]), skipped: 0,
+  })
+  // Only discovery is simulated for vanished repositories. Run real Git outside
+  // the checkout so neither its config nor the host's config supplies a name.
+  const realGit = gitSource.git
+  if (scope.startsWith('missing')) {
+    const config = join(home, 'fallback-config')
+    await writeFile(config, scope === 'missing' ? '' : '[user]\n name = Global Author\n email = global@example.com\n')
+    vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  }
+  const git = vi.spyOn(gitSource, 'git').mockImplementation(async args => {
+    if (scope.startsWith('missing')) return realGit(['-C', home, ...args])
+    if (args.includes(repo) === (scope === 'repository') && args.includes('user.email'))
+      throw Object.assign(new Error('Synthetic Author ' + repo), { code: 128, stdout: '', stderr: repo })
+    return 'Synthetic Author'
+  })
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const run = command === 'apply'
+      ? apply({ ...options, command, stats: [stats], enrichment, showTerms: false })
+      : digest({ ...options, command: 'digest', noGit: false })
+    await expect.soft(run).rejects.toThrow(/^Could not read Git identities for redaction$/)
+    expect.soft(log).not.toHaveBeenCalled()
+    await expect(readdir(home)).resolves.not.toContain(file)
+  } finally {
+    log.mockRestore()
+    git.mockRestore()
+    roots.mockRestore()
+    vi.unstubAllEnvs()
+  }
+})
+
+test.each([
+  { stdout: '', stderr: 'Synthetic diagnostic' },
+  { stdout: 'Synthetic partial value', stderr: '' },
+])('rejects Git exit 1 with nonempty output %j', async output => {
+  const git = vi.spyOn(gitSource, 'git').mockRejectedValue(Object.assign(new Error(), { code: 1, ...output }))
+  try {
+    await expect(identities()).rejects.toThrow(/^Could not read Git identities for redaction$/)
+  } finally {
+    git.mockRestore()
+  }
+})
+
+test('permits an unset Git identity key with empty output', async () => {
+  const git = vi.spyOn(gitSource, 'git').mockRejectedValue(Object.assign(new Error(), { code: 1, stdout: '', stderr: '' }))
+  try {
+    await expect(identities()).resolves.toHaveLength(1)
+  } finally {
+    git.mockRestore()
+  }
+})
+
+test('apply with default stats prints only a generic error for broken global config', async () => {
+  expect(cli(...collect, '--claude-dir', claude.dir).status).toBe(0)
+  const config = join(home, 'gitconfig')
+  const previous = (await readdir(home)).includes('gitconfig') ? await readFile(config) : undefined
+  await writeFile(join(home, 'default-enrichment.json'), JSON.stringify({ schemaVersion: 1 }))
+  try {
+    await writeFile(config, '[Synthetic Author\n')
+    const result = cli('apply', '--year', '2026', 'default-enrichment.json', '--out', 'default-output.json')
+    expect(result).toEqual({ status: 1, stderr: 'yearwoven: Could not read Git identities for redaction\n' })
+    expect(await readdir(home)).not.toContain('default-output.json')
+  } finally {
+    if (previous) await writeFile(config, previous)
+    else await rm(config)
+  }
 })

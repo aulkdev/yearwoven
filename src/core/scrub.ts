@@ -29,11 +29,32 @@ function looksLikeToken(value: string) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value)
 }
 
+const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+// Check only the command at this flag and its complete, whitespace-delimited
+// arguments. The base flag rule already ignores "-p --" (two characters).
+const mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my
+const mkdirArgument = /([^ \t\r\n]+)[ \t]*/y
+
+function isRelativeMkdir(text: string, start: number) {
+  mkdirFlag.lastIndex = start
+  if (!mkdirFlag.test(text)) return false
+  mkdirArgument.lastIndex = mkdirFlag.lastIndex
+  let match, hasPath = false
+  while ((match = mkdirArgument.exec(text))) {
+    const arg = match[1]
+    if ([';', '&&', '||', '|'].includes(arg)) break
+    if (!/^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/.test(arg) || arg.split('/').includes('..')) return false
+    hasPath = true
+  }
+  return hasPath
+}
+
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
-  /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi,
-  // An unquoted home directory can contain spaces. Keep the uncertain tail private.
-  /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\s"']+\s+[^\\/\r\n"']*[\\/][^\r\n"']*/gi,
+  credentialFlag,
+  // Home names and path components can contain spaces, quotes and operators.
+  // Keep the entire uncertain tail private, including for bare home names.
+  /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -45,16 +66,17 @@ const patterns = [
   ipv6, /\b(?:\d{1,3}\.){3}\d{1,3}\b/g, phone, longToken, assignment,
 ]
 
-function identityPattern({ redact = [] }: ScrubOptions = {}) {
-  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length)
-  if (!terms.length) return
-  const literals = terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', 'giu')
+function identityPatterns({ redact = [] }: ScrubOptions = {}) {
+  // A repository identity can overlap a global one. Scan each literal independently.
+  return new Set(redact.map(normalize).filter(Boolean).map(term => {
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp('(?<![\\p{L}\\p{N}_])' + literal + '(?![\\p{L}\\p{N}_])', 'giu')
+  }))
 }
 
 export function createScrubber(options?: ScrubOptions) {
-  const identity = identityPattern(options)
-  const checks = identity ? [...patterns, identity] : patterns
+  const identities = identityPatterns(options)
+  const checks = [...patterns, ...identities]
 
   return (raw: string) => {
     const text = normalize(raw)
@@ -64,6 +86,9 @@ export function createScrubber(options?: ScrubOptions) {
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
+        if (pattern === credentialFlag && isRelativeMkdir(text, match.index)) continue
+        // A literal may also overlap itself. Advance by one Unicode character.
+        if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
         if (pattern === phone && match[1]) continue // ISO date before a time
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue
         if (pattern === longToken && !looksLikeToken(match[0])) continue

@@ -9,19 +9,34 @@ import { git, gitEvents, resolveProjectRoots } from '../core/sources/git.js'
 import type { Args } from './args.js'
 import { outputDir } from './paths.js'
 
-export async function identities() {
+export async function discoverRoots(claudeDir: string, codexDir: string, year: number, labels: Map<string, string>) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+}
+
+export async function identities(repos: Iterable<string> = []) {
   const redact = [userInfo().username]
-  for (const key of ['user.name', 'user.email']) {
-    try {
-      const stdout = await git(['config', '--get-all', key])
-      redact.push(...stdout.trim().split(/\r?\n/))
-    } catch (error) {
-      // Git exits 1 for an unset key. Don't print diagnostics containing identity values.
-      if (!(error instanceof Error && 'code' in error && error.code === 1))
-        console.error('Could not read Git ' + key + ' for redaction')
+  async function read(args: string[]) {
+    for (const key of ['user.name', 'user.email']) {
+      try {
+        const stdout = await git([...args, '--get-all', key])
+        redact.push(...stdout.trim().split(/\r?\n/))
+      } catch (error) {
+        // Only a silent exit 1 means unset. Never forward Git diagnostics or partial identities.
+        if (error instanceof Error && 'code' in error && error.code === 1 &&
+          'stdout' in error && error.stdout === '' && 'stderr' in error && error.stderr === '') continue
+        throw new Error('Could not read Git identities for redaction')
+      }
     }
   }
-  return redact
+  await read(['config'])
+  for (const repo of repos) {
+    const config = ['--git-dir', repo, 'config']
+    // Effective config includes conditional and worktree identities, but can
+    // silently fall back to global values if the repository disappeared.
+    await read(config)
+    await read([...config, '--local'])
+  }
+  return [...new Set(redact)]
 }
 
 export async function saveDigest(file: Digest, out?: string) {
@@ -42,7 +57,7 @@ export async function saveDigest(file: Digest, out?: string) {
 export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.claude'),
   codexDir = join(homedir(), '.codex') }: Extract<Args, { command: 'digest' }>) {
   const labels = new Map<string, string>()
-  const roots = noGit ? undefined : await resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels)
+  const roots = noGit ? undefined : await discoverRoots(claudeDir, codexDir, year, labels)
   let warnings = 0
   const coverage: Stats['coverage'] = {}
   const opts = (source: keyof typeof coverage): SourceOpts => ({
@@ -53,7 +68,7 @@ export async function digest({ year, out, noGit, claudeDir = join(homedir(), '.c
     yield* codexEvents(codexDir, opts('codex'))
     if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ })
   }
-  const file = await buildDigest(events(), year, { year, coverage, redact: await identities() })
+  const file = await buildDigest(events(), year, { year, coverage, redact: await identities(roots?.repos.keys()) })
   if (warnings) console.error('Source warnings: ' + warnings)
   await saveDigest(file, out)
 }
