@@ -7,6 +7,7 @@ import { angle, field, mark } from './grid.js'
 import { MONTHS, PAPER, TEXT } from './palette.js'
 
 const day = 1440
+const markerRadius = .032
 const turn = Math.PI * 2
 const windMs = 2500
 const shimmerMs = 600
@@ -22,12 +23,12 @@ export function duration(minutes: number, ms: number) {
 }
 
 function spool(session: Stats['longestSession'], x: number, y: number, r: number) {
-  const { minutes, start, activity, elapsedMinutes } = session
+  const { minutes, start, activity } = session
   const first = start ? Number(start.slice(11, 13)) * 60 + Number(start.slice(14)) : 0
-  const elapsed = Math.max(elapsedMinutes ?? 0, minutes)
-  const extra = Math.max(0, Math.ceil(elapsed / day) - maxLaps)
+  // Saved yearbooks can also carry uncapped elapsed time. Wind the duration shown.
+  const extra = Math.max(0, Math.ceil(minutes / day) - maxLaps)
   // Omit whole turns so the final clock still lands on the right hour.
-  const span = extra ? (maxLaps - 1) * day + (elapsed % day || day) : elapsed
+  const span = extra ? (maxLaps - 1) * day + (minutes % day || day) : minutes
   const ink = start ? Number(start.slice(5, 7)) - 1 : 2
   const count = Math.ceil(span / day)
   const pitch = Math.min(.09, .24 / Math.max(1, count - 1))
@@ -41,9 +42,45 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
     const theta = turn * ((first + minute) % day) / day
     return { x: x + radius * Math.sin(theta), y: y - radius * Math.cos(theta), radius }
   }
-  const knots = (activity ?? []).flatMap((count, i) => {
+  // Saved traces use elapsed quarters. For capped sessions without an
+  // explicit elapsed time, the last bin still gives a lower bound.
+  const source = activity ?? []
+  const elapsed = session.elapsedMinutes ?? (source.length - 1) * 15
+  const compressed = elapsed > minutes
+  // A partial quarter would crowd the last stitch against the end marker.
+  const quarters = Math.max(1, Math.floor(minutes / 15))
+  const bins = compressed ? Array<number>(Math.min(quarters, source.length)).fill(0) : source.slice()
+  if (compressed) {
+    for (const [i, prompts] of source.entries()) {
+      // Map bin centers, including an event exactly at the elapsed endpoint.
+      const slot = Math.min(quarters - 1, Math.floor((i + .5) * 15 / elapsed * quarters))
+      bins[slot] += prompts
+    }
+  }
+  const midpoint = (i: number) => (i * 15 + Math.min(span, (i + 1) * 15)) / 2
+  // Fold the omitted tail of day seven onto the preceding turn at the
+  // same clock positions, combining stitches that share a quarter.
+  if (extra) {
+    let firstOmitted = Math.ceil(span / 15)
+    if (compressed && start) {
+      // Include remapped quarters hidden by the end marker in the fold.
+      const end = point(span)
+      while (firstOmitted * 15 > laps[count - 1].from) {
+        const p = point(midpoint(firstOmitted - 1))
+        if (Math.hypot(p.x - end.x, p.y - end.y) > markerRadius * r) break
+        firstOmitted--
+      }
+    }
+    for (let i = firstOmitted; i < bins.length; i++)
+      bins[i - day / 15] += bins[i]
+    bins.splice(firstOmitted)
+  }
+  const knots = bins.flatMap((count, i) => {
     if (!count || i * 15 > span) return []
-    const minute = (i * 15 + Math.min(span, (i + 1) * 15)) / 2
+    // Leave space for both clock markers on the compressed thread.
+    const minute = compressed && !extra
+      ? span * (i + 1) / (quarters + 1)
+      : midpoint(i)
     return [{ count, minute, ink: lapAt(minute).ink, ...point(minute) }]
   })
   // Separate nearby clocks along the rim, including at the midnight seam.
@@ -60,9 +97,7 @@ export type Dial = ReturnType<typeof spool>
 
 export function bigOneDetail(vm: SceneVM) {
   const { line, biggest } = vm.texts
-  const { prompts } = vm.data.biggestDay as Stats['biggestDay']
-  const counts = line?.match(/\d+(?:,\d{3})*(?:\.\d+)?[KMB]?/g)
-  return line && line !== biggest && !counts?.includes(number(prompts)) ? line : ''
+  return line && line !== biggest && !vm.data.repeatsBiggest ? line : ''
 }
 
 export function dialPlan(vm: SceneVM, view: View): Plan {
@@ -185,7 +220,7 @@ export function drawThread(ctx: CanvasRenderingContext2D, dial: Dial, ms: number
       : 1 - Math.min(.18 * r / Math.abs(dx), .085 * r / Math.abs(dy))
     ctx.lineTo(p.x + dx * reach, p.y + dy * reach)
     stroke(color, 2)
-    bead(p, r * .032, PAPER)
+    bead(p, r * markerRadius, PAPER)
     bead(p, r * .024, color)
   }
   if (progress < 1) {

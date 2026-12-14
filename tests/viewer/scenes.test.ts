@@ -1,7 +1,9 @@
 import { WovenAnimator } from '../../src/viewer/woven/animator.js'
 import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
-import type { Yearbook } from '../../src/core/yearbook.js'
+import { parseYearbook, type Yearbook } from '../../src/core/yearbook.js'
+import { derive } from '../../src/core/derive.js'
+import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { viewport } from '../../src/viewer/layout.js'
 import { buildStory, planCard, renderSquare } from '../../src/viewer/story.js'
 import { arts } from '../../src/viewer/woven/arts.js'
@@ -222,7 +224,7 @@ test('public Built gives the scope of activity and growth pairs share precision'
   expect(built.scene.copy(built.vm).details).toContain('250 active days across 4 projects')
   const growth = cards.find(c => c.scene.id === 'growth')!
   expect(growth.scene.copy(growth.vm).labels?.filter(l => l.size).map(l => l.text))
-    .toEqual(['2.0', '4.1', '0.95', '0.95', '0.61', '0.62'])
+    .toEqual(['2.0', '4.1', '0.952', '0.950', '0.61', '0.62'])
 })
 
 test('each bento texture follows its own metric and both skies follow the persona', () => {
@@ -369,6 +371,35 @@ test('even a small day without project prompts stays visible alongside estimates
   expect(vm.coverageNote).toBe('≈ includes estimates from daily usage')
 })
 
+test('a sparse stretch winds only as far as its capped headline', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (const hour of [0, 5])
+    b.add({ kind: 'prompt', source: 'codex', sessionKey: 's', ts: Date.UTC(2026, 0, 1, hour) })
+  const book = { ...yearbook, stats: derive(b.result(), { asOf: '', models: [] }) }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const { copy, dial } = planCard(card, viewport(1080, 1080))
+  expect(copy.headline).toBe('Your longest session: 30 minutes.')
+  expect(dial!.span).toBe(30)
+  expect(dial!.knots.map(k => k.count)).toEqual([1, 1])
+  expect(dial!.ends[1].text).toBe('00:30')
+})
+
+test('a partial seventh lap keeps late stitches at their clock positions', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[575] = 2
+  activity[671] = 3
+  book.stats.longestSession = { minutes: 7 * 1440 + 60, prompts: 5, start: '2026-01-01T00:00', activity }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('01:00')
+  expect(dial.knots.map(k => k.count)).toEqual([5])
+  expect(dial.knots[0].minute % 1440).toBe(1432.5)
+  expect(dial.knots[0].minute).toBeLessThanOrEqual(dial.span)
+})
+
 test('multi-day dial separates seven coloured laps with stitches at the right radius', () => {
   const book = structuredClone(yearbook)
   book.stats.longestSession = { minutes: 9 * 1440, prompts: 9, start: '2026-11-10T18:00',
@@ -389,14 +420,14 @@ test('multi-day dial separates seven coloured laps with stitches at the right ra
   }
 })
 
-test('cardinal ticks stay clear of both clocks and legacy elapsed sessions show just prompts', () => {
+test.each([[300, '23:00'], [360, '00:00']] as const)('cardinal ticks stay clear of both clocks for %i legacy minutes', (minutes, end) => {
   const book = structuredClone(yearbook)
-  book.stats.longestSession = { minutes: 300, elapsedMinutes: 360, prompts: 5, start: '2026-01-01T18:00' }
+  book.stats.longestSession = { minutes, elapsedMinutes: 360, prompts: 5, start: '2026-01-01T18:00' }
   const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
     .find(c => c.scene.id === 'bigOne')!
   const { labels, dial } = planCard(card, viewport(1080, 1080))
   const texts = labels.map(l => l.text)
-  expect.soft(texts).toEqual(expect.arrayContaining(['00', '06', '12', '18', '18:00', '00:00']))
+  expect.soft(texts).toEqual(expect.arrayContaining(['00', '06', '12', '18', '18:00', end]))
   expect.soft(texts).toContain('5 prompts')
   for (const { label } of dial!.ends)
     expect(Math.hypot(label.x - dial!.x, label.y - dial!.y)).toBeGreaterThan(dial!.r * 1.12)
@@ -414,7 +445,109 @@ test('biggest-day details suppress repeated prompt counts but keep distinct enri
   const same = plan('With {biggestDay.prompts}, you hit a new high')
   expect.soft(same.copy.details!.filter(Boolean)).toHaveLength(1)
   expect.soft(same.labels.filter(l => l.text.includes('1,234'))).toHaveLength(1)
+  expect(plan('With {biggestDay}, you hit a new high').copy.details!.filter(Boolean)).toHaveLength(1)
+  book.stats.sessions = 1234
+  const tied = plan('Across {sessions} sessions')
+  expect(tied.copy.details).toContain('Across 1,234 sessions')
+  expect(tied.labels.map(l => l.text)).toContain('Across 1,234 sessions')
   const distinct = plan('A burst of inspiration')
   expect(distinct.copy.details).toContain('A burst of inspiration')
   expect(distinct.labels.map(l => l.text)).toContain('A burst of inspiration')
+})
+
+test('a saved sparse yearbook winds for the headline and center duration', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 30, elapsedMinutes: 300, prompts: 2, start: '2026-01-01T00:00' }
+  const saved = parseYearbook(book)
+  expect(saved.stats.longestSession.elapsedMinutes).toBe(300)
+  const card = buildStory(saved, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const { copy, dial } = planCard(card, viewport(1080, 1080))
+  expect(copy.headline).toBe('Your longest session: 30 minutes.')
+  expect(dial!.minutes).toBe(30)
+  expect.soft(dial!.span).toBe(30)
+  expect(dial!.ends[1].text).toBe('00:30')
+})
+
+test('a saved 45-minute dial keeps all three prompts from 300 elapsed minutes clear of the clocks', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(20).fill(0)
+  activity[0] = activity[10] = activity[19] = 1
+  book.stats.longestSession = { minutes: 45, elapsedMinutes: 300, prompts: 3, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  expect(card.vm.data.longestSession).toMatchObject({ activity, elapsedMinutes: 300 })
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('00:45')
+  expect.soft(dial.knots.map(k => k.count)).toEqual([1, 1, 1])
+  for (const knot of dial.knots) {
+    expect(knot.minute).toBeLessThan(dial.span)
+    for (const end of dial.ends) {
+      const p = dial.point(end.minute)
+      expect.soft(Math.hypot(knot.x - p.x, knot.y - p.y)).toBeGreaterThan(.032 * dial.r)
+    }
+  }
+})
+
+test.each([30, 31])('compressed quarters combine counts and keep the endpoint prompt clear at %i minutes', minutes => {
+  const book = structuredClone(yearbook)
+  const activity = Array(21).fill(0)
+  activity[0] = 2
+  activity[1] = 1
+  activity[20] = 4
+  book.stats.longestSession = { minutes, elapsedMinutes: 300, prompts: 7, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.knots.map(k => k.count)).toEqual([3, 4])
+  const end = dial.point(dial.span)
+  const last = dial.knots[1]
+  expect(Math.hypot(last.x - end.x, last.y - end.y)).toBeGreaterThan(.032 * dial.r)
+})
+
+test('a compressed stitch on the last folded quarter clears the end marker', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[579] = 1
+  book.stats.longestSession = { minutes: 10095, elapsedMinutes: 10155, prompts: 1, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('00:15')
+  expect(dial.knots.map(k => k.count)).toEqual([1])
+  const end = dial.point(dial.span)
+  const knot = dial.knots[0]
+  expect.soft(Math.hypot(knot.x - end.x, knot.y - end.y)).toBeGreaterThan(.032 * dial.r)
+  expect(knot.minute).toBe(5 * 1440 + 7.5)
+})
+
+test('a quarter starting at the shortened lap endpoint folds exactly once', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[580] = 1
+  book.stats.longestSession = { minutes: 7 * 1440 + 60, prompts: 1, start: '2026-01-01T00:00', activity }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.knots).toMatchObject([{ count: 1, minute: 5 * 1440 + 67.5 }])
+})
+
+test('growth labels distinguish zero from one interruption per 2500 sessions', () => {
+  const book = structuredClone(yearbook)
+  book.stats.growth.interruptsPerSession = { early: 0, late: 1 / 2500 }
+  book.stats.growth.sessionMinutes = { early: 1.001, late: 1.002 }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'growth')!
+  expect(card.scene.copy(card.vm).labels?.filter(l => l.size).map(l => l.text))
+    .toEqual(['1.001', '1.002', '0.952', '0.950', '0.000', '<0.001'])
+})
+
+test('growth shows the direction of changes below the label precision', () => {
+  const book = structuredClone(yearbook)
+  book.stats.growth.interruptsPerSession = { early: 0.0004, late: 0.0002 }
+  book.stats.growth.sessionMinutes = { early: 2.0001, late: 2.0002 }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'growth')!
+  expect(card.scene.copy(card.vm).labels?.filter(l => l.size).map(l => l.text))
+    .toEqual(['2.000', '2.000↑', '0.952', '0.950', '<0.001', '<0.001↓'])
 })

@@ -132,6 +132,6 @@ export async function* gitEvents(
     return
   }
   if (partial) opts.onWarn('Line counts omitted for partial clones: ' + partial)
-  if (oversized) opts.onWarn(oversized + ' repos skipped: git output too large')
+  if (oversized) opts.onWarn(`${oversized} ${oversized === 1 ? 'repo' : 'repos'} skipped: git output too large`)
   if (skipped) opts.onWarn('Skipped Git locations: ' + skipped)
 }
