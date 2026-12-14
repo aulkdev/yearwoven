@@ -180,11 +180,12 @@ test.each(['mysql', 'mariadb'])('handles shell spelling and short long-form pass
   for (const arg of ['-pAb3', '"-"pAb3', '--password=x', '--password=Ab3', '--password="Ab3"', '--password="a b c"']) {
     expect.soft(scrub(cmd + arg), arg).toBe(cmd + '«redacted»')
   }
-  expect.soft(scrub(cmd + '-p --token demo')).toBe(cmd + '-p «redacted»')
+  expect.soft(scrub(cmd + '-p --token demo')).toBe(cmd + '«redacted»')
+  expect.soft(scrub(cmd + '-p --protocol TCP')).toBe(cmd + '«redacted» TCP')
   for (const redirect of ['2>&1', '0<&3', '&>log']) {
     expect.soft(scrub(cmd + redirect + ' -pAb3')).toBe(cmd + redirect + ' «redacted»')
   }
-  for (const arg of ['-p', '-p --protocol TCP', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
+  for (const arg of ['-p', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
     expect.soft(scrub(cmd + arg)).toBe(cmd + arg)
   }
 })
@@ -421,8 +422,18 @@ test.each([
   expect(scrub(input)).toBe(input)
 })
 
-test('a genuine bare prompt still checks the next credential flag', () => {
-  expect(scrub('mysql -u demo -p --token demo')).toBe('mysql -u demo -p «redacted»')
-  expect(scrub('mysql -u demo -p --protocol TCP')).toBe('mysql -u demo -p --protocol TCP')
+test('a bare prompt never exposes a following credential', () => {
+  expect(scrub('mysql -u demo -p --token demo')).toBe('mysql -u demo «redacted»')
+  // Ambiguous: a value that looks like a flag is masked too.
+  expect(scrub('mysql -u demo -p --protocol TCP')).toBe('mysql -u demo «redacted» TCP')
+  expect(scrub('docker login -u demo -p --DemoPass7')).toBe('docker login -u demo «redacted»')
   expect(scrub('find . -name x -exec mysql -pAb3 \;')).toBe('find . -name x -exec mysql «redacted»')
+})
+
+test.each([
+  ['find . -name x;mysql -pX', 'find . -name x;mysql «redacted»'],
+  ['find . -iname x|mariadb -pAb3', 'find . -iname x|mariadb «redacted»'],
+  ['docker run --name=$(mysql -pAb3 -N) image', 'docker run --name=$(mysql «redacted»'],
+])('a naming operand stops at shell operators: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
 })

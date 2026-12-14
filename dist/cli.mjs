@@ -2278,7 +2278,7 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
-var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+(?!--)\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my;
 var mkdirArgument = /([^ \t\r\n]+)[ \t]*/y;
 function isRelativeMkdir(text2, start) {
@@ -2295,7 +2295,7 @@ function isRelativeMkdir(text2, start) {
   return hasPath;
 }
 function databasePasswords(text2, ranges) {
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"']*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"';|&$()<>`]*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
   const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
   const tail = /[^\r\n]*/y;
   while (command.test(text2)) {
@@ -2352,6 +2352,8 @@ function createScrubber(options2) {
       while (match = pattern.exec(text2)) {
         if (pattern === credentialFlag) {
           if (isRelativeMkdir(text2, match.index)) continue;
+          const value = /\s(--\S)/.exec(match[0]);
+          if (value) pattern.lastIndex = match.index + value.index + 1;
         }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;

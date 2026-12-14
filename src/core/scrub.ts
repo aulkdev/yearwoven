@@ -29,7 +29,7 @@ function looksLikeToken(value: string) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value)
 }
 
-const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+(?!--)\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
 // Check only the command at this flag and its complete, whitespace-delimited
 // arguments. The base flag rule already ignores "-p --" (two characters).
 const mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my
@@ -54,7 +54,7 @@ function isRelativeMkdir(text: string, start: number) {
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
   // A find or Docker naming operand is not a command.
   // The whole operand counts, so dev-mysql or "*mysql" is a name too.
-  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"']*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?[^\s"';|&$()<>`]*)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
   // Ignore redirections. Only unquoted command separators end the search.
   const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
   const tail = /[^\r\n]*/y
@@ -116,6 +116,10 @@ export function createScrubber(options?: ScrubOptions) {
       while ((match = pattern.exec(text))) {
         if (pattern === credentialFlag) {
           if (isRelativeMkdir(text, match.index)) continue
+          // A value that looks like another flag is still masked, but the
+          // flag can carry its own secret, as in "-p --token x".
+          const value = /\s(--\S)/.exec(match[0])
+          if (value) pattern.lastIndex = match.index + value.index + 1
         }
         // A literal may also overlap itself. Advance by one Unicode character.
         if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
