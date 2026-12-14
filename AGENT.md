@@ -30,9 +30,11 @@ git clone https://github.com/aulkdev/yearwoven
 node yearwoven/dist/cli.mjs collect --year 2026 --out stats.json
 ```
 
-If Git is blocked too, ask the user to open [yearwoven on GitHub](https://github.com/aulkdev/yearwoven), choose **Code → Download ZIP**, unzip the repository here and tell you the folder name. Run `node <folder>/dist/cli.mjs collect --year 2026 --out stats.json` with that name. For all later commands, replace `npx -y github:aulkdev/yearwoven` with `node <folder>/dist/cli.mjs` and keep the rest unchanged.
+If Git is blocked too, ask the user to open [yearwoven on GitHub](https://github.com/aulkdev/yearwoven), choose **Code → Download ZIP**, unzip the repository here and tell you the folder name. Run `node <folder>/dist/cli.mjs collect --year 2026 --out stats.json` with that name. For all later commands, replace `npx -y github:aulkdev/yearwoven` with `node <folder>/dist/cli.mjs`.
 
 Report the dates covered and any gaps using the command summary. Git uses the global and per-repository email. The user can add `--git-email dev@example.com` to collect for another address. For a history without Git commits, pass `--no-git` to both collect and digest.
+
+Creating a digest, merging digests and running `apply` require working local Git identity lookup for redaction, even with commit counting off. If lookup fails, offer a stats-only story. Collect with `--no-git`, merge only stats if needed, then run `node <folder>/dist/cli.mjs build --year 2026 --stats stats.json --open` (use `merged.json` for multiple machines). Skip digest and apply.
 
 ## 3. Include other computers
 

@@ -13,7 +13,7 @@ export async function git(args: string[], maxBuffer = 64 * 1024 * 1024) {
   const { stdout } = await run('git', ['-c', 'fetch.negotiationAlgorithm=noop', ...args], {
     maxBuffer,
     // Empty transport allowlist also covers Git versions predating GIT_NO_LAZY_FETCH.
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+    env: { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
   })
   return stdout.replace(/\r?\n$/, '')
 }
@@ -42,13 +42,30 @@ function* commits(log: string, project: string): Generator<ActivityEvent> {
   if (event) yield event
 }
 
-export async function resolveProjectRoots(cwds: string[], labels: Map<string, string>) {
+// Only the first discovery call can establish that a location is absent.
+// Use Git's C locale above and never expose its diagnostics to the caller.
+function absentLocation(error: unknown) {
+  if (!(error instanceof Error) || !('stderr' in error) || typeof error.stderr !== 'string') return false
+  return error.stderr.startsWith('fatal: not a git repository (or any ')
+    || /^fatal: cannot change to .*: (No such file or directory|Not a directory)\n$/.test(error.stderr)
+}
+
+export async function resolveProjectRoots(cwds: string[], labels: Map<string, string>, requireIdentities = false) {
+  const gitDirs = new Set<string>()
   const repos = new Map<string, string>()
   let skipped = 0
   for (const cwd of new Set(cwds.map(path => resolve(path)))) {
+    let known = false
     try {
       const revParse = (flag: string) => git(['-C', cwd, 'rev-parse', '--path-format=absolute', flag])
-      const common = await realpath(await revParse('--git-common-dir'))
+      const commonDir = await revParse('--git-common-dir')
+      known = true
+      const common = await realpath(commonDir)
+      if (requireIdentities) {
+        // Linked-only history still needs the main worktree's effective config.
+        gitDirs.add(common)
+        gitDirs.add(await revParse('--absolute-git-dir'))
+      }
       let label = repos.get(common)
       if (!label) {
         let root = dirname(common)
@@ -59,12 +76,14 @@ export async function resolveProjectRoots(cwds: string[], labels: Map<string, st
         repos.set(common, label)
       }
       labels.set(cwd, label)
-    } catch {
+    } catch (error) {
+      if (requireIdentities && (known || !absentLocation(error)))
+        throw new Error('Could not read Git identities for redaction')
       // Deleted and non-repository locations keep their ordinary labels. Report only the count.
       skipped++
     }
   }
-  return { repos, skipped }
+  return { repos, gitDirs, skipped }
 }
 
 type ProjectRoots = Awaited<ReturnType<typeof resolveProjectRoots>>

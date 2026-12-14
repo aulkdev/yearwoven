@@ -1373,7 +1373,7 @@ async function countTopics(e, events) {
 
 // src/cli/build.ts
 import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3, stat as stat3 } from "node:fs/promises";
-import { basename as basename4, dirname as dirname6, join as join6 } from "node:path";
+import { basename as basename5, dirname as dirname6, join as join6 } from "node:path";
 
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
@@ -2294,6 +2294,16 @@ function isRelativeMkdir(text2, start) {
   }
   return hasPath;
 }
+var databaseClient = /\b(?:mysql|mariadb)\b/i;
+var attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g;
+function databasePasswords(text2, ranges) {
+  for (const line of text2.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    if (!databaseClient.test(line[0])) continue;
+    attachedPassword.lastIndex = 0;
+    const flag = attachedPassword.exec(line[0]);
+    if (flag) ranges.push({ start: line.index + flag.index, end: line.index + line[0].length });
+  }
+}
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
@@ -2326,10 +2336,15 @@ function createScrubber(options2) {
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
+    databasePasswords(text2, ranges);
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
-        if (pattern === credentialFlag && isRelativeMkdir(text2, match.index)) continue;
+        if (pattern === credentialFlag) {
+          if (isRelativeMkdir(text2, match.index)) continue;
+          const value = /^(?:-p|--(?:token|password|api-key|secret))\s+(?=--)/i.exec(match[0]);
+          if (value) pattern.lastIndex = match.index + value[0].length;
+        }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
@@ -2483,9 +2498,9 @@ async function buildDigest(events, seed, options2 = {}) {
   const values = stats2 && statValues(stats2);
   return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), canonicalStatKeys.filter((key2) => values?.get(key2)));
 }
-function mergeDigests(files) {
+function mergeDigests(files, options2) {
   const year = files[0].year;
-  const samples = sampler(year);
+  const samples = sampler(year, options2);
   for (const file of files) {
     if (file.year !== year) throw new Error("Cannot merge different years");
     for (const s of file.samples) samples.add(s.month, s.source, s.text, s.project);
@@ -2738,9 +2753,9 @@ function mergeStatsWithMachines(files) {
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`);
   return { raw: merged, machines };
 }
-function merge(files) {
+function merge(files, options2) {
   if (!files.length) throw new Error("Expected at least one file");
-  if (files.every((f) => f.kind === "yearwoven.digest")) return mergeDigests(files);
+  if (files.every((f) => f.kind === "yearwoven.digest")) return mergeDigests(files, options2);
   if (files.every((f) => f.kind === "yearwoven.stats")) return mergeStatsFiles(files);
   throw new Error("Cannot merge stats and digests together");
 }
@@ -2978,7 +2993,7 @@ async function git(args, maxBuffer = 64 * 1024 * 1024) {
   const { stdout } = await run("git", ["-c", "fetch.negotiationAlgorithm=noop", ...args], {
     maxBuffer,
     // Empty transport allowlist also covers Git versions predating GIT_NO_LAZY_FETCH.
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
+    env: { ...process.env, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
   });
   return stdout.replace(/\r?\n$/, "");
 }
@@ -3007,13 +3022,25 @@ function* commits(log, project) {
   }
   if (event) yield event;
 }
-async function resolveProjectRoots(cwds, labels) {
+function absentLocation(error) {
+  if (!(error instanceof Error) || !("stderr" in error) || typeof error.stderr !== "string") return false;
+  return error.stderr.startsWith("fatal: not a git repository (or any ") || /^fatal: cannot change to .*: (No such file or directory|Not a directory)\n$/.test(error.stderr);
+}
+async function resolveProjectRoots(cwds, labels, requireIdentities = false) {
+  const gitDirs = /* @__PURE__ */ new Set();
   const repos = /* @__PURE__ */ new Map();
   let skipped = 0;
   for (const cwd of new Set(cwds.map((path) => resolve2(path)))) {
+    let known = false;
     try {
       const revParse = (flag) => git(["-C", cwd, "rev-parse", "--path-format=absolute", flag]);
-      const common2 = await realpath(await revParse("--git-common-dir"));
+      const commonDir = await revParse("--git-common-dir");
+      known = true;
+      const common2 = await realpath(commonDir);
+      if (requireIdentities) {
+        gitDirs.add(common2);
+        gitDirs.add(await revParse("--absolute-git-dir"));
+      }
       let label = repos.get(common2);
       if (!label) {
         let root = dirname3(common2);
@@ -3024,11 +3051,13 @@ async function resolveProjectRoots(cwds, labels) {
         repos.set(common2, label);
       }
       labels.set(cwd, label);
-    } catch {
+    } catch (error) {
+      if (requireIdentities && (known || !absentLocation(error)))
+        throw new Error("Could not read Git identities for redaction");
       skipped++;
     }
   }
-  return { repos, skipped };
+  return { repos, gitDirs, skipped };
 }
 async function* gitEvents(locations, emails, opts) {
   const roots = Array.isArray(locations) ? await resolveProjectRoots(locations, opts.labels) : locations;
@@ -3119,9 +3148,54 @@ async function* gitEvents(locations, emails, opts) {
 }
 
 // src/cli/paths.ts
+import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, join as join3 } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute, join as join3, relative, resolve as resolve3, sep } from "node:path";
+function physicalPath(path) {
+  const suffix = [];
+  for (; ; ) {
+    try {
+      return join3(realpathSync.native(path), ...suffix);
+    } catch {
+      const parent = dirname4(path);
+      if (parent === path) return void 0;
+      suffix.unshift(basename4(path));
+      path = parent;
+    }
+  }
+}
+function displayPath(path) {
+  const quote = (value) => /^[\w./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+  const inside = (value) => !isAbsolute(value) && value !== ".." && !value.startsWith(".." + sep);
+  let home = homedir4();
+  let destination = resolve3(path);
+  const hasParent = path.split(sep).includes("..");
+  if (hasParent || !inside(relative(home, destination))) {
+    const actual = physicalPath(path);
+    const physicalHome = physicalPath(home);
+    if (!actual || !physicalHome) return "[unavailable path]";
+    if (hasParent && physicalPath(destination) !== actual) destination = actual;
+    if (!inside(relative(home, destination))) {
+      home = physicalHome;
+      if (inside(relative(home, actual))) destination = actual;
+    }
+  }
+  const fromHome = relative(home, destination);
+  if (inside(fromHome) && (isAbsolute(path) || !inside(relative(home, "."))))
+    return fromHome ? "~/" + quote(fromHome) : "~";
+  const fromCwd = relative(".", destination) || ".";
+  return quote(fromCwd.startsWith("-") ? "./" + fromCwd : fromCwd);
+}
+function displayError(error) {
+  if (error instanceof Error && "path" in error && typeof error.path === "string") {
+    const code = "code" in error ? error.code : "File error";
+    const dest = "dest" in error && typeof error.dest === "string" ? " -> " + displayPath(error.dest) : "";
+    return code + " " + displayPath(error.path) + dest;
+  }
+  if (process.env.YEARWOVEN_DEBUG === "1" && error instanceof Error) return error.stack ?? error.message;
+  return error instanceof Error ? error.message : String(error);
+}
 function outputDir(year) {
   return join3(homedir4(), "yearwoven", String(year));
 }
@@ -3137,10 +3211,10 @@ async function saveStats(raw, out, command, machines) {
 }
 
 // src/cli/digest.ts
-async function discoverRoots(claudeDir, codexDir, year, labels) {
-  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels);
+async function discoverRoots(year, labels = /* @__PURE__ */ new Map(), claudeDir = join4(homedir5(), ".claude"), codexDir = join4(homedir5(), ".codex")) {
+  return resolveProjectRoots([...await claudeCodeCwds(claudeDir), ...await codexCwds(codexDir, year)], labels, true);
 }
-async function identities(repos = []) {
+async function identities(gitDirs = []) {
   const redact = [userInfo().username];
   async function read(args) {
     for (const key2 of ["user.name", "user.email"]) {
@@ -3154,7 +3228,7 @@ async function identities(repos = []) {
     }
   }
   await read(["config"]);
-  for (const repo of repos) {
+  for (const repo of gitDirs) {
     const config = ["--git-dir", repo, "config"];
     await read(config);
     await read([...config, "--local"]);
@@ -3172,7 +3246,7 @@ async function saveDigest(file, out) {
   } finally {
     await handle.close();
   }
-  console.error(`${path} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`);
+  console.error(`${displayPath(path)} (${Buffer.byteLength(json)} bytes, ${file.samples.length} samples)`);
   console.error("Review this file before giving it to an AI \u2014 it contains short excerpts of your prompts.");
 }
 async function digest({
@@ -3183,7 +3257,7 @@ async function digest({
   codexDir = join4(homedir5(), ".codex")
 }) {
   const labels = /* @__PURE__ */ new Map();
-  const roots = noGit ? void 0 : await discoverRoots(claudeDir, codexDir, year, labels);
+  const roots = noGit ? void 0 : await discoverRoots(year, labels, claudeDir, codexDir);
   let warnings = 0;
   const coverage2 = {};
   const opts = (source5) => ({
@@ -3200,7 +3274,7 @@ async function digest({
     yield* codexEvents(codexDir, opts("codex"));
     if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ });
   }
-  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities(roots?.repos.keys()) });
+  const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities(roots?.gitDirs) });
   if (warnings) console.error("Source warnings: " + warnings);
   await saveDigest(file, out);
 }
@@ -3210,7 +3284,7 @@ async function readInput(path) {
   try {
     return JSON.parse(await readFile3(path, "utf8"));
   } catch (error) {
-    if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${path}`, { cause: error });
+    if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${displayPath(path)}`, { cause: error });
     throw error;
   }
 }
@@ -3220,7 +3294,7 @@ async function readStatsInput(path, collectYear) {
   } catch (error) {
     if (error.code === "ENOENT") {
       const advice = collectYear === void 0 ? "Check the --stats path or run yearwoven collect --out with the requested filename." : `Please run yearwoven collect --year ${collectYear} first.`;
-      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error });
+      throw new Error(`Missing stats file ${displayPath(path)}. ${advice}`, { cause: error });
     }
     throw error;
   }
@@ -3234,12 +3308,14 @@ function isDigest(f) {
 async function readMergeInput(path) {
   const file = await readInput(path);
   if (!record3(file) || file.kind !== "yearwoven.digest") return parseStatsFile(file);
-  if (!isDigest(file)) throw new Error("Invalid digest file " + path);
+  if (!isDigest(file)) throw new Error("Invalid digest file " + displayPath(path));
   return file;
 }
 async function merge2(args) {
   const files = await Promise.all(args.files.map(readMergeInput));
-  const { raw, machines } = files.every((f) => f.kind === "yearwoven.stats") ? mergeStatsWithMachines(files) : { raw: merge(files) };
+  const roots = files.every((f) => f.kind === "yearwoven.digest") ? await discoverRoots(files[0].year) : void 0;
+  const options2 = roots && { redact: await identities(roots.gitDirs) };
+  const { raw, machines } = files.every((f) => f.kind === "yearwoven.stats") ? mergeStatsWithMachines(files) : { raw: merge(files, options2) };
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
   await saveStats(raw, args.out, "merge", machines);
@@ -3258,7 +3334,7 @@ import { createReadStream as createReadStream2 } from "node:fs";
 import { realpath as realpath2, stat as stat2 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { BlockList, isIP } from "node:net";
-import { extname, isAbsolute, join as join5, relative, sep } from "node:path";
+import { extname, isAbsolute as isAbsolute2, join as join5, relative as relative2, sep as sep2 } from "node:path";
 import { pipeline } from "node:stream/promises";
 var types = {
   ".html": "text/html; charset=utf-8",
@@ -3281,8 +3357,8 @@ async function sendFile(root, url2, head, res) {
     if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").some((part) => part.startsWith(".")))
       return missing();
     const file = await realpath2(join5(root, path === "/" ? "index.html" : path.slice(1)));
-    const local = relative(root, file);
-    if (isAbsolute(local) || local.split(sep).some((part) => part.startsWith("."))) return missing();
+    const local = relative2(root, file);
+    if (isAbsolute2(local) || local.split(sep2).some((part) => part.startsWith("."))) return missing();
     const info = await stat2(file);
     if (!info.isFile()) return missing();
     res.writeHead(200, {
@@ -3295,7 +3371,7 @@ async function sendFile(root, url2, head, res) {
   } catch (error) {
     if (!res.headersSent) missing();
     else res.destroy();
-    if (process.env.YEARWOVEN_DEBUG === "1") console.error(error);
+    if (process.env.YEARWOVEN_DEBUG === "1") console.error(displayError(error));
   }
 }
 async function serve(out, host = buildDefaults.host, port = buildDefaults.port) {
@@ -3364,7 +3440,7 @@ async function readYearbook(path) {
   try {
     book = JSON.parse(text2);
   } catch (error) {
-    throw new Error(`Invalid JSON in ${path}`, { cause: error });
+    throw new Error(`Invalid JSON in ${displayPath(path)}`, { cause: error });
   }
   return parseYearbook(book);
 }
@@ -3372,7 +3448,7 @@ async function loadStats(paths, year, report = console.error) {
   const collectYear = paths.length ? void 0 : year ?? defaultYear();
   if (collectYear !== void 0) {
     paths = [collectPath(collectYear)];
-    report("Using default stats file: " + paths[0]);
+    report("Using default stats file: " + displayPath(paths[0]));
   }
   const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
   const { raw, machines } = mergeStatsWithMachines(files);
@@ -3427,10 +3503,10 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
   } catch (error) {
     if (error.code !== "EEXIST" || !(await stat3(out)).isDirectory()) throw error;
   }
-  if (process.platform !== "win32" && (created || basename4(await realpath3(out)) === "yearwoven-out"))
+  if (process.platform !== "win32" && (created || basename5(await realpath3(out)) === "yearwoven-out"))
     await chmod(out, 448);
   await writePrivate(path, html);
-  console.error("Wrote " + path);
+  console.error("Wrote " + displayPath(path));
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
   if (open4) await openStory(out, host, port);
 }
@@ -3481,8 +3557,8 @@ async function apply({
   const paths = /* @__PURE__ */ new Map();
   const { value, dropped, totals } = parseEnrichment(raw, year, paths);
   const labels = /* @__PURE__ */ new Map();
-  const roots = await discoverRoots(claudeDir, codexDir, year, labels);
-  const guard = { projectLabels: [], extraTerms: await identities(roots.repos.keys()) };
+  const roots = await discoverRoots(year, labels, claudeDir, codexDir);
+  const guard = { projectLabels: [], extraTerms: await identities(roots.gitDirs) };
   for (const message of messages) console.error(message);
   const terms = /* @__PURE__ */ new Map();
   const guarded = applyEnrichment(book.stats, value, guard, dropped, paths, !showTerms ? void 0 : (path2, term) => terms.set(path2, guard.extraTerms.includes(term) ? "[your git identity]" : term.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")));
@@ -3530,8 +3606,9 @@ async function apply({
   if (topics.length) console.error("Topic matches: " + book.enrichment.topics.map((t) => t.count).join(", "));
   console.error(`Rapid-fire: ${broad} public, ${rapidFire.length - broad} reveal-only, ${totals.rapidFire - rapidFire.length} dropped`);
   console.error("Fallbacks: " + (fallbacks.join(", ") || "none"));
-  console.error("Wrote " + path);
-  console.error("yearwoven build --yearbook " + (/^[\w./-]+$/.test(path) ? path : JSON.stringify(path)) + " --open");
+  const shown = displayPath(path);
+  console.error("Wrote " + shown);
+  console.error("yearwoven build --yearbook " + shown + " --open");
 }
 
 // src/cli/collect.ts
@@ -3620,8 +3697,8 @@ try {
     console.error(error.message + "\n" + usage2);
     process.exitCode = 2;
   } else {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(process.env.YEARWOVEN_DEBUG === "1" ? error : "yearwoven: " + message.replace(/[\r\n]+/g, " "));
+    const message = displayError(error);
+    console.error(process.env.YEARWOVEN_DEBUG === "1" ? message : "yearwoven: " + message.replace(/[\r\n]+/g, " "));
     process.exitCode = 1;
   }
 }

@@ -8,7 +8,7 @@ import { countTopics } from '../core/topics.js'
 import type { Args } from './args.js'
 import { loadStats } from './build.js'
 import { discoverRoots, identities } from './digest.js'
-import { collectPath } from './paths.js'
+import { collectPath, displayPath } from './paths.js'
 
 async function readEnrichment(path: string) {
   const file = await open(path, 'r')
@@ -51,8 +51,8 @@ export async function apply({ enrichment, year: requested, showTerms, stats, out
   const paths = new Map<object, string>()
   const { value, dropped, totals } = parseEnrichment(raw, year, paths)
   const labels = new Map<string, string>()
-  const roots = await discoverRoots(claudeDir, codexDir, year, labels)
-  const guard = { projectLabels: [], extraTerms: await identities(roots.repos.keys()) }
+  const roots = await discoverRoots(year, labels, claudeDir, codexDir)
+  const guard = { projectLabels: [], extraTerms: await identities(roots.gitDirs) }
   for (const message of messages) console.error(message)
   // Keep matched terms out of serializable validation results and the yearbook.
   const terms = new Map<string, string>()
@@ -101,6 +101,7 @@ export async function apply({ enrichment, year: requested, showTerms, stats, out
   if (topics.length) console.error('Topic matches: ' + book.enrichment.topics.map(t => t.count).join(', '))
   console.error(`Rapid-fire: ${broad} public, ${rapidFire.length - broad} reveal-only, ${totals.rapidFire - rapidFire.length} dropped`)
   console.error('Fallbacks: ' + (fallbacks.join(', ') || 'none'))
-  console.error('Wrote ' + path)
-  console.error('yearwoven build --yearbook ' + (/^[\w./-]+$/.test(path) ? path : JSON.stringify(path)) + ' --open')
+  const shown = displayPath(path)
+  console.error('Wrote ' + shown)
+  console.error('yearwoven build --yearbook ' + shown + ' --open')
 }

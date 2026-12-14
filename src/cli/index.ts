@@ -4,6 +4,7 @@ import { buildDefaults, parseArgs, usage, UsageError } from './args.js'
 import { build } from './build.js'
 import { collect } from './collect.js'
 import { merge } from './merge.js'
+import { displayError } from './paths.js'
 
 async function main(argv: string[]) {
   const args = parseArgs(argv)
@@ -38,8 +39,8 @@ try {
     console.error(error.message + '\n' + usage)
     process.exitCode = 2
   } else {
-    const message = error instanceof Error ? error.message : String(error)
-    console.error(process.env.YEARWOVEN_DEBUG === '1' ? error : 'yearwoven: ' + message.replace(/[\r\n]+/g, ' '))
+    const message = displayError(error)
+    console.error(process.env.YEARWOVEN_DEBUG === '1' ? message : 'yearwoven: ' + message.replace(/[\r\n]+/g, ' '))
     process.exitCode = 1
   }
 }

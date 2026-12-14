@@ -175,19 +175,101 @@ test.each([
 const home = ['', 'home', 'demo'].join('/')
 const windowsHome = ['C:', 'Users', 'Test'].join('\\')
 
-// cfce189 only matches a separated -p followed by at least four non-space
-// characters. Keep the review inputs and also check them after a home path.
+test.each(['mysql', 'mariadb'])('handles shell spelling and short long-form passwords for %s', client => {
+  const cmd = client + ' -u demo '
+  for (const arg of ['-pAb3', '"-"pAb3', '--password=x', '--password=Ab3', '--password="Ab3"', '--password="a b c"']) {
+    expect.soft(scrub(cmd + arg), arg).toBe(cmd + '«redacted»')
+  }
+  expect.soft(scrub(cmd + '-p --token demo')).toBe(cmd + '«redacted»')
+  expect.soft(scrub(cmd + '-p --protocol TCP')).toBe(cmd + '«redacted» TCP')
+  for (const redirect of ['2>&1', '0<&3', '&>log']) {
+    expect.soft(scrub(cmd + redirect + ' -pAb3')).toBe(cmd + redirect + ' «redacted»')
+  }
+  for (const arg of ['-p', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
+    expect.soft(scrub(cmd + arg)).toBe(cmd + arg)
+  }
+})
+
 test.each([
-  'tool -p a/b', 'mkdir -p "a b"', 'mkdir -p -- ../x', '-pS3cretPass!', 'mysql -pabc1',
-  'mysql -pAb3 < ./run.sql', 'mysql -u demo -pAb3 < ./run.sql', 'mysql -u demo -p"Ab3" < ./run.sql',
-  'mysql -p"ab cd"', 'mysql -p123456', 'mysql -p"123456"', 'tool -p123456', 'mysql -p12',
-  'mysql -p12; echo done', 'mysql -pabc\\ def -pSECRET', 'tool -pabc', 'ssh -p123456', 'ssh -p2222',
-  'Run find ./src -print0', 'find . -print', 'find . | mysql -print0', 'find . -p123456',
-  'find . -exec mysql -print0', 'find . -type f -print', 'find . -name "*.ts" -print0', 'find . -print; echo done',
+  'docker run --name=mysql -p3306:3306 mysql',
+  'docker run --name="mariadb" -p3306:3306 mariadb',
+  'docker run --name mysql -p3306:3306 mysql',
+])('keeps database names used as option operands in %s', command => {
+  expect(scrub(command)).toBe(command)
+})
+
+test.each([
+  [String.raw`ssh host "mysql -u demo -p\"<Ab3\""`, 'ssh host "mysql -u demo «redacted»'],
+  ['mysql -u demo -p${PW:->Ab3}', 'mysql -u demo «redacted»'],
+  ['mariadb -u demo -p${PW:->Ab3}', 'mariadb -u demo «redacted»'],
+  ['mysql --password=x && echo done', 'mysql «redacted»'],
+  ["Here's mysql -u demo -pAb3", "Here's mysql -u demo «redacted»"],
+  ['mariadb -udemo "-pAb3"', 'mariadb -udemo «redacted»'],
+  ['mariadb -u "demo; user" -pX', 'mariadb -u "demo; user" «redacted»'],
+  ['mysql -u demo -pAb3 < ./run.sql', 'mysql -u demo «redacted»'],
+  ['mariadb --user=demo -p"Ab3" < ./run.sql', 'mariadb --user=demo «redacted»'],
+  ['mysql -p"ab cd"', 'mysql «redacted»'],
+  ['mysql -p12; echo done', 'mysql «redacted»'],
+  ['mysql -pabc\\ def -pSECRET', 'mysql «redacted»'],
+  ['ssh demo-name mysql -pAb3', 'ssh demo-name mysql «redacted»'],
+  ['ssh host mysql -p2222', 'ssh host mysql «redacted»'],
+  ['mysql -p"2222"more', 'mysql «redacted»'],
+  ['mysql -pabc1', 'mysql «redacted»'],
+  ['mysql -pAb3 < ./run.sql', 'mysql «redacted»'],
+  ['mysql -u demo -p"Ab3" < ./run.sql', 'mysql -u demo «redacted»'],
+  ['mysql -p123456', 'mysql «redacted»'],
+  ['mysql -p"123456"', 'mysql «redacted»'],
+  ['mysql -p12', 'mysql «redacted»'],
+])('redacts ambiguous attached passwords in %s', (command, expected) => {
+  expect(scrub(command)).toBe(expected)
+  expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
+})
+
+// Fail closed: on a line that mentions a database client, any attached -p is
+// masked, even another tool's port. Other lines are left alone.
+test('limits database password redaction to lines that mention a client', () => {
+  expect(scrub('mysql -pX; echo done\r\nssh -p22')).toBe('mysql «redacted»\r\nssh -p22')
+  expect(scrub('mysql -P3306\nssh -p22')).toBe('mysql -P3306\nssh -p22')
+  for (const op of [';', '&&', '||', '|', '&'])
+    expect(scrub('mysql -P3306 ' + op + ' ssh -p22')).toBe('mysql -P3306 ' + op + ' ssh «redacted»')
+})
+
+// A find flag may be a mysql option on a client line, so it is masked too.
+test.each([
+  ['find . | mysql -print0', 'find . | mysql «redacted»'],
+  ['find . -exec mysql -print0', 'find . -exec mysql «redacted»'],
+  ['find . -name mysql -prune', 'find . -name mysql «redacted»'],
+])('find flags on a client line are masked: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test('chained credential flags are each rescanned', () => {
+  expect(scrub('mysql -p --token --secret "Demo Pass"')).toBe('mysql «redacted»')
+  expect(scrub('tool --token --secret "Demo Pass"')).toBe('tool «redacted»')
+})
+
+test.each(['\u2028', '\u2029'])('a Unicode line separator bounds the client line (%j)', sep => {
+  expect(scrub('ssh -p22 host' + sep + 'mysql -P3306')).toBe('ssh -p22 host' + sep + 'mysql -P3306')
+})
+
+test.each([
+  ['docker login -p "abc --token " && docker login -p "DemoPass7"', 'docker login «redacted» && docker login «redacted»'],
+  ['docker run --name=${USER}-mysql image sh -c "mysql -pAb3"', 'docker run --name=${USER}-mysql image sh -c "mysql «redacted»'],
+  ['find . -name "$USER-mysql" -exec sh -c "mysql -pAb3" \\;', 'find . -name "$USER-mysql" -exec sh -c "mysql «redacted»'],
+  ['find . -name "$USER-mysql" -print0 | sort -z', 'find . -name "$USER-mysql" «redacted»'],
+])('quoted values and variable names cannot hide a later password: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test.each([
+  'tool -p a/b', 'mkdir -p "a b"', 'mkdir -p -- ../x', '-pS3cretPass!',
+  'tool -p123456', 'tool -pabc', 'ssh -p123456', 'ssh -p2222',
+  'Run find ./src -print0', 'find . -print', 'find . -p123456',
+  'find . -type f -print', 'find . -name "*.ts" -print0', 'find . -print; echo done',
   'ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
   'ssh -o BatchMode=yes -p22 | cat', 'ssh -o "BatchMode=yes" -p2222 host',
-  'tool -v -p2222;', 'ssh host mysql -p2222', 'ssh -v -p2222secret', 'ssh -v -p2222"more"',
-  'ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -p"2222"more',
+  'tool -v -p2222;', 'ssh -v -p2222secret', 'ssh -v -p2222"more"',
+  'ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"',
 ])('matches base for %s and hides it in a home tail', command => {
   expect(scrub(command)).toBe(command)
   expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
@@ -266,7 +348,7 @@ test.each([(home + '/bin:').repeat(500), ('"' + home + '/bin":').repeat(400)])(
 
 test('bounds scanning of repeated flags and commands', () => {
   const escaped = 'mysql ' + '-pabc\\ '.repeat(128)
-  expectBoundedScan(escaped, escaped)
+  expectBoundedScan(escaped, 'mysql «redacted»')
   expect(scrub('Review ' + home + '/Docs ' + escaped)).toBe('Review «redacted»')
   expectBoundedScan('PATH=' + (home + '/bin:').repeat(500), 'PATH=«redacted»')
   expectBoundedScan('mkdir -p src/x; '.repeat(500), 'mkdir «redacted» '.repeat(500))
@@ -344,5 +426,44 @@ test.each([
   ['Please call 0800-12-12 345 tomorrow', 'Please call «redacted» tomorrow'],
   ['Phone no. 0800-12-12 345', 'Phone no. «redacted»'],
 ])('preserves or strengthens base redaction for %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test.each([
+  ['docker login -u mysql -p DemoPass7', 'docker login -u mysql «redacted»'],
+  ['docker login --username mariadb -p "Demo Pass"', 'docker login --username mariadb «redacted»'],
+  ['docker login -u demo-mariadb -p DemoPass7', 'docker login -u demo-mariadb «redacted»'],
+  ['docker login -u mysql-backup -p DemoPass7', 'docker login -u mysql-backup «redacted»'],
+])('a username that names a database client keeps the password check: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test('a port mapping on a client line is not a password', () => {
+  const input = 'docker run --name=dev-mysql -p3306:3306 mysql:8 && echo ready'
+  expect(scrub(input)).toBe(input)
+})
+
+// Over-masking is the accepted cost: any attached -p on a client line goes.
+test.each([
+  ['find . -name mysql -print0', 'find . -name mysql «redacted»'],
+  ['find . -iname "*mysql" -print0 | sort -z', 'find . -iname "*mysql" «redacted»'],
+  ['find . -name db-mariadb -print0', 'find . -name db-mariadb «redacted»'],
+])('find flags on a line that names a client are masked: %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})
+
+test('a bare prompt never exposes a following credential', () => {
+  expect(scrub('mysql -u demo -p --token demo')).toBe('mysql -u demo «redacted»')
+  // Ambiguous: a value that looks like a flag is masked too.
+  expect(scrub('mysql -u demo -p --protocol TCP')).toBe('mysql -u demo «redacted» TCP')
+  expect(scrub('docker login -u demo -p --DemoPass7')).toBe('docker login -u demo «redacted»')
+  expect(scrub('find . -name x -exec mysql -pAb3 \;')).toBe('find . -name x -exec mysql «redacted»')
+})
+
+test.each([
+  ['find . -name x;mysql -pX', 'find . -name x;mysql «redacted»'],
+  ['find . -iname x|mariadb -pAb3', 'find . -iname x|mariadb «redacted»'],
+  ['docker run --name=$(mysql -pAb3 -N) image', 'docker run --name=$(mysql «redacted»'],
+])('a naming operand stops at shell operators: %s', (input, expected) => {
   expect(scrub(input)).toBe(expected)
 })
