@@ -1,7 +1,7 @@
 import { WovenAnimator } from '../../src/viewer/woven/animator.js'
 import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
-import type { Yearbook } from '../../src/core/yearbook.js'
+import { parseYearbook, type Yearbook } from '../../src/core/yearbook.js'
 import { derive } from '../../src/core/derive.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { viewport } from '../../src/viewer/layout.js'
@@ -419,14 +419,14 @@ test('multi-day dial separates seven coloured laps with stitches at the right ra
   }
 })
 
-test('cardinal ticks stay clear of both clocks and legacy elapsed sessions show just prompts', () => {
+test.each([[300, '23:00'], [360, '00:00']] as const)('cardinal ticks stay clear of both clocks for %i legacy minutes', (minutes, end) => {
   const book = structuredClone(yearbook)
-  book.stats.longestSession = { minutes: 300, elapsedMinutes: 360, prompts: 5, start: '2026-01-01T18:00' }
+  book.stats.longestSession = { minutes, elapsedMinutes: 360, prompts: 5, start: '2026-01-01T18:00' }
   const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
     .find(c => c.scene.id === 'bigOne')!
   const { labels, dial } = planCard(card, viewport(1080, 1080))
   const texts = labels.map(l => l.text)
-  expect.soft(texts).toEqual(expect.arrayContaining(['00', '06', '12', '18', '18:00', '00:00']))
+  expect.soft(texts).toEqual(expect.arrayContaining(['00', '06', '12', '18', '18:00', end]))
   expect.soft(texts).toContain('5 prompts')
   for (const { label } of dial!.ends)
     expect(Math.hypot(label.x - dial!.x, label.y - dial!.y)).toBeGreaterThan(dial!.r * 1.12)
@@ -452,4 +452,49 @@ test('biggest-day details suppress repeated prompt counts but keep distinct enri
   const distinct = plan('A burst of inspiration')
   expect(distinct.copy.details).toContain('A burst of inspiration')
   expect(distinct.labels.map(l => l.text)).toContain('A burst of inspiration')
+})
+
+test('a saved sparse yearbook winds for the headline and center duration', () => {
+  const book = structuredClone(yearbook)
+  book.stats.longestSession = { minutes: 30, elapsedMinutes: 300, prompts: 2, start: '2026-01-01T00:00' }
+  const saved = parseYearbook(book)
+  expect(saved.stats.longestSession.elapsedMinutes).toBe(300)
+  const card = buildStory(saved, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const { copy, dial } = planCard(card, viewport(1080, 1080))
+  expect(copy.headline).toBe('Your longest session: 30 minutes.')
+  expect(dial!.minutes).toBe(30)
+  expect.soft(dial!.span).toBe(30)
+  expect(dial!.ends[1].text).toBe('00:30')
+})
+
+test('a quarter starting at the shortened lap endpoint folds exactly once', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(672).fill(0)
+  activity[580] = 1
+  book.stats.longestSession = { minutes: 7 * 1440 + 60, prompts: 1, start: '2026-01-01T00:00', activity }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.knots).toMatchObject([{ count: 1, minute: 5 * 1440 + 67.5 }])
+})
+
+test('growth labels distinguish zero from one interruption per 2500 sessions', () => {
+  const book = structuredClone(yearbook)
+  book.stats.growth.interruptsPerSession = { early: 0, late: 1 / 2500 }
+  book.stats.growth.sessionMinutes = { early: 1.001, late: 1.002 }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'growth')!
+  expect(card.scene.copy(card.vm).labels?.filter(l => l.size).map(l => l.text))
+    .toEqual(['1.001', '1.002', '0.952', '0.950', '0.000', '<0.001'])
+})
+
+test('growth shows the direction of changes below the label precision', () => {
+  const book = structuredClone(yearbook)
+  book.stats.growth.interruptsPerSession = { early: 0.0004, late: 0.0002 }
+  book.stats.growth.sessionMinutes = { early: 2.0001, late: 2.0002 }
+  const card = buildStory(book, { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'growth')!
+  expect(card.scene.copy(card.vm).labels?.filter(l => l.size).map(l => l.text))
+    .toEqual(['2.000', '2.000↑', '0.952', '0.950', '<0.001', '<0.001↓'])
 })

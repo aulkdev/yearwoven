@@ -22,12 +22,12 @@ export function duration(minutes: number, ms: number) {
 }
 
 function spool(session: Stats['longestSession'], x: number, y: number, r: number) {
-  const { minutes, start, activity, elapsedMinutes } = session
+  const { minutes, start, activity } = session
   const first = start ? Number(start.slice(11, 13)) * 60 + Number(start.slice(14)) : 0
-  const elapsed = Math.max(elapsedMinutes ?? 0, minutes)
-  const extra = Math.max(0, Math.ceil(elapsed / day) - maxLaps)
+  // Saved yearbooks can also carry uncapped elapsed time. Wind the duration shown.
+  const extra = Math.max(0, Math.ceil(minutes / day) - maxLaps)
   // Omit whole turns so the final clock still lands on the right hour.
-  const span = extra ? (maxLaps - 1) * day + (elapsed % day || day) : elapsed
+  const span = extra ? (maxLaps - 1) * day + (minutes % day || day) : minutes
   const ink = start ? Number(start.slice(5, 7)) - 1 : 2
   const count = Math.ceil(span / day)
   const pitch = Math.min(.09, .24 / Math.max(1, count - 1))
@@ -45,8 +45,10 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
   // same clock positions, combining stitches that share a quarter.
   const bins = activity?.slice() ?? []
   if (extra) {
-    for (let i = Math.floor(span / 15) + 1; i < bins.length; i++)
+    const firstOmitted = Math.ceil(span / 15)
+    for (let i = firstOmitted; i < bins.length; i++)
       bins[i - day / 15] += bins[i]
+    bins.splice(firstOmitted)
   }
   const knots = bins.flatMap((count, i) => {
     if (!count || i * 15 > span) return []

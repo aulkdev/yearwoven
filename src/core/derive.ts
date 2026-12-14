@@ -1,6 +1,6 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
-import { stretchMinutes } from './session.js'
+import { stretchFromHistory, stretchMinutes } from './session.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
@@ -177,7 +177,7 @@ function activity(raw: RawAggregates) {
 
   let longestSession: Stats['longestSession'] | undefined
   for (const session of Object.values(raw.sessions)) {
-    const { source, project, start, activity, historyOnly } = session
+    const { source, project, start, activity } = session
     if (session.prompts === 0) {
       bySource[source].agentRuns++
       continue
@@ -187,7 +187,8 @@ function activity(raw: RawAggregates) {
     // as its dial, falling back to event timestamps for pre-dial stats.
     const minutes = stretchMinutes(session)
     if (minutes === undefined) continue
-    const prompts = session.stretchPrompts ?? session.prompts
+    const historyOnly = stretchFromHistory(session)
+    const prompts = session.stretchPrompts ?? session.legacyPrompts ?? session.prompts
     const winsTie = longestSession && minutes === longestSession.minutes &&
       (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts)
     if (!longestSession || minutes > longestSession.minutes || winsTie)

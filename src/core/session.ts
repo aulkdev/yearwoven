@@ -25,6 +25,10 @@ export function validTrace({ start, activity, elapsedMinutes }: Record<string, u
 
 const gapMinutes = 6 * 60
 
+export function stretchFromHistory(session: SessionAgg) {
+  return !!(session.historyOnly || session.stretchHistoryOnly)
+}
+
 export function stretchMinutes(session: SessionAgg) {
   const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 60000)
   // Older files kept no event timeline. A longer span is only provably

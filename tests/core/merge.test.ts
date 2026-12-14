@@ -374,3 +374,70 @@ test('a merged dial keeps the prompt count of its winning stretch', () => {
     minutes: 15, prompts: 2, start: '2026-01-01T10:00', activity: [1, 1],
   })
 })
+
+test('a background recording cannot take a human dial in either merge order', () => {
+  const a = builder(), b = builder()
+  const event = { source: 'codex', sessionKey: 's' } as const
+  a.add({ ...event, kind: 'prompt', ts: start })
+  a.add({ ...event, kind: 'assistant', ts: start + 5 * 60000 })
+  b.add({ ...event, kind: 'tool', ts: start + 10 * 60000 })
+  b.add({ ...event, kind: 'assistant', ts: start + 30 * 60000 })
+  const human = a.result(), background = b.result()
+  for (const raw of [mergeRaw(human, background), mergeRaw(background, human)]) {
+    expect(raw.sessions.s).toMatchObject({ prompts: 1, tools: 1 })
+    expect.soft(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({
+      minutes: 5, prompts: 1, start: '2026-01-01T00:00', activity: [1],
+    })
+  }
+})
+
+test('measured history survives a gapped transcript without making the session history-only', () => {
+  const a = builder(), b = builder(), c = builder()
+  const event = { source: 'claude-code', sessionKey: 's', kind: 'prompt' } as const
+  for (const minute of [0, 15, 421]) {
+    const ts = start + minute * 60000
+    a.add({ ...event, ts })
+    b.add({ ...event, ts, historyOnly: true })
+  }
+  c.add({ ...event, ts: start })
+  c.add({ ...event, ts: start + 5 * 60000 })
+  const old = a.result(), history = b.result()
+  delete old.sessions.s.stretchPrompts
+  old.sessions.s.elapsedMinutes = 421
+  const pricing = { asOf: '', models: [] }
+  expect(derive(old, pricing).longestSession.prompts).toBe(0)
+  expect(derive(history, pricing).longestSession).toMatchObject({ minutes: 15, prompts: 2, lowerBound: true })
+  for (const raw of [mergeRaw(old, history), mergeRaw(history, old)]) {
+    const saved = parseStatsFile(createStatsFile(raw, 'test')).raw
+    expect(saved.sessions.s.historyOnly).toBeUndefined()
+    expect.soft(derive(saved, pricing).longestSession).toEqual(derive(history, pricing).longestSession)
+    expect(derive(mergeRaw(saved, c.result()), pricing).longestSession.minutes).toBe(5)
+  }
+})
+
+test('a pre-dial winner keeps its own prompts separately from the merged maximum', () => {
+  const a = builder(), b = builder()
+  const event = { source: 'codex', sessionKey: 's', kind: 'prompt' } as const
+  for (const minute of [0, 60]) a.add({ ...event, ts: start + minute * 60000 })
+  for (let minute = 600; minute < 606; minute++) b.add({ ...event, ts: start + minute * 60000 })
+  const old = a.result(), current = b.result()
+  delete old.sessions.s.stretchPrompts
+  delete old.sessions.s.elapsedMinutes
+  delete old.sessions.s.start
+  delete old.sessions.s.activity
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)]) {
+    expect(raw.sessions.s.prompts).toBe(6)
+    expect(raw.sessions.s.stretchPrompts).toBeUndefined()
+    expect.soft(derive(raw, { asOf: '', models: [] }).longestSession).toMatchObject({ minutes: 45, prompts: 2 })
+  }
+})
+
+test('stats reject malformed merged recording metadata', () => {
+  const b = builder()
+  record(b, 's', 1)
+  const file = createStatsFile(b.result(), 'test')
+  for (const extra of [{ stretchHistoryOnly: 'private' }, { legacyPrompts: -1 }, { legacyPrompts: 2 }]) {
+    const sessions = { s: { ...file.raw.sessions.s, ...extra } }
+    expect.soft(() => parseStatsFile({ ...file, raw: { ...file.raw, sessions } })).toThrow(/Incomplete/)
+  }
+})

@@ -1,5 +1,5 @@
 import { mergeDigests, type Digest } from './digest.js'
-import { stretchMinutes } from './session.js'
+import { stretchFromHistory, stretchMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -65,18 +65,28 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // Compare only fields kept together. The merged prompts maximum can
   // come from another machine and would make the choice order-dependent.
   const recorded = (s: SessionAgg) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
-  const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) ||
-    (stretchMinutes(y) ?? -1) - (stretchMinutes(x) ?? -1) || y.minutes - x.minutes ||
-    recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
-    String(x.activity).localeCompare(String(y.activity)))
+  const [trace] = [a, b].sort((x, y) => {
+    const left = stretchMinutes(x), right = stretchMinutes(y)
+    return Number(y.prompts > 0) - Number(x.prompts > 0) ||
+      Number(left === undefined) - Number(right === undefined) ||
+      Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) ||
+      (right ?? -1) - (left ?? -1) || y.minutes - x.minutes ||
+      recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
+      String(x.activity).localeCompare(String(y.activity)) ||
+      (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts)
+  })
+  const historyOnly = a.historyOnly && b.historyOnly
   // Preserve a pre-dial winner's span before first and last become the union.
   const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? undefined : stretchMinutes(trace))
   return {
     source: a.source, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts), tools: Math.max(a.tools, b.tools),
-    ...(a.historyOnly && b.historyOnly && { historyOnly: true }),
+    ...(historyOnly && { historyOnly: true }),
+    ...(!historyOnly && stretchFromHistory(trace) && { stretchHistoryOnly: true }),
     ...((a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) }),
-    ...(trace.stretchPrompts !== undefined && { stretchPrompts: trace.stretchPrompts }),
+    ...(trace.stretchPrompts !== undefined
+      ? { stretchPrompts: trace.stretchPrompts }
+      : { legacyPrompts: trace.legacyPrompts ?? trace.prompts }),
     ...(trace.start && { start: trace.start }),
     ...(trace.activity && { activity: [...trace.activity] }),
     ...(elapsedMinutes !== undefined && { elapsedMinutes }),
