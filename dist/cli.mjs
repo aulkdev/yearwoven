@@ -37,7 +37,7 @@ texts. The viewer embeds both notices.
 // src/cli/apply.ts
 import { mkdir as mkdir4, open as open3 } from "node:fs/promises";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname6, join as join7 } from "node:path";
+import { dirname as dirname7, join as join7 } from "node:path";
 
 // src/core/copy.ts
 var normal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
@@ -153,21 +153,21 @@ var copy = {
   },
   why: (s) => s.hours.some(Boolean) ? `Your busiest stretch was ${copy.peak(s.peakHours)}.` : `You showed up on ${number(s.activeDays)} days.`
 };
-function interpolate(line, values, stat3) {
+function interpolate(line, values, stat4) {
   if (new RegExp("\\p{N}", "u").test(line)) return "";
   let used = false;
   let valid2 = true;
   const text2 = line.replace(/\{([^{}]+)\}/g, (_, key2) => {
-    const name3 = key2 === "stat" && stat3 ? stat3 : key2;
+    const name3 = key2 === "stat" && stat4 ? stat4 : key2;
     const value = values.get(name3);
-    if (value === void 0 || stat3 !== void 0 && stat3 !== name3) {
+    if (value === void 0 || stat4 !== void 0 && stat4 !== name3) {
       valid2 = false;
       return "";
     }
     used = true;
     return number(value);
   });
-  return valid2 && (stat3 === void 0 || used) && !/[{}]/.test(text2) ? text2 : "";
+  return valid2 && (stat4 === void 0 || used) && !/[{}]/.test(text2) ? text2 : "";
 }
 
 // src/core/common-words.ts
@@ -707,21 +707,21 @@ function parseEnrichment(raw, year, paths) {
     if (length < min || length > max) return drop(path, `expected ${min}\u2013${max} characters`);
     return clean;
   }
-  function line(input, path, max, stat3, truncate = false) {
+  function line(input, path, max, stat4, truncate = false) {
     const clean = text2(input, path, max, 1, truncate);
     if (!clean) return;
     const keys2 = [...clean.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
     if (keys2.some((key2) => !statKeys.includes(key2))) return drop(path, "unknown stat key");
-    if (stat3 && (!keys2.length || keys2.some((key2) => key2 !== stat3))) return drop(path, "expected placeholder for declared stat");
+    if (stat4 && (!keys2.length || keys2.some((key2) => key2 !== stat4))) return drop(path, "expected placeholder for declared stat");
     const rest = clean.replace(/\{[^{}]+\}/g, "");
     if (/[{}]/.test(rest)) return drop(path, "invalid placeholder");
     if (new RegExp("\\p{N}", "u").test(rest)) return drop(path, "digits outside placeholders");
     return clean;
   }
-  function tier2(input, path, max = 140, stat3) {
+  function tier2(input, path, max = 140, stat4) {
     if (!record(input)) return drop(path, "expected public and reveal lines");
-    const broad = line(input.public, path + ".public", max, stat3);
-    const reveal = line(input.reveal, path + ".reveal", max, stat3, max === 48);
+    const broad = line(input.public, path + ".public", max, stat4);
+    const reveal = line(input.reveal, path + ".reveal", max, stat4, max === 48);
     if (broad && reveal) return { public: broad, reveal };
   }
   function add(list2, item, path) {
@@ -765,10 +765,10 @@ function parseEnrichment(raw, year, paths) {
     if (names) add(value.eras, { from, to, label: names }, path);
   });
   value.eras.sort((a, b) => a.from.localeCompare(b.from));
-  items("rapidFire", 6, ({ stat: stat3, line: line2 }, path) => {
-    if (typeof stat3 !== "string" || !statKeys.includes(stat3)) return drop(path + ".stat", "unknown stat key");
-    const lines2 = tier2(line2, path + ".line", 140, stat3);
-    if (lines2) add(value.rapidFire, { stat: stat3, line: lines2 }, path);
+  items("rapidFire", 6, ({ stat: stat4, line: line2 }, path) => {
+    if (typeof stat4 !== "string" || !statKeys.includes(stat4)) return drop(path + ".stat", "unknown stat key");
+    const lines2 = tier2(line2, path + ".line", 140, stat4);
+    if (lines2) add(value.rapidFire, { stat: stat4, line: lines2 }, path);
   });
   const title = data.title;
   if (record(title)) {
@@ -1364,8 +1364,8 @@ async function countTopics(e, events) {
 }
 
 // src/cli/build.ts
-import { chmod, mkdir as mkdir3, readFile as readFile4 } from "node:fs/promises";
-import { join as join6 } from "node:path";
+import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3, stat as stat3 } from "node:fs/promises";
+import { basename as basename4, dirname as dirname6, join as join6 } from "node:path";
 
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
@@ -2781,14 +2781,15 @@ function defaultYear(now = /* @__PURE__ */ new Date()) {
   return year;
 }
 function parseArgs(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
   const [command = "collect", ...args] = argv;
+  if (command === "--help" || command === "-h") return { command: "help" };
   if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
   const allowed = options[command];
   const files = [];
   const flags = /* @__PURE__ */ new Map();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === "--help" || flag === "-h") return { command: "help" };
     if (!flag.startsWith("-")) {
       files.push(flag);
       continue;
@@ -3105,8 +3106,16 @@ async function readInput(path) {
     throw error;
   }
 }
-async function readStatsInput(path) {
-  return parseStatsFile(await readInput(path));
+async function readStatsInput(path, collectYear) {
+  try {
+    return parseStatsFile(await readInput(path));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      const advice = collectYear === void 0 ? "Check the --stats path or run yearwoven collect --out with the requested filename." : `Please run yearwoven collect --year ${collectYear} first.`;
+      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error });
+    }
+    throw error;
+  }
 }
 function record3(value) {
   return !!value && typeof value === "object";
@@ -3140,6 +3149,7 @@ import { once } from "node:events";
 import { createReadStream as createReadStream2 } from "node:fs";
 import { realpath as realpath2, stat as stat2 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { BlockList, isIP } from "node:net";
 import { extname, isAbsolute, join as join5, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 var types = {
@@ -3160,11 +3170,11 @@ async function sendFile(root, url2, head, res) {
   const missing = () => res.writeHead(404, headers).end();
   try {
     const path = decodeURIComponent(url2.split("?")[0]);
-    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").includes(".."))
+    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").some((part) => part.startsWith(".")))
       return missing();
     const file = await realpath2(join5(root, path === "/" ? "index.html" : path.slice(1)));
     const local = relative(root, file);
-    if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return missing();
+    if (isAbsolute(local) || local.split(sep).some((part) => part.startsWith("."))) return missing();
     const info = await stat2(file);
     if (!info.isFile()) return missing();
     res.writeHead(200, {
@@ -3216,19 +3226,27 @@ function openBrowser(url2) {
     warn();
   }
 }
+var loopbackAddresses = new BlockList();
+loopbackAddresses.addSubnet("127.0.0.0", 8);
+loopbackAddresses.addAddress("::1", "ipv6");
+function isLoopback(host) {
+  const family = isIP(host);
+  return host === "localhost" || family !== 0 && loopbackAddresses.check(host, family === 6 ? "ipv6" : "ipv4");
+}
 async function openStory(out, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested);
   process.once("SIGINT", () => {
     server.close();
     server.closeAllConnections();
   });
-  const network = address === "0.0.0.0" || address === "::";
-  const name3 = network ? "localhost" : address.includes(":") ? `[${address}]` : address;
+  const loopback = isLoopback(address);
+  const wildcard = address === "0.0.0.0" || address === "::";
+  const name3 = wildcard ? "localhost" : address.includes(":") ? `[${address}]` : address;
   const url2 = `http://${name3}:${port}`;
   console.log(url2);
   console.error(`Viewer running (PID ${process.pid}). Stop it with: kill ${process.pid}`);
-  if (network) console.error("The folder is reachable on your network.");
-  if (network || address.startsWith("127.") || address === "::1") openBrowser(url2);
+  if (!loopback) console.error("The folder is reachable on your network.");
+  if (wildcard || loopback) openBrowser(url2);
 }
 
 // src/cli/build.ts
@@ -3243,11 +3261,12 @@ async function readYearbook(path) {
   return parseYearbook(book);
 }
 async function loadStats(paths, year, report = console.error) {
-  if (!paths.length) {
-    paths = [collectPath(year ?? defaultYear())];
+  const collectYear = paths.length ? void 0 : year ?? defaultYear();
+  if (collectYear !== void 0) {
+    paths = [collectPath(collectYear)];
     report("Using default stats file: " + paths[0]);
   }
-  const files = await Promise.all(paths.map(readStatsInput));
+  const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
   const raw = mergeStatsFiles(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
   if (raw.overlap) report(overlapNote);
@@ -3292,8 +3311,17 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
   if (year && book.meta.year !== year) throw new Error("Yearbook year does not match --year");
   const html = await render(book);
   const path = join6(out, "index.html");
-  await mkdir3(out, { recursive: true, mode: 448 });
-  if (process.platform !== "win32") await chmod(out, 448);
+  out = dirname6(path);
+  await mkdir3(dirname6(out), { recursive: true, mode: 448 });
+  let created = false;
+  try {
+    await mkdir3(out, { mode: 448 });
+    created = true;
+  } catch (error) {
+    if (error.code !== "EEXIST" || !(await stat3(out)).isDirectory()) throw error;
+  }
+  if (process.platform !== "win32" && (created || basename4(await realpath3(out)) === "yearwoven-out"))
+    await chmod(out, 448);
   await writePrivate(path, html);
   console.error("Wrote " + path);
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
@@ -3372,8 +3400,8 @@ async function apply({
     }
   }
   book.enrichment = await countTopics(guarded, events());
-  const path = out ?? join7(dirname6(stats2[0] ?? collectPath(year)), "yearbook.json");
-  await mkdir4(dirname6(path), { recursive: true, mode: 448 });
+  const path = out ?? join7(dirname7(stats2[0] ?? collectPath(year)), "yearbook.json");
+  await mkdir4(dirname7(path), { recursive: true, mode: 448 });
   const file = await open3(path, "w", 384);
   try {
     await file.chmod(384);

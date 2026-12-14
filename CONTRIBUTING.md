@@ -35,6 +35,14 @@ pnpm check:private
 
 The CLI and viewer in `dist/` are committed so people can run yearwoven straight from GitHub. Rebuild them and include any resulting changes.
 
+## Manual checks before release
+
+- [ ] Open a filled mini in ChatGPT’s native HTML preview and play through to **Save as PNG**.
+- [ ] In a Claude artifact, **Save as PNG** shows the save dialog (artifacts block downloads; native saving needs a documented API first).
+- [ ] On a physical touch device with normal motion (Reduce Motion off): on the cover, wait four seconds for the controls to fade, then tap to bring them back; on the summary, tap the story area and check for a ripple.
+
+Keep `mini/mini.html` at or below 24,576 bytes because plain chats have to retype the template. Check with `wc -c mini/mini.html`.
+
 ## Regenerate the screenshots
 
 [pngquant](https://pngquant.org/) is optional. The script uses it for 1080 × 1080 PNGs when available on your PATH. Otherwise it saves 540 × 540 full-color PNGs. With Playwright Chromium installed, run the following from the repository root.
