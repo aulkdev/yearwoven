@@ -1,7 +1,8 @@
 import { built } from '../../src/viewer/scenes/built.js'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
-import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
+import { buildStory } from '../../src/viewer/story.js'
+import { publicPayload, buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 import { copy, fallbackTitle, rapidLines } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
@@ -406,4 +407,133 @@ test('a resumed session keeps both prompted projects in Built and Top Projects',
   expect(scenes.find(v => v.id === 'topProjects')?.data.rows).toContainEqual(
     expect.objectContaining({ label: 'second', value: 1 }))
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: ['second'] }))).not.toContain('second')
+})
+
+test('public projection keeps the guarded Public cards with either cost setting, even if Reveal is requested', () => {
+  const book = fixture()
+  const original = structuredClone(book)
+  const payload = publicPayload(book, [])
+  expect(payload.kind).toBe('yearwoven.public')
+  const json = JSON.stringify(payload)
+  for (const term of [project, topic, email, 'Zorblax', ...book.stats.models.map(m => m.name)])
+    expect(json.includes(term), term).toBe(false)
+  for (const showCost of [true, false]) {
+    const expected = buildStory(book, { ...options, showCost })
+    const actual = buildStory(JSON.parse(json), { ...reveal, showCost })
+    const visible = (cards: typeof actual) => cards.map(({ scene, vm }) => ({
+      id: vm.id, mode: vm.mode, heading: vm.texts.heading, copy: scene.copy(vm), note: vm.coverageNote,
+    }))
+    expect(visible(actual)).toEqual(visible(expected))
+  }
+  expect(book).toEqual(original)
+})
+
+test.each([
+  ['Zylo', '今年はZyloを作った'],
+  ['Zylo', '今年はＺｙｌｏを作った'],
+  ['Blue & Bird', 'Blue &amp;amp; Bird'],
+  ['青空帳簿', '今年は青空帳簿を作った'],
+  ['Blue & Bird', 'Blue &amp; Bird'],
+  ['Blue & Bird', 'Blue &AMP; Bird'],
+])('normal and hosted Public replace project %s in %s', (label, text) => {
+  const book = fixture('synthetic')
+  book.stats.projects[0].label = label
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const hosted = publicPayload(book, [])
+  for (const scenes of [buildViewModel(book, options), hosted.scenes])
+    expect.soft(scenes.find(vm => vm.id === 'title')!.texts.title).toBe(fallbackTitle(book.stats))
+  for (const term of [label, text]) expect.soft(JSON.stringify(hosted).includes(term)).toBe(false)
+})
+
+test('hosted scenes omit suppressed prose, emoji, diagnostics and unused data', () => {
+  const book = fixture('synthetic')
+  book.enrichment!.bigOne = { public: 'Embervault migration took {biggestDay.prompts} prompts', reveal: 'test' }
+  book.enrichment!.title = { text: book.stats.projects[0].label, emoji: 'hiddenquill',
+    why: { public: 'A new chapter', reveal: 'test' } }
+  book.stats.longestSession.lowerBound = true
+  const payload = publicPayload(book, [])
+  const json = JSON.stringify(payload)
+  for (const term of ['Embervault', 'hiddenquill', 'lowerBound', 'guarded', 'repeatsBiggest', 'activeMinutes', 'categories', 'costUsd'])
+    expect.soft(json.includes(term), term).toBe(false)
+  const big = buildStory(payload, options).find(card => card.vm.id === 'bigOne')!
+  expect(big.scene.copy(big.vm)).toMatchObject({ headline: expect.stringContaining('18'), details: [expect.stringContaining('8'), ''] })
+  book.enrichment!.bigOne.public = 'A memorable afternoon'
+  expect(JSON.stringify(publicPayload(book, []))).toContain('A memorable afternoon')
+})
+
+test('legacy counters stay intact for normal playback and become numbers only when hosted', () => {
+  const book = fixture('synthetic')
+  const legacy = { quartzbramble: 0 }
+  Object.assign(book.stats.cost.bySource, { legacy })
+  for (const mode of [options, reveal]) {
+    const summary = buildViewModel(book, mode).find(vm => vm.id === 'summary')!
+    expect.soft(summary.data.textures).toMatchObject({ 'API list prices': Object.values(book.stats.cost.bySource) })
+  }
+  const summary = publicPayload(book, []).scenes.find(vm => vm.id === 'summary')!
+  expect(summary.data.textures).toMatchObject({ 'API list prices': [...Object.values(book.stats.cost.bySource).slice(0, -1), 0] })
+})
+
+test.each(['byModel', 'unpriced'] as const)('hosted wording rejects IDs found only in cost.%s', source => {
+  const book = fixture('synthetic')
+  const id = source === 'byModel' ? 'Novaquartz' : 'Lapisspark'
+  expect(JSON.stringify(book)).not.toContain(id)
+  if (source === 'byModel') book.stats.cost.byModel[id] = 5
+  else book.stats.cost.unpriced.push(id)
+  book.enrichment!.title = { text: id, why: { public: id, reveal: 'test' } }
+  const payload = publicPayload(book, [])
+  expect.soft(JSON.stringify(payload).includes(id)).toBe(false)
+  expect(payload.scenes.find(vm => vm.id === 'title')!.texts).toMatchObject({
+    title: fallbackTitle(book.stats), why: copy.why(book.stats),
+  })
+})
+
+test.each([
+  'Spent USD{prompts}', 'Spent {sessions}USD', 'Spent U.S.D. {prompts}', 'Spent {sessions} U.S.D.',
+  'Spent EUR {sessions}', 'Spent {sessions}EUR', 'Spent €{sessions}', 'Spent {sessions} €',
+  'Spent ${prompts}', 'Spent {prompts}$', 'Spent {sessions} dollars',
+])('hosted --no-cost checks prices after interpolation in %s', text => {
+  const book = fixture('synthetic')
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const title = (noCost: boolean) => publicPayload(book, [], noCost).scenes.find(vm => vm.id === 'title')!.texts.title
+  expect(title(false)).toMatch(/^Spent .*\d/)
+  expect(title(true)).toBe(fallbackTitle(book.stats))
+})
+
+test.each([
+  'API spend USD987654.321', 'Rates as of March 17, 2098', '17 March 2098', '2098-03-17', '03/17/2098',
+  'Mar 17, 2098', '17.03.2098', '03-17-2098', 'USD: 42', '42.50 EUR', '42 &euro;',
+  'Rates as of March 17th, 2098', 'Rates as of 17th March 2098', 'API rates 2098-3-17', 'API spend 987654.321 US dollars',
+])('hosted --no-cost replaces pricing category %s', category => {
+  const book = fixture('synthetic')
+  Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17' })
+  book.enrichment!.topics = [{ category, label: 'Seashell', match: [], count: 2 }]
+  const topics = publicPayload(book, [], true).scenes.find(vm => vm.id === 'topTopics')!
+  expect(topics.data.rows).toEqual([{ label: copy.category, value: 2 }])
+})
+
+// --no-cost fails closed: any currency mention falls back, even a harmless one.
+test.each(['Shell $HOME tricks', 'Doll art', 'USD notes'])('only hosted --no-cost drops currency-like title %s', text => {
+  const book = fixture('synthetic')
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const title = (noCost: boolean) => publicPayload(book, [], noCost).scenes.find(vm => vm.id === 'title')!.texts.title
+  expect(title(false)).toBe(text)
+  expect(title(true)).not.toBe(text)
+})
+
+test.each([
+  'Spent {prompts} US dollars', 'Spent {tokens.total}$', '支出USD{prompts}', 'Counted {prompts} $HOME scripts',
+])('hosted --no-cost drops currency wording in %s', text => {
+  const book = fixture('synthetic')
+  book.stats.cost.asOf = '2098-03-17'
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const payload = JSON.stringify(publicPayload(book, [], true))
+  expect(payload).not.toMatch(/dollars|\$|USD|17th|2098/)
+})
+
+test('NFC and decomposed short Git names stay below the four-character cutoff', () => {
+  const book = fixture('synthetic')
+  const text = 'Winter work with Zév'
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  for (const name of ['Zév Moon', 'Ze\u0301v Moon'])
+    expect(publicPayload(book, [name]).scenes.find(vm => vm.id === 'title')!.texts.title).toBe(text)
 })

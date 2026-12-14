@@ -1,11 +1,13 @@
 import { chmod, mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { hasPublicWording, publicPayload, type PublicPayload } from '../core/viewmodel.js'
 import { derive } from '../core/derive.js'
 import { writePrivate } from '../core/stats-file.js'
 import { mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { defaultPricing } from '../core/pricing.js'
 import { parseYearbook, type Yearbook } from '../core/yearbook.js'
 import { defaultYear, type Args } from './args.js'
+import { identities } from './digest.js'
 import { readStatsInput } from './merge.js'
 import { collectPath, displayPath } from './paths.js'
 import { openStory } from './serve.js'
@@ -44,7 +46,7 @@ export async function loadStats(paths: string[], year?: number, report: (message
 }
 
 
-async function render(book: Yearbook) {
+async function render(book: Yearbook | PublicPayload) {
   const viewer = import.meta.url.endsWith('/build.ts')
     ? new URL('../../dist/viewer.html', import.meta.url)
     : new URL('./viewer.html', import.meta.url)
@@ -56,6 +58,8 @@ async function render(book: Yearbook) {
       throw new Error('Missing viewer.html. Please run pnpm build', { cause: error })
     throw error
   }
+  if (book.kind === 'yearwoven.public' && (!('stats' in book) || !book.stats.cost))
+    template = template.replace(/<label><input id="cost"[^>]*> Show cost<\/label>/, '')
   const json = JSON.stringify(book).replaceAll('<', '\\u003c')
     .replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
     .replaceAll('__YEARBOOK__', '\\u005f_YEARBOOK__')
@@ -71,10 +75,11 @@ type BuildOptions = Omit<Extract<Args, { command: 'build' }>, 'command' | 'out' 
   yearbook?: string
 }
 
-export async function build({ stats, year, yearbook, out = './yearwoven-out', open, host, port }: BuildOptions) {
+export async function build({ stats, year, yearbook, publicOnly, noCost, out = './yearwoven-out', open, host, port }: BuildOptions) {
   const book = yearbook ? await readYearbook(yearbook) : (await loadStats(stats, year)).book
   if (year && book.meta.year !== year) throw new Error('Yearbook year does not match --year')
-  const html = await render(book)
+  const names = publicOnly && hasPublicWording(book, noCost) ? await identities() : []
+  const html = await render(publicOnly ? publicPayload(book, names, noCost) : book)
   const path = join(out, 'index.html')
   // Use the same normalized destination for creation, writing and serving.
   out = dirname(path)
@@ -90,6 +95,7 @@ export async function build({ stats, year, yearbook, out = './yearwoven-out', op
     await chmod(out, 0o700)
   await writePrivate(path, html)
   console.error('Wrote ' + displayPath(path))
-  console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")
+  if (publicOnly) console.error('This page is meant for hosting. Review it before publishing.')
+  else console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")
   if (open) await openStory(out, host, port)
 }

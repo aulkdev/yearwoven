@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
 import { isLoopback, serve } from '../../src/cli/serve.js'
-import { copy } from '../../src/core/copy.js'
+import { copy, fallbackTitle } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
@@ -433,4 +433,142 @@ test('duplicating the only contributor’s history preserves one machine in buil
   expect.soft(topics?.coverageNote).not.toBe(copy.localTopics)
   expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', 'repeated.json'], { cwd: home }).status).toBe(0)
   expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
+})
+
+test('build --public strips private stats and enriched wording from the entire HTML', async () => {
+  const project = 'zebrafrost-ledger', repo = 'mistquartz-repo', model = 'gpt-firglint-preview'
+  const name = 'Lunafirth Vesper', email = 'vesper47@example.com'
+  const keyword = 'amberwisp', topic = 'Coraldrift', sample = 'fern<"lark">&'
+  await writeFile(join(home, '.gitconfig'), `[user]\nname = ${name}\nemail = ${email}\n`)
+  const builder = new StatsBuilder(2026, 'UTC')
+  const base = { source: 'codex', sessionKey: 'one', ts: Date.UTC(2026, 0, 1), project } as const
+  builder.add({ ...base, kind: 'prompt', text: sample })
+  for (const tool of [name, email, keyword, topic]) builder.add({ ...base, kind: 'tool', tool })
+  builder.add({ ...base, kind: 'assistant', model, tokens: { input: 100, output: 20, cacheWrite: 0, cacheRead: 0 } })
+  builder.add({ ...base, kind: 'commit', project: repo, commit: { key: 'abcdef123456', added: 5, deleted: 1 } })
+  await writeStatsFile(join(home, 'hosting.json'), createStatsFile(builder.result(), 'test'))
+  expect(cli('--stats', 'hosting.json', '--out', 'local').status).toBe(0)
+  const book = await injected('local')
+  expect(book.stats.projects.map(p => p.label)).toEqual(expect.arrayContaining([project, repo]))
+  expect(book.stats.models[0].name).toBe(model)
+  book.enrichment = {
+    schemaVersion: 1, rapidFire: [], eras: [],
+    topics: [{ label: topic, match: [keyword], category: 'Design', count: 1 }],
+    title: { text: name, why: { public: keyword, reveal: email } },
+    bigOne: { public: model, reveal: sample },
+  }
+  // Legacy yearbooks can carry empty counters for inactive sources.
+  book.stats.cost.usd = 1
+  Object.assign(book.stats.cost.bySource, { legacy: { quartzbramble: 0 } })
+  await writeFile(join(home, 'enriched.json'), JSON.stringify({ ...book, samples: [sample] }))
+  for (const [flag, file] of [['--stats', 'hosting.json'], ['--yearbook', 'enriched.json']]) {
+    const result = cli('--public', flag, file, '--out', 'hosted')
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toMatch(/hosting.*review.*publishing/i)
+    expect(result.stderr).not.toContain("Don't share")
+    const html = await readFile(join(home, 'hosted/index.html'), 'utf8')
+    for (const term of [project, repo, model, name, email, keyword, topic, sample, 'quartzbramble']) {
+      const json = JSON.stringify(term).slice(1, -1)
+      const escaped = term.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+      for (const value of [term, json, json.replaceAll('<', '\\u003c'), escaped])
+        expect(html.includes(value), value).toBe(false)
+    }
+    const payload = JSON.stringify(await injected('hosted'))
+    expect(payload).toContain('"GPT"')
+    if (flag === '--yearbook') expect(payload).toContain('"Design"')
+  }
+  expect(cli('--help').stdout).toContain('--public')
+})
+
+test.each([true, false])('empty hosted story omits usage and pricing (assistant event %s)', async usage => {
+  const builder = new StatsBuilder(2026, 'UTC')
+  if (usage) builder.add({ source: 'codex', sessionKey: 'one', ts: Date.UTC(2026, 0, 2),
+    kind: 'assistant', model: 'claude-fable-5-2', tokens: { input: 1234567, output: 4321, cacheRead: 0, cacheWrite: 0 } })
+  await writeStatsFile(join(home, 'empty.json'), createStatsFile(builder.result(), 'test'))
+  const result = cli('--public', '--stats', 'empty.json', '--out', 'empty')
+  expect(result.status, result.stderr).toBe(0)
+  const payload = await injected('empty')
+  expect(payload).toMatchObject({ kind: 'yearwoven.public', scenes: [] })
+  expect(JSON.stringify(payload)).not.toMatch(/1234567|4321|10\.049376|tokens|cost|usd|asOf/)
+})
+
+async function syntheticBook(): Promise<Yearbook> {
+  return JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+}
+
+test('hosted wording filters Git name parts and email handle but keeps ordinary prose', async () => {
+  await writeFile(join(home, '.gitconfig'), '[user]\nname = Lunafirth Moon\nemail = vesperfog@example.com\n')
+  const book = await syntheticBook()
+  const e = book.enrichment!
+  e.eras[0].label.public = 'Lunafirth built this'
+  e.title = { text: 'A new chapter', why: { public: 'A gift for vesperfog', reveal: 'test' } }
+  await writeFile(join(home, 'identity.json'), JSON.stringify(book))
+  const result = cli('--public', '--yearbook', 'identity.json', '--out', 'identity')
+  expect(result.status, result.stderr).toBe(0)
+  const html = await readFile(join(home, 'identity/index.html'), 'utf8')
+  for (const term of ['Lunafirth', 'vesperfog']) expect.soft(html.includes(term), term).toBe(false)
+  const json = JSON.stringify(await injected('identity'))
+  expect.soft(json.includes(copy.era(0))).toBe(true)
+  expect.soft(json.includes(copy.why(book.stats))).toBe(true)
+  await writeFile(join(home, '.gitconfig'), '[user]\nname = Zev Winter\nemail = work@example.com\n')
+  e.title.text = 'Winter work with Zev'
+  await writeFile(join(home, 'identity.json'), JSON.stringify(book))
+  expect(cli('--public', '--yearbook', 'identity.json', '--out', 'identity').status).toBe(0)
+  expect(JSON.stringify(await injected('identity'))).toContain(e.title.text)
+})
+
+test.each(['Lúmina', 'Lu\u0301mina', 'Lu\u030dmina'])('hosted wording filters Git name part %s', async name => {
+  await writeFile(join(home, '.gitconfig'), '[user]\nname = ' + name + ' Moon\nemail = work@example.com\n')
+  const book = await syntheticBook()
+  const e = book.enrichment!
+  e.title = { text: name.normalize('NFC') + ' built this',
+    why: { public: name.normalize('NFD') + ' built this', reveal: 'test' } }
+  await writeFile(join(home, 'identity.json'), JSON.stringify(book))
+  const result = cli('--public', '--yearbook', 'identity.json', '--out', 'identity')
+  expect(result.status, result.stderr).toBe(0)
+  const json = JSON.stringify(await injected('identity'))
+  expect.soft(json.includes(fallbackTitle(book.stats))).toBe(true)
+  expect.soft(json.includes(copy.why(book.stats))).toBe(true)
+  expect(json.includes('built this')).toBe(false)
+})
+
+test('hosted build needs Git only for renderable Public wording', async () => {
+  const book = await syntheticBook()
+  const run = async () => {
+    await writeFile(join(home, 'generic.json'), JSON.stringify(book))
+    return spawnSync(process.execPath, ['bin/cli.mjs', 'build', '--public', '--yearbook', 'generic.json'], {
+      cwd: home, encoding: 'utf8', env: { ...process.env, PATH: '', HOME: home, USERPROFILE: home },
+    })
+  }
+  book.enrichment = { schemaVersion: 1, topics: [], eras: [], rapidFire: [] }
+  expect.soft((await run()).status).toBe(0)
+  book.enrichment.bigOne = { public: 'It took {biggestDay.prompts} prompts', reveal: 'test' }
+  expect.soft((await run()).status).toBe(0)
+  book.stats.cost.unpriced.push('Lapisspark')
+  book.enrichment.title = { text: 'Lapisspark', why: { public: '', reveal: 'test' } }
+  expect.soft((await run()).status).toBe(0)
+  book.enrichment.title.text = 'A new chapter'
+  expect((await run()).stderr).toContain('Could not read Git identities for redaction')
+  book.stats.sessions = book.stats.prompts = book.stats.commits.count = 0
+  expect.soft((await run()).status).toBe(0)
+})
+
+test('build --public --no-cost omits all prices and pricing dates from the HTML', async () => {
+  const book = await syntheticBook()
+  Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17', byModel: { Novaquartz: 45678.91 } })
+  book.stats.cost.bySource.codex = 87654.321
+  book.enrichment!.title = { text: 'Spent ${prompts}', why: { public: 'A new chapter', reveal: 'test' } }
+  book.enrichment!.topics[0].category = 'USD 91357.42'
+  book.enrichment!.topics.push({ category: '2098-03-17', label: 'Seashell', match: [], count: 2 })
+  await writeFile(join(home, 'priced.json'), JSON.stringify(book))
+  const result = cli('--public', '--no-cost', '--yearbook', 'priced.json', '--out', 'free')
+  expect(result.status, result.stderr).toBe(0)
+  const html = await readFile(join(home, 'free/index.html'), 'utf8')
+  for (const term of ['987654.321', '2098-03-17', '45678.91', '87654.321', '91357.42', '$987,654', '$0.01', 'Show cost'])
+    expect.soft(html.includes(term), term).toBe(false)
+  const json = JSON.stringify(await injected('free'))
+  expect(json).not.toMatch(/"cost|usd|asOf|API list prices|\$/i)
+  expect(json).toContain('"fuel"')
+  expect(cli('--help').stdout).toContain('--no-cost')
+  expect(cli('--no-cost', '--yearbook', 'priced.json').stderr).toContain('--no-cost requires --public')
 })

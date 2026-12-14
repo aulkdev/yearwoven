@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { openStory } from './story.js'
 import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
@@ -62,8 +63,7 @@ test('reduced motion renders settled frames', async ({ page }) => {
   expect(await page.evaluate(() => [...document.fonts].map(f => f.status))).toEqual(['loaded', 'loaded'])
 })
 
-test('public mode: no planted string is ever drawn', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+async function recordDrawnText(page: Page) {
   await page.addInitScript(() => {
     const drawn: string[] = []
     Object.assign(window, { drawn })
@@ -74,6 +74,11 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
       draw.apply(this, args)
     }
   })
+}
+
+test('public mode: no planted string is ever drawn', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await recordDrawnText(page)
   const log = () => page.evaluate(() => window.drawn.splice(0).join('\n'))
   await openStory(page, 'planted')
   await walk(page)
@@ -397,6 +402,7 @@ test('transcript note clears the footer by 24 pixels in every layout', async ({ 
   const gaps = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.meta.coverage['claude-code']!.transcriptFrom = '2026-09-01'
     const card = buildStory(book, { mode: 'public', showCost: true, hiddenTopics: [], hiddenProjects: [] }).at(-1)!
     return [[360, 800], [1440, 900], [1080, 1080], [844, 390]].map(([w, h]) => {
@@ -425,6 +431,7 @@ test('the session thread counts up, shimmers and settles to the reduced-motion s
   const result = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer, renderSquare } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.stats.longestSession = { minutes: 1872, prompts: 8, start: '2026-03-10T23:10',
       activity: [1, 0, 3, ...Array(112).fill(0), 4], project: 'paper-kite' }
     const card = buildStory(book, { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true })
@@ -476,6 +483,7 @@ test('Reveal fits cost rows, dollar amounts and the attribution note on small sc
   const rows = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.stats.cost.usd = 26000
     book.stats.projects[0].costEstimated = true
     book.stats.cost.byModel = { 'a-long-model-name-that-may-require-truncation': 21000, middle: 4968, last: 32 }
@@ -532,4 +540,62 @@ test('neutral controls meet AA contrast and progress cycles the month palette', 
   expect([...colors]).toEqual([0, 1, 2, 3, 5, 6, 8, 10].map(i => result.progress[i]))
   expect(new Set(result.progress).size).toBe(12)
   expect(result.progress[12]).toBe(result.progress[0])
+})
+
+test('hosted page stays Public through URL, keyboard, cost changes and image export', async ({ page }) => {
+  const out = test.info().outputPath('site')
+  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--yearbook', 'fixtures/yearbook.synthetic.json', '--out', out])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(pathToFileURL(out + '/index.html').href + '?mode=reveal#reveal')
+  await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'cover')
+  await page.keyboard.press('r')
+  await expect(page.locator('#reveal, #hide, #include, #notice, #filters, #chip')).toHaveCount(0)
+  await page.evaluate(() => { location.hash = 'mode=reveal' })
+  await page.keyboard.press('End')
+  await expect(page.locator('#estimate')).toBeVisible()
+  await page.getByLabel('Show cost').uncheck()
+  await expect(page.locator('#estimate')).toBeHidden()
+  await page.keyboard.press('Home')
+  for (const id of order.slice(1)) {
+    await page.keyboard.press('ArrowRight')
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', id)
+  }
+  await page.getByRole('button', { name: 'Share images' }).click()
+  await expect(page.locator('#mode')).toHaveText('Public')
+  await expect(page.locator('#include')).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download' }).click()
+  expect((await download).suggestedFilename()).toBe('yearwoven-2026-summary.png')
+})
+
+test('hosted --no-cost has no switch or dollar amounts on any card', async ({ page }) => {
+  const out = test.info().outputPath('site')
+  const path = test.info().outputPath('book.json')
+  const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17' })
+  book.enrichment!.title = { text: 'Spent USD{prompts}', why: { public: 'Spent {sessions}USD', reveal: 'test' } }
+  book.enrichment!.topics = [
+    { category: 'API spend USD987654.321', label: 'Seashell', match: [], count: 2 },
+    { category: 'Rates as of March 17, 2098', label: 'Pebble', match: [], count: 1 },
+  ]
+  await writeFile(path, JSON.stringify(book))
+  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--no-cost', '--yearbook', path, '--out', out])
+  const html = await readFile(out + '/index.html', 'utf8')
+  for (const term of ['USD1,668', '1,084USD', 'USD987654.321', 'March 17, 2098'])
+    expect.soft(html.includes(term), term).toBe(false)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await recordDrawnText(page)
+  await page.goto(pathToFileURL(out + '/index.html').href)
+  await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'cover')
+  await expect(page.locator('#cost')).toHaveCount(0)
+  for (const [i, id] of order.entries()) {
+    if (i) await page.keyboard.press('ArrowRight')
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', id)
+    await expect(page.locator('#estimate')).toBeHidden()
+    await expect(page.locator('#caption')).not.toContainText('$')
+  }
+  const drawn = await page.evaluate(() => window.drawn.join('\n'))
+  expect(drawn).toContain('Tokens')
+  expect(drawn).not.toMatch(/\$|API list prices|USD|2098/)
+  expect(drawn).toContain('Other interests')
 })
