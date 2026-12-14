@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { notices, packageOf } from '../../scripts/notices.mjs'
 import { expect, test } from 'vitest'
 import { parseArgs } from '../../src/cli/args.js'
 
@@ -46,10 +47,25 @@ test('documents per-repo Git identity and the automatic Personal mapping', () =>
   expect.soft(readFileSync('ENRICHMENT.md', 'utf8')).not.toMatch(/viewer.*Personal/i)
 })
 
-test('the fflate license ships with the distribution', () => {
-  const license = readFileSync('node_modules/fflate/LICENSE', 'utf8').trim()
-  for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md'])
-    expect(readFileSync(file, 'utf8').includes(license), file).toBe(true)
+test('each distributed file carries the notices for the packages it bundles', () => {
+  const entities = readFileSync('node_modules/entities/LICENSE', 'utf8').trim().split('\n')[0]
+  for (const file of ['dist/cli.mjs', 'dist/viewer.html', 'THIRD_PARTY_NOTICES.md']) {
+    const text = readFileSync(file, 'utf8')
+    expect.soft(text.includes(entities), file).toBe(true)
+    expect.soft(text.includes('Arjun Barrett'), file).toBe(false)
+  }
+  expect(readFileSync('dist/viewer.html', 'utf8')).toContain('SIL Open Font License')
+})
+
+test('notices pick bundled packages and fail on one without a section', () => {
+  expect(packageOf('/r/node_modules/.pnpm/entities@6.0.1/node_modules/entities/dist/esm/decode.js')).toBe('entities')
+  expect(packageOf('C:\\r\\node_modules\\@scope\\pkg\\index.js')).toBe('@scope/pkg')
+  expect(packageOf('/r/src/core/scrub.ts')).toBeUndefined()
+  expect(notices(['/r/src/cli/index.ts'])).toBe('')
+  const text = notices(['/r/node_modules/entities/lib/decode.js', '/r/node_modules/entities/lib/escape.js'])
+  expect(text.match(/^## /gm)).toEqual(['## '])
+  expect(text).toContain('## entities')
+  expect(() => notices(['/r/node_modules/left-pad/index.js'])).toThrow(/no section for left-pad/)
 })
 
 test('AGENT.md explains the ZIP fallback when Git identity lookup fails', () => {
