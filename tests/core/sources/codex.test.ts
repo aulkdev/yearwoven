@@ -190,14 +190,38 @@ it('includes Jan 3 resumption in a December 20 rollout and discovers its cwd', a
   expect(await codexCwds(dir, 2026)).toContain('/old')
 })
 
-it('an empty usage snapshot preserves the cumulative baseline', async () => {
+async function snapshotTokens(readings: Partial<Record<string, number>>[]) {
   const rows = [
     { type: 'session_meta', payload: { id: 'baseline' } },
-    ...[{ input_tokens: 100 }, {}, { input_tokens: 110 }].map(total_token_usage => ({
+    ...readings.map(total_token_usage => ({
       type: 'event_msg', timestamp: '2026-05-03T12:00:00',
       payload: { type: 'token_count', info: { total_token_usage } },
     })),
   ]
   await writeFile(join(dir, 'sessions', '2026', 'baseline.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'))
-  expect((await collect()).raw.days['2026-05-03'].tokens.input).toBe(110)
+  return (await collect()).raw.days['2026-05-03'].tokens
+}
+
+it('an empty usage snapshot preserves the cumulative baseline', async () => {
+  expect((await snapshotTokens([{ input_tokens: 100 }, {}, { input_tokens: 110 }])).input).toBe(110)
+})
+
+it.each([
+  { middle: { output_tokens: 5 }, input: 110, output: 7 },
+  { middle: { output_tokens: 0 }, input: 110, output: 12 },
+  { middle: { input_tokens: 0 }, input: 210, output: 7 },
+])('partial snapshots distinguish omitted counters from zero with $middle', async ({ middle, input, output }) => {
+  const totals = await snapshotTokens([{ input_tokens: 100, output_tokens: 5 }, middle, { input_tokens: 110, output_tokens: 7 }])
+  expect(totals).toMatchObject({ input, output })
+})
+
+it.each([
+  { middle: { input_tokens: 105 }, cacheRead: 30 },
+  { middle: { cached_input_tokens: 30 }, cacheRead: 30 },
+  { middle: { cached_input_tokens: 35 }, cacheRead: 35 },
+])('partial snapshots preserve the input split with $middle', async ({ middle, cacheRead }) => {
+  const totals = await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 }, middle, { input_tokens: 110, output_tokens: 7 },
+  ])
+  expect(totals).toMatchObject({ input: 110 - cacheRead, cacheRead, output: 7 })
 })

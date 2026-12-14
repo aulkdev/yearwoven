@@ -160,3 +160,14 @@ test('digest merges limit transcript metadata to dates, sources and stat keys', 
   expect(combined.available).toContain('toolCalls')
   expect(JSON.stringify(combined)).not.toContain('private')
 })
+
+test('era guidance distinguishes prompt months from exact transcript coverage without samples', async () => {
+  const date = '2026-03-01'
+  const digest = await buildDigest(events({ kind: 'assistant', source: 'claude-code', sessionKey: 's',
+    ts: Date.parse(date + 'T12:00:00') }), 7,
+    { coverage: { 'claude-code': { from: date, to: date, transcriptFrom: date } } })
+  expect(digest.samples).toEqual([])
+  expect(digest.transcripts?.ranges['claude-code']).toEqual([date, date])
+  const guidance = readFileSync('ENRICHMENT.md', 'utf8').split('\n').find(line => line.includes('chronological `eras`'))
+  expect(guidance).toMatch(/prompt samples.*month.*transcript dates.*coverage.*month boundaries/i)
+})

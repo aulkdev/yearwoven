@@ -290,3 +290,29 @@ it.each([undefined, {}, { service_tier: 'standard' }])(
     expect.soft(raw.models[message.model]).toMatchObject({ input: 42, messages: 2 })
     expect(raw.days['2026-05-01'].tokens.input).toBe(42)
   })
+
+it('excludes the billed date from cache when chunks cross midnight', async () => {
+  await rm(join(dir, 'projects/sample'), { recursive: true })
+  await rm(join(dir, 'history.jsonl'))
+  const row = { type: 'assistant', sessionId: 'split', message: { id: 'm', model: 'm' } }
+  await writeFile(join(dir, 'projects/split.jsonl'), [
+    { ...row, timestamp: '2026-05-01T23:59:59' },
+    { ...row, timestamp: '2026-05-02T00:00:01', message: { ...row.message, usage: { input_tokens: 42 } } },
+  ].map(r => JSON.stringify(r)).join('\n'))
+  await writeFile(join(dir, 'stats-cache.json'), JSON.stringify({
+    dailyModelTokens: [{ date: '2026-05-02', tokensByModel: { m: 42 } }],
+  }))
+  const { raw } = await collect()
+  expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+  expect(raw.days['2026-05-01'].tokens.input).toBe(42)
+  expect(raw.coverage['claude-code']).toEqual({ from: '2026-05-01', to: '2026-05-02', transcriptFrom: '2026-05-01' })
+})
+
+it('an unbilled first event keeps the session project separate from the stretch', async () => {
+  await writeFile(join(dir, 'projects/resume.jsonl'), [
+    { type: 'assistant', cwd: '/u/apple', timestamp: '2026-06-01T09:00:00', message: { id: 'm' } },
+    ...['17:00', '17:15'].map(time => ({ type: 'user', cwd: '/u/pear', timestamp: '2026-06-01T' + time, message: { content: 'Continue' } })),
+  ].map(row => JSON.stringify({ ...row, sessionId: 'resume' })).join('\n'))
+  const { raw } = await collect()
+  expect(raw.sessions[raw.projects.apple.sessions[0]]).toMatchObject({ project: 'apple', stretchProject: 'pear' })
+})

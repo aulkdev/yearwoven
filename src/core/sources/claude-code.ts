@@ -226,6 +226,8 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
       if (!message || message.model === '<synthetic>') continue
       for (const event of assistantEvents(base, message, messages, pending, tools)) {
         observe(event.ts)
+        // A later billed chunk also covers its own date for cache exclusion.
+        if (event.ts !== ts) observe(ts)
         yield event
       }
     } else {

@@ -15,7 +15,7 @@ const source = 'codex'
 const interactiveClients = new Set(['codex-tui', 'codex_cli_rs', 'codex_vscode'])
 const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v)
 const name = (v: unknown) => typeof v === 'string' && v.length ? v : undefined
-const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
+const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
 
 async function* transcripts(dir: string): AsyncGenerator<string> {
   const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
@@ -94,16 +94,25 @@ function userText(payload: Row): string | undefined {
 
 const injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i
 
-function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): Tokens | undefined {
+type Baseline = Tokens & { pendingCache?: number }
+
+function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): Tokens | undefined {
   if (!isRow(info) || !isRow(info.total_token_usage)) return
   const usage = info.total_token_usage
-  // An absent reading is not a reset. Explicit zero counters still count.
-  if (![usage.input_tokens, usage.cached_input_tokens, usage.output_tokens]
-    .some(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) return
-  const input = count(usage.input_tokens)
-  const cacheRead = Math.min(input, count(usage.cached_input_tokens))
-  const total = { input: input - cacheRead, cacheRead, output: count(usage.output_tokens), cacheWrite: 0 }
   const prev = totals.get(key)
+  const input = count(usage.input_tokens)
+  const cached = count(usage.cached_input_tokens)
+  const output = count(usage.output_tokens)
+  if (input === undefined && cached === undefined && output === undefined) return
+  // Cached input is a subset of gross input. Wait for a gross reading
+  // before splitting it, or a cache-only increase looks like an input reset.
+  const total: Baseline = { input: prev?.input ?? 0, cacheRead: prev?.cacheRead ?? 0,
+    output: output ?? prev?.output ?? 0, cacheWrite: 0 }
+  if (input === undefined) total.pendingCache = cached ?? prev?.pendingCache
+  else {
+    total.cacheRead = Math.min(input, cached ?? prev?.pendingCache ?? total.cacheRead)
+    total.input = input - total.cacheRead
+  }
   const delta = {
     input: total.input - (prev?.input ?? 0),
     cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
@@ -118,7 +127,7 @@ function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): To
 }
 
 async function* fileEvents(
-  path: string, home: string, opts: SourceOpts, totals: Map<string, Tokens>,
+  path: string, home: string, opts: SourceOpts, totals: Map<string, Baseline>,
 ): AsyncGenerator<ActivityEvent> {
   let sessionKey: string | undefined
   let cwd: string | undefined
@@ -188,7 +197,7 @@ async function* fileEvents(
 
 export async function* codexEvents(codexDir: string, opts: SourceOpts): AsyncGenerator<ActivityEvent> {
   const home = basename(codexDir) === '.codex' ? dirname(codexDir) : homedir()
-  const totals = new Map<string, Tokens>()
+  const totals = new Map<string, Baseline>()
   let files = 0
   let first = Infinity
   let last = -Infinity

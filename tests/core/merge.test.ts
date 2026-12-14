@@ -737,3 +737,68 @@ test.each(['pear', undefined])('the dial keeps the winning recording’s project
   for (const raw of [mergeRaw(left, right), mergeRaw(right, left)])
     expect(derive(raw, defaultPricing).longestSession.project).toBe(project)
 })
+
+test('legacy cache sessions normalize before dedupe and keep distinct usage additive', () => {
+  function cached(machine: string, input: number, dailyTotal: boolean, calls = 0) {
+    const b = builder()
+    const base = { source: 'claude-code', sessionKey: 'cache:2026-05-02', ts: Date.UTC(2026, 4, 2, 12), dailyTotal } as const
+    b.add({ ...base, kind: 'assistant', model: 'm', tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 } })
+    for (let i = 0; i < calls; i++) b.add({ ...base, kind: 'tool', tool: 'other' })
+    b.setCoverage(base.source, { from: '2026-05-02', to: '2026-05-02' })
+    return parseStatsFile({ ...createStatsFile(b.result(), 'test', [machine]), machine })
+  }
+  const old = cached('a', 45, false), current = cached('b', 45, true)
+  for (const files of [[old, current], [current, old], [old]]) {
+    const raw = mergeStatsFiles(files)
+    expect.soft(raw.models.m).toMatchObject({ input: 45, messages: 0 })
+    expect.soft(raw).toEqual(current.raw)
+    expect.soft(derive(raw, defaultPricing).agentRuns).toBe(0)
+  }
+  const distinct = mergeStatsFiles([old, cached('c', 55, false, 2)])
+  expect(distinct.days['2026-05-02']).toMatchObject({ assistant: 0, sessions: [], tools: 2, tokens: { input: 100 } })
+  expect(distinct.warnings).toEqual([])
+  expect(old.raw.models.m.messages).toBe(1)
+})
+
+test('synced histories retain a unique stretch project upgrade in either order', () => {
+  const b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', project: 'pear' } as const
+  b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 9), project: 'apple' })
+  for (const minute of [0, 15]) b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 17, minute) })
+  b.add({ ...event, kind: 'assistant', model: 'm', ts: Date.UTC(2026, 5, 1, 17, 16),
+    tokens: { input: 42, output: 0, cacheRead: 0, cacheWrite: 0 } })
+  const current = parseStatsFile({ ...createStatsFile(b.result(), 'test', ['b']), machine: 'b' })
+  const legacy = structuredClone(current)
+  delete legacy.raw.sessions.s.stretchProject
+  const old = parseStatsFile({ ...legacy, machine: 'a', machines: ['a'] })
+  const unknown = structuredClone(current)
+  unknown.raw.sessions.s.stretchProject = null
+  for (const richer of [current, unknown]) {
+    for (const files of [[old, richer], [richer, old]]) {
+      const raw = mergeStatsFiles(files)
+      expect.soft(raw.days['2026-06-01'].prompts).toBe(3)
+      expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+      expect.soft(raw.warnings).toEqual([])
+      expect.soft(derive(raw, defaultPricing).longestSession.project).toBe(richer.raw.sessions.s.stretchProject ?? undefined)
+    }
+  }
+  expect(mergeStatsFiles([current, unknown]).overlap).toBe(true)
+  expect(mergeStatsFiles([old, current, unknown]).days['2026-06-01'].prompts).toBe(9)
+  const priced = structuredClone(current)
+  priced.raw.models.m.cacheWrite1h = 0
+  expect(mergeStatsFiles([old, current, priced])).toEqual(priced.raw)
+})
+
+test('a shorter recording cannot break a three-way dial tie in any order', () => {
+  function trace(project: string, minutes: number[]) {
+    const b = builder()
+    for (const minute of minutes)
+      b.add({ source: 'claude-code', sessionKey: 's', project, kind: 'prompt', ts: start + minute * 60000 })
+    return parseStatsFile({ ...createStatsFile(b.result(), 'test', [project]), machine: project })
+  }
+  const a = trace('apple', [0, 15]), b = trace('pear', [0, 15]), c = trace('plum', [0, 1, 2])
+  for (const files of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+    const dial = derive(mergeStatsFiles(files), defaultPricing).longestSession
+    expect.soft(dial, files.map(f => f.machine).join()).toMatchObject({ minutes: 15, prompts: 2, activity: [1, 1], project: 'apple' })
+  }
+})

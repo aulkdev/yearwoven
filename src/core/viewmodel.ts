@@ -125,7 +125,13 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     : fallbackTitle(s)
   const fingerprint = { year: meta.year, daily: s.daily, months: s.months }
 
-  add('cover', { year, sessions }, { ...fingerprint, sessions: s.sessions })
+  const usageOnly = !s.prompts && !s.sessions
+  const toolLabel = usageOnly && !s.agentRuns ? 'Cached tool calls' : 'Tool calls'
+  const usage = s.agentRuns ? number(s.agentRuns) + (s.agentRuns === 1 ? ' agent run' : ' agent runs')
+    : s.tokens.total ? copy.tokens(s.tokens.total) + ' from cached totals'
+    : s.toolCalls ? number(s.toolCalls) + (s.toolCalls === 1 ? ' cached tool call' : ' cached tool calls')
+    : copy.commits(s.commits.count)
+  add('cover', { year, ...(usageOnly ? { usage } : { sessions }) }, { ...fingerprint, sessions: s.sessions })
   if (s.activeDays) {
     const { from, to } = s.longestStreak
     add('showingUp', { days, streak, ...hours }, {
@@ -241,7 +247,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     const { sessions, share, prompts } = s.bySource[source]
     return { source, sessions, share, prompts }
   })
-  if (sources.length || models.length)
+  if (s.prompts && (sources.length || models.length))
     add('crew', {}, { sources, models })
   const families = ranked(crewModels(s, false, visible).flatMap(m =>
     m.messages ? [{ label: m.name, value: m.messages }] : []))
@@ -296,21 +302,25 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     .map(({ id, name, tier, value }) => ({ id, name, tier, value }))
   if (badges.length) add('badges', {}, { badges }, badges.some(b => ['longHaul', 'toolbox'].includes(b.id)))
   const titleGuarded: string[] = []
-  add('title', {
+  if (s.hours.some(Boolean)) add('title', {
     title: title(titleGuarded),
     why: tierLine(titleGuarded, 'why', e?.title?.why, copy.why(s)),
     ...(e?.title?.emoji && { emoji: untrusted(titleGuarded, 'emoji', e.title.emoji, copy.emoji) }),
   }, { hours: s.hours, daily: s.daily }, false, titleGuarded)
-  const panels = [
+  const panels = usageOnly ? [
+    ...(s.agentRuns ? [['Agent runs', number(s.agentRuns)]] : []),
+    ...(s.toolCalls ? [[toolLabel, number(s.toolCalls)]] : []),
+    ...(s.commits.count ? [['Commits', number(s.commits.count)]] : []),
+  ] : [
     ['Active days', number(s.activeDays)], ['Longest streak', number(s.longestStreak.days) + (s.longestStreak.days === 1 ? ' day' : ' days')],
     full && s.activeHours ? ['Active hours', s.activeHours < .5 ? '< 1' : '≈ ' + number(Math.round(s.activeHours))] : ['Sessions', number(s.sessions)],
     families.length ? ['Top model', families[0].label] : ['Prompts', number(s.prompts)],
     groups[0].rows.length ? ['Top month', groups[0].rows[0].label] : ['Commits', number(s.commits.count)],
     ...(moves.length ? [['Top move', moves[0].label]] : []),
     ['Badges', number(badges.length)],
-    ...(s.tokens.total ? [['Tokens', number(s.tokens.total)]] : []),
-    ...(cost ? [['API list prices', '≈ ' + copy.price(s.cost.usd)]] : []),
   ]
+  if (s.tokens.total) panels.push(['Tokens', number(s.tokens.total)])
+  if (cost) panels.push(['API list prices', '≈ ' + copy.price(s.cost.usd)])
   const textures: Record<string, number[]> = {
     'Active days': s.daily,
     'Longest streak': [s.longestStreak.days],
@@ -322,11 +332,13 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     Commits: [s.commits.count],
     'Top move': moves.map(row => row.value),
     Badges: [badges.length],
+    'Agent runs': [s.agentRuns],
+    [toolLabel]: [s.toolCalls],
     Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
     ...(cost && { 'API list prices': Object.values(s.cost.bySource) }),
   }
   const summaryGuarded: string[] = []
-  add('summary', { year, title: title(summaryGuarded), days, streak, sessions, ...hours, ...price }, {
+  add('summary', { year, title: title(summaryGuarded), ...(usageOnly ? { usage } : { days, streak, sessions }), ...hours, ...price }, {
     ...fingerprint, panels, textures, sunHour: s.peakHours[0], activeDays: s.activeDays, sessions: s.sessions, prompts: s.prompts,
     ...(cost && { costUsd: s.cost.usd }),
   }, full, summaryGuarded)

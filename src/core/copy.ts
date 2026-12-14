@@ -13,6 +13,7 @@ const titles = [
 ]
 
 export function fallbackTitle(s: Stats) {
+  if (!s.hours.some(Boolean)) return 'Year in numbers'
   const hour = s.peakHours[0]
   const row = hour < 5 ? 0 : hour < 9 ? 1 : hour < 18 ? 2 : 3
   const col = s.activeDays < 60 ? 0 : s.activeDays < 150 ? 1 : 2

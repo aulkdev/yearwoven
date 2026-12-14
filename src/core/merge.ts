@@ -65,6 +65,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
   // Compare only fields kept together. The merged prompts maximum can
   // come from another machine and would make the choice order-dependent.
   const recorded = (s: SessionAgg) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1
+  const tracePrompts = (s: SessionAgg) => s.stretchPrompts ?? s.legacyPrompts ?? s.prompts
   const [trace] = [a, b].sort((x, y) => {
     const left = stretchMinutes(x), right = stretchMinutes(y)
     return Number(y.prompts > 0) - Number(x.prompts > 0) ||
@@ -73,7 +74,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
       (right ?? -1) - (left ?? -1) || y.minutes - x.minutes ||
       recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
       String(x.activity).localeCompare(String(y.activity)) ||
-      (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts) ||
+      tracePrompts(y) - tracePrompts(x) ||
       (stretchProject(x) ?? '').localeCompare(stretchProject(y) ?? '')
   })
   const historyOnly = a.historyOnly && b.historyOnly
@@ -162,6 +163,28 @@ export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
   return mergeStatsWithMachines(files).raw
 }
 
+// Older collectors emitted one synthetic assistant per cached model and day.
+// Match the reserved Claude key and its day, leaving observed sessions intact.
+function normalizeCache(file: StatsInput): StatsInput {
+  let raw: RawAggregates | undefined
+  for (const [key, session] of Object.entries(file.raw.sessions)) {
+    if (session.source !== 'claude-code' || session.prompts || !/^cache:\d{4}-\d{2}-\d{2}$/.test(key)) continue
+    const date = key.slice(6)
+    if (!file.raw.days[date]?.sessions.includes(key)) continue
+    raw ??= structuredClone(file.raw)
+    const day = raw.days[date]
+    delete raw.sessions[key]
+    day.sessions = day.sessions.filter(id => id !== key)
+    const models = day.usageBySource?.['claude-code']?.unlinkedByModel ?? {}
+    for (const name of Object.keys(models)) {
+      if (day.assistant > 0) day.assistant--
+      const model = raw.models[name]
+      if (model?.messages > 0) model.messages--
+    }
+  }
+  return raw ? { ...file, raw } : file
+}
+
 // Sort object keys recursively, preserving array order and arbitrary labels.
 function canonicalContent(raw: RawAggregates, legacy?: Set<object>) {
   return JSON.stringify(raw, (_, value: unknown) => {
@@ -193,10 +216,36 @@ function legacyContent(raw: RawAggregates, content: string) {
 
 const machineIds = (file: StatsInput) => file.machines ?? [file.machine]
 
+// A missing override may be an older save. An explicit null is a known
+// unlabelled stretch and cannot be replaced by a conflicting project.
+function historyVersion(raw: RawAggregates, content: string) {
+  const labels = new Map<string, string | null>()
+  let base = raw
+  for (const [id, session] of Object.entries(raw.sessions)) {
+    if (session.stretchProject === undefined) continue
+    if (base === raw) base = { ...raw, sessions: { ...raw.sessions } }
+    labels.set(id, session.stretchProject)
+    base.sessions[id] = { ...session }
+    delete base.sessions[id].stretchProject
+  }
+  const priced = labels.size ? canonicalContent(base) : content
+  const legacy = legacyContent(base, priced)
+  return { content, legacy, priced, labels }
+}
+
+type Version = ReturnType<typeof historyVersion>
+
+function includesVersion(candidate: Version, older: Version) {
+  if (older.priced !== older.legacy && candidate.priced !== older.priced) return false
+  for (const [id, label] of older.labels)
+    if (candidate.labels.get(id) !== label) return false
+  return true
+}
+
 function uniqueHistories(files: readonly StatsInput[]) {
   if (files.length === 1) return files
   const exact = new Map<string, StatsInput[]>()
-  const upgrades = new Map<string, string | null>()
+  const versions = new Map<string, Version[]>()
   for (const file of files) {
     const content = canonicalContent(file.raw)
     const copies = exact.get(content)
@@ -205,17 +254,23 @@ function uniqueHistories(files: readonly StatsInput[]) {
       continue
     }
     exact.set(content, [file])
-    const legacy = legacyContent(file.raw, content)
-    // Conflicting detailed histories cannot unambiguously replace a legacy copy.
-    if (legacy !== content) upgrades.set(legacy, upgrades.has(legacy) ? null : content)
+    const version = historyVersion(file.raw, content)
+    const group = versions.get(version.legacy) ?? []
+    group.push(version)
+    versions.set(version.legacy, group)
   }
 
   const histories = new Map<string, StatsInput[]>()
-  for (const [content, copies] of exact) {
-    const id = upgrades.get(content) ?? content
-    const group = histories.get(id) ?? []
-    group.push(...copies)
-    histories.set(id, group)
+  for (const group of versions.values()) {
+    // Only collapse into a unique richest copy. Conflicting histories stay additive.
+    const richest = group.filter(v => !group.some(other => other !== v && includesVersion(other, v)))
+    for (const version of group) {
+      const matches = richest.filter(v => includesVersion(v, version))
+      const id = matches.length === 1 ? matches[0].content : version.content
+      const copies = histories.get(id) ?? []
+      copies.push(...exact.get(version.content)!)
+      histories.set(id, copies)
+    }
   }
 
   // Every copy of a history may require the same machine, even when the
@@ -243,7 +298,7 @@ function uniqueHistories(files: readonly StatsInput[]) {
 
 export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (!files.length) throw new Error('Expected at least one stats file')
-  const unique = uniqueHistories(files)
+  const unique = uniqueHistories(files.map(normalizeCache))
   const machines = [...new Set(unique.flatMap(machineIds))].sort()
   const raws = unique.map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),

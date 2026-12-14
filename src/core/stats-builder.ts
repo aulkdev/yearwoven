@@ -113,7 +113,6 @@ export class StatsBuilder {
     const session: SessionAgg = raw.sessions[sessionKey] ??= { source, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 }
     session.first = Math.min(session.first, ts)
     session.last = Math.max(session.last, ts)
-    if (e.project !== undefined) session.project ??= e.project
     let times = this.times.get(sessionKey)
     if (!times) this.times.set(sessionKey, times = [])
     times.push({ ts, project: e.project })
@@ -176,9 +175,12 @@ export class StatsBuilder {
     for (const day of Object.values(this.raw.days)) day.minutes = 0
     for (const [key, events] of this.times) {
       const session = this.raw.sessions[key]
+      // An assistant can arrive late while waiting for a billed chunk.
+      events.sort((a, b) => a.ts - b.ts)
+      const firstProject = events.find(e => e.project !== undefined)?.project
+      if (firstProject !== undefined) session.project = firstProject
       const prompts = this.promptTimes.get(key)
       if (!prompts) continue
-      events.sort((a, b) => a.ts - b.ts)
       const times = events.map(e => e.ts)
       prompts.sort((a, b) => a - b)
       const { start, elapsed, count } = longestStretch(session.historyOnly ? prompts : times, prompts)
