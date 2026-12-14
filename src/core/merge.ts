@@ -23,7 +23,7 @@ function sumCounts<K extends string>(a: Record<K, number>, b: Record<K, number>)
 }
 
 function sumTokens(a: Tokens, b: Tokens): Tokens {
-  const result = { ...a }
+  const result = structuredClone(a)
   addTokens(result, b)
   return result
 }
@@ -152,22 +152,91 @@ function mergeCoverage(a: Coverage, b: Coverage): Coverage {
   return result
 }
 
-export function machineIds(files: readonly Pick<StatsFile, 'machine' | 'machines'>[]) {
-  return [...new Set(files.flatMap(f => f.machines ?? [f.machine]))].sort()
-}
-
 export const overlapNote = 'Overlapping sessions. Some totals may be doubled.'
 
-export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine'>[]): RawAggregates {
+type StatsInput = Pick<StatsFile, 'raw' | 'machine' | 'machines'>
+
+export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
+  return mergeStatsWithMachines(files).raw
+}
+
+// A project, tool or model can itself be named "longContext" or "cacheWrite1h".
+// Strip pricing detail only on token records produced by the collector.
+function legacyContent(raw: RawAggregates, content: string) {
+  const detailed = new Set<object>()
+  function include(t: Tokens) {
+    if (t.longContext !== undefined || t.cacheWrite1h !== undefined) detailed.add(t)
+  }
+  Object.values(raw.models).forEach(include)
+  for (const models of Object.values(raw.tokensBySource)) Object.values(models).forEach(include)
+  for (const project of Object.values(raw.projects)) Object.values(project.tokensByModel).forEach(include)
+  for (const day of Object.values(raw.days)) {
+    include(day.tokens)
+    for (const pool of [day, ...Object.values(day.usageBySource ?? {})])
+      Object.values(pool.unlinkedByModel ?? {}).forEach(include)
+  }
+  if (!detailed.size) return content
+  return JSON.stringify(raw, function (this: object, key, value: unknown) {
+    if ((key === 'longContext' || key === 'cacheWrite1h') && detailed.has(this)) return undefined
+    return value
+  })
+}
+
+const machineIds = (file: StatsInput) => file.machines ?? [file.machine]
+
+function uniqueHistories(files: readonly StatsInput[]) {
+  if (files.length === 1) return files
+  const exact = new Map<string, StatsInput[]>()
+  const upgrades = new Map<string, string | null>()
+  for (const file of files) {
+    const content = JSON.stringify(file.raw)
+    const copies = exact.get(content)
+    if (copies) {
+      copies.push(file)
+      continue
+    }
+    exact.set(content, [file])
+    const legacy = legacyContent(file.raw, content)
+    // Conflicting detailed histories cannot unambiguously replace a legacy copy.
+    if (legacy !== content) upgrades.set(legacy, upgrades.has(legacy) ? null : content)
+  }
+
+  const histories = new Map<string, StatsInput[]>()
+  for (const [content, copies] of exact) {
+    const id = upgrades.get(content) ?? content
+    const group = histories.get(id) ?? []
+    group.push(...copies)
+    histories.set(id, group)
+  }
+
+  // Every copy of a history may require the same machine, even when the
+  // copies came from different merges. Prefer those IDs before breaking ties.
+  const required = new Set<string>()
+  for (const [first, ...copies] of histories.values()) {
+    const common = new Set(machineIds(first))
+    for (const copy of copies) {
+      if (!common.size) break
+      const ids = new Set(machineIds(copy))
+      for (const id of common) if (!ids.has(id)) common.delete(id)
+    }
+    for (const id of common) required.add(id)
+  }
+  const extra = (file: StatsInput) => machineIds(file).filter(id => !required.has(id)).length
+  const key = (file: StatsInput) => JSON.stringify([[...machineIds(file)].sort(), file.machine])
+  return Array.from(histories, ([id, group]) => {
+    const owner = group.reduce((a, b) => {
+      const difference = extra(a) - extra(b)
+      return difference < 0 || difference === 0 && key(a) <= key(b) ? a : b
+    })
+    return { ...owner, raw: exact.get(id)![0].raw }
+  })
+}
+
+export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (!files.length) throw new Error('Expected at least one stats file')
-  const seen = new Set<string>()
-  const raws = files.filter(({ raw }) => {
-    if (files.length === 1) return true
-    const content = JSON.stringify(raw)
-    if (seen.has(content)) return false
-    seen.add(content)
-    return true
-  }).map(({ raw, machine }) => ({
+  const unique = uniqueHistories(files)
+  const machines = [...new Set(unique.flatMap(machineIds))].sort()
+  const raws = unique.map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),
   }))
   const collisions = new Set<string>()
@@ -199,7 +268,7 @@ export function mergeStatsFiles(files: readonly Pick<StatsFile, 'raw' | 'machine
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)
   if (raws.some(raw => raw.timeZone !== merged.timeZone))
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`)
-  return merged
+  return { raw: merged, machines }
 }
 
 export function mergeRaw(a: RawAggregates, b: RawAggregates): RawAggregates {

@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
+import { BlockList, isIP } from 'node:net'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
@@ -23,11 +24,11 @@ async function sendFile(root: string, url: string, head: boolean, res: ServerRes
   try {
     // Check decoded segments before any URL or filesystem normalization.
     const path = decodeURIComponent(url.split('?')[0])
-    if (!path.startsWith('/') || path.startsWith('//') || /[\\:\0]/.test(path) || path.split('/').includes('..'))
+    if (!path.startsWith('/') || path.startsWith('//') || /[\\:\0]/.test(path) || path.split('/').some(part => part.startsWith('.')))
       return missing()
     const file = await realpath(join(root, path === '/' ? 'index.html' : path.slice(1)))
     const local = relative(root, file)
-    if (local === '..' || local.startsWith('..' + sep) || isAbsolute(local)) return missing()
+    if (isAbsolute(local) || local.split(sep).some(part => part.startsWith('.'))) return missing()
     const info = await stat(file)
     if (!info.isFile()) return missing()
     res.writeHead(200, {
@@ -82,17 +83,28 @@ function openBrowser(url: string) {
   }
 }
 
+// BlockList also matches IPv4-mapped IPv6 addresses against IPv4 subnets.
+const loopbackAddresses = new BlockList()
+loopbackAddresses.addSubnet('127.0.0.0', 8)
+loopbackAddresses.addAddress('::1', 'ipv6')
+
+export function isLoopback(host: string) {
+  const family = isIP(host)
+  return host === 'localhost' || (family !== 0 && loopbackAddresses.check(host, family === 6 ? 'ipv6' : 'ipv4'))
+}
+
 export async function openStory(out: string, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested)
   process.once('SIGINT', () => {
     server.close()
     server.closeAllConnections()
   })
-  const network = address === '0.0.0.0' || address === '::'
-  const name = network ? 'localhost' : address.includes(':') ? `[${address}]` : address
+  const loopback = isLoopback(address)
+  const wildcard = address === '0.0.0.0' || address === '::'
+  const name = wildcard ? 'localhost' : address.includes(':') ? `[${address}]` : address
   const url = `http://${name}:${port}`
   console.log(url)
   console.error(`Viewer running (PID ${process.pid}). Stop it with: kill ${process.pid}`)
-  if (network) console.error('The folder is reachable on your network.')
-  if (network || address.startsWith('127.') || address === '::1') openBrowser(url)
+  if (!loopback) console.error('The folder is reachable on your network.')
+  if (wildcard || loopback) openBrowser(url)
 }

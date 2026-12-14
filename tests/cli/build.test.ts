@@ -2,15 +2,18 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmod, stat, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
-import { tmpdir } from 'node:os'
+import { createServer } from 'node:net'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
-import { serve } from '../../src/cli/serve.js'
+import { isLoopback, serve } from '../../src/cli/serve.js'
+import { copy } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
+import { buildViewModel } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 
 let home: string
@@ -79,6 +82,39 @@ test('build defaults to the matching collect file and announces it', async () =>
   expect((await injected('default')).meta.year).toBe(year)
 })
 
+test('build explains how to collect missing stats', () => {
+  for (const args of [['--year', '1999'], ['--stats', 'missing.json']]) {
+    const result = cli(...args)
+    expect(result.status).toBe(1)
+    if (args[0] === '--year') {
+      expect(result.stderr).toContain('run yearwoven collect --year 1999 first')
+    } else {
+      expect(result.stderr).toContain('Check the --stats path')
+      expect(result.stderr).toContain('run yearwoven collect --out')
+    }
+    expect(result.stderr).toContain(args[1])
+    expect(result.stderr).not.toContain('ENOENT')
+  }
+})
+
+test('build rejects help tokens in a required value position', () => {
+  for (const flag of ['-h', '--help']) {
+    const result = cli('--out', flag)
+    expect(result.status).toBe(2)
+    expect(result.stderr).toContain('Missing value for --out')
+    expect(result.stdout).toBe('')
+  }
+})
+
+test('screenshots explains how to install missing pngquant', () => {
+  const result = spawnSync(process.execPath, ['scripts/screenshots.mjs'], {
+    encoding: 'utf8', env: { ...process.env, PATH: home, HOME: home, USERPROFILE: home },
+  })
+  expect(result.status).toBe(1)
+  expect(result.stderr).toMatch(/install pngquant/i)
+  expect(result.stderr).not.toContain('ENOENT')
+})
+
 test('bad input does not print private JSON or write a story', async () => {
   await writeFile(join(home, 'bad.json'), 'private-data')
   for (const flag of ['--stats', '--yearbook']) {
@@ -133,6 +169,71 @@ test('bare invocation collects, serves despite a missing opener, and stops on Ct
   }
 })
 
+test.each([
+  ['127.0.0.0', true], ['127.42.0.1', true], ['127.255.255.255', true],
+  ['::1', true], ['localhost', true],
+  ['::ffff:127.0.0.1', true], ['::ffff:7f2a:1', true], ['::ffff:192.0.2.1', false],
+  ['127.example.com', false], ['128.0.0.0', false], ['192.168.1.2', false],
+  ['100.64.0.1', false], ['::', false], ['::ffff:0.0.0.0', false], ['0.0.0.0', false],
+] as const)('isLoopback(%s) returns %s', (host, expected) => {
+  expect(isLoopback(host)).toBe(expected)
+})
+
+async function supportsBind(host: string) {
+  const probe = createServer()
+  try {
+    probe.listen(0, host)
+    await once(probe, 'listening')
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EAFNOSUPPORT' || code === 'EPROTONOSUPPORT' || code === 'EADDRNOTAVAIL') return false
+    throw error
+  } finally {
+    probe.close()
+  }
+}
+
+test.for([
+  ['::', true], ['0.0.0.0', true], ['::ffff:0.0.0.0', true],
+  ['::ffff:127.0.0.1', false], ['::1', false], ['127.0.0.1', false], ['localhost', false],
+] as const)('build --open --host %s sets network warning to %s', async ([host, expected], { skip }) => {
+  if (host.includes(':') && !await supportsBind(host)) return skip('IPv6 bind unavailable')
+  await checkNetworkWarning(host, expected)
+})
+
+test('build --open sets network warning for a non-internal interface', async ({ skip }) => {
+  const lan = Object.values(networkInterfaces()).flat().find(info => info?.family === 'IPv4' && !info.internal)
+  if (!lan) return skip('No non-internal IPv4 interface')
+  // Spawn errors can include the host in their arguments. Keep CI diagnostics private.
+  try {
+    await checkNetworkWarning(lan.address, true)
+  } catch {
+    throw new Error('Viewer failed to start or warn for a non-internal interface')
+  }
+})
+
+async function checkNetworkWarning(host: string, expected: boolean) {
+  const child = spawn(process.execPath, [
+    'bin/cli.mjs', 'build', '--yearbook', resolve('fixtures/yearbook.synthetic.json'),
+    '--out', 'preview', '--open', '--host', host,
+  ], { cwd: home, env: { ...process.env, HOME: home, USERPROFILE: home, PATH: home }, timeout: 4000 })
+  let stderr = ''
+  child.stderr.on('data', data => { stderr += data })
+  const closed = once(child, 'close')
+  try {
+    await Promise.race([
+      once(child.stdout, 'data'),
+      closed.then(() => { throw new Error('Viewer failed to start') }),
+    ])
+  } finally {
+    child.kill('SIGINT')
+    await closed
+  }
+  expect(stderr.includes('Viewer running')).toBe(true)
+  expect(stderr.includes('reachable on your network')).toBe(expected)
+}
+
 test('server binds the requested host and serves index.html; 404 elsewhere; no directory listing', async ({ onTestFinished }) => {
   const root = join(home, 'public')
   await mkdir(join(root, 'assets'), { recursive: true })
@@ -177,12 +278,51 @@ test('server binds the requested host and serves index.html; 404 elsewhere; no d
   }
 })
 
+test('server hides dotfiles and hidden directories', async ({ onTestFinished }) => {
+  const root = join(home, 'site')
+  await mkdir(join(root, '.hidden'), { recursive: true })
+  await writeFile(join(root, '.env'), 'private')
+  await writeFile(join(root, '.hidden/data.json'), '{}')
+  await symlink(join(root, '.hidden'), join(root, 'alias'), 'junction')
+  const { server, port } = await serve(root, '127.0.0.1', 0)
+  onTestFinished(() => { server.close() })
+  for (const path of ['/.env', '/%2eenv', '/.hidden/data.json', '/alias/data.json']) {
+    const response = await fetch('http://127.0.0.1:' + port + path)
+    expect.soft(response.status, path).toBe(404)
+  }
+})
+
+test('build preserves existing custom output directory permissions', async () => {
+  if (process.platform === 'win32') return
+  const yearbook = resolve('fixtures/yearbook.synthetic.json')
+  await mkdir(join(home, 'shared'))
+  for (const out of ['.', 'shared']) {
+    const root = join(home, out)
+    await chmod(root, 0o750)
+    expect(cli('--yearbook', yearbook, '--out', out).status).toBe(0)
+    expect.soft((await stat(root)).mode & 0o777, out).toBe(0o750)
+  }
+  expect(cli('--yearbook', yearbook, '--out', 'new').status).toBe(0)
+  expect((await stat(join(home, 'new'))).mode & 0o777).toBe(0o700)
+})
+
+test('build preserves an existing destination after a missing component and ..', async () => {
+  if (process.platform === 'win32') return
+  const root = join(home, 'shared-site')
+  await mkdir(root)
+  await chmod(root, 0o750)
+  const result = cli('--yearbook', resolve('fixtures/yearbook.synthetic.json'), '--out', 'temp/../shared-site')
+  expect(result.status).toBe(0)
+  expect((await stat(root)).mode & 0o777).toBe(0o750)
+  expect((await injected('shared-site')).kind).toBe('yearwoven.yearbook')
+})
+
 test('private builds and stats replace permissive files', async () => {
   if (process.platform === 'win32') return
-  const root = join(home, 'permissive')
+  const root = join(home, 'permissive', 'yearwoven-out')
   const index = join(root, 'index.html')
   const path = join(home, 'permissive.json')
-  await mkdir(root)
+  await mkdir(root, { recursive: true })
   await chmod(root, 0o755)
   for (const file of [index, path]) {
     await writeFile(file, '')
@@ -219,4 +359,59 @@ test('server helper defaults to loopback even in a headless shell', async ({ onT
   const { server, address } = await serve(home, undefined, 0)
   onTestFinished(() => { server.close() })
   expect(address).toBe('127.0.0.1')
+})
+
+test('synced copies count as one machine in direct builds and saved merges', async () => {
+  const builder = new StatsBuilder(2026, 'UTC')
+  builder.add({ source: 'codex', sessionKey: 'same', ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
+  for (const machine of ['a', 'b']) {
+    await writeStatsFile(join(home, machine + '.json'), {
+      ...createStatsFile(builder.result(), 'test'), machine, machines: [machine],
+    })
+  }
+  expect(cli('--stats', 'a.json,b.json', '--out', 'synced').status).toBe(0)
+  expect.soft((await injected('synced')).meta.machines).toBe(1)
+  const result = spawnSync(process.execPath, ['bin/cli.mjs', 'merge', 'a.json', 'b.json', '--out', 'merged.json'], { cwd: home })
+  expect(result.status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'merged.json'), 'utf8')).machines).toEqual(['a'])
+})
+
+async function writeSyncedHistories() {
+  for (const [name, machine, sessionKey] of [['ax', 'a', 'x'], ['bx', 'b', 'x'], ['by', 'b', 'y']]) {
+    const builder = new StatsBuilder(2026, 'UTC')
+    builder.add({ source: 'codex', sessionKey, ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
+    await writeStatsFile(join(home, name + '.json'), { ...createStatsFile(builder.result(), 'test', [machine]), machine })
+  }
+}
+
+test('synced history prefers the unique contributor in every build and saved merge order', async () => {
+  await writeSyncedHistories()
+  for (const order of ['012', '021', '102', '120', '201', '210', '10']) {
+    const files = [...order].map(i => ['ax.json', 'bx.json', 'by.json'][Number(i)])
+    expect(cli('--stats', files.join(','), '--out', 'order' + order).status).toBe(0)
+    const book = await injected('order' + order)
+    expect.soft(book.meta.machines, order).toBe(1)
+    expect(book.stats.prompts).toBe(files.length - 1)
+    const out = 'order' + order + '.json'
+    expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', out], { cwd: home }).status).toBe(0)
+    expect.soft(JSON.parse(await readFile(join(home, out), 'utf8')).machines, order).toEqual([files.length === 2 ? 'a' : 'b'])
+  }
+})
+
+test('duplicating the only contributor’s history preserves one machine in builds and saved merges', async () => {
+  await writeSyncedHistories()
+  await copyFile(join(home, 'by.json'), join(home, 'by-copy.json'))
+  const files = ['bx.json', 'ax.json', 'by.json', 'by-copy.json']
+  expect(cli('--stats', files.join(','), '--out', 'repeated').status).toBe(0)
+  const book = await injected('repeated')
+  expect(book.stats.prompts).toBe(2)
+  expect.soft(book.meta.machines).toBe(1)
+  const fixture: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  book.enrichment = fixture.enrichment
+  const scenes = buildViewModel(book, { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true })
+  const topics = scenes.find(scene => scene.id === 'topTopics')
+  expect(topics).toBeDefined()
+  expect.soft(topics?.coverageNote).not.toBe(copy.localTopics)
+  expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', 'repeated.json'], { cwd: home }).status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
 })

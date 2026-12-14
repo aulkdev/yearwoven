@@ -2,6 +2,8 @@ import { appendFile, chmod, rename, rm, symlink, writeFile } from 'node:fs/promi
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { makeClaudeCodeFixture } from '../../../fixtures/gen/claude-code.js'
+import { derive } from '../../../src/core/derive.js'
+import { defaultPricing } from '../../../src/core/pricing.js'
 import { projectLabel } from '../../../src/core/project-label.js'
 import { claudeCodeCwds, claudeCodeEvents } from '../../../src/core/sources/claude-code.js'
 import { readJsonl } from '../../../src/core/sources/jsonl.js'
@@ -219,4 +221,33 @@ it('an unreadable symlink target does not prevent other transcripts loading', as
   const { events, raw } = await collect()
   expect(raw.warnings.join(' ')).toMatch(/unreadable/i)
   expect(events.length).toBeGreaterThan(0)
+})
+
+async function pricedRequests(model: string, requests: Record<string, unknown>[]) {
+  const rows = requests.map((usage, i) => JSON.stringify({
+    type: 'assistant', sessionId: 'pricing', timestamp: Date.UTC(2026, 5, 1), cwd: '/u/demo',
+    message: { id: 'price-' + i, model, usage },
+  }))
+  await writeFile(join(dir, 'projects', 'pricing.jsonl'), rows.join('\n'))
+  const { raw } = await collect()
+  return derive(JSON.parse(JSON.stringify(raw)), defaultPricing)
+}
+
+it('prices Haiku 5.5 per request above 100K including cache reads and writes', async () => {
+  const usage = { input_tokens: 50000, cache_read_input_tokens: 40000, cache_creation_input_tokens: 10000, output_tokens: 100 }
+  const s = await pricedRequests('claude-haiku-5-5', [usage, { ...usage, input_tokens: 50001 }])
+  const expected = (50000 * 0.1 + 40000 * 0.01 + 10000 * 0.125 + 100 * 0.5
+    + 50001 * 0.5 + 40000 * 0.05 + 10000 * 0.625 + 100 * 2.5) / 1e6
+  expect(s.cost.usd).toBeCloseTo(expected, 9)
+  expect(s.cost.byProject.demo).toBeCloseTo(expected, 9)
+  expect(s.cost.bySource['claude-code']).toBeCloseTo(expected, 9)
+})
+
+it('prices only the one-hour share of mixed Claude cache writes at twice input', async () => {
+  const s = await pricedRequests('claude-sonnet-4-6', [{
+    cache_creation_input_tokens: 1000000,
+    cache_creation: { ephemeral_1h_input_tokens: 400000, ephemeral_5m_input_tokens: 600000 },
+  }])
+  expect(s.cost.usd).toBeCloseTo(0.4 * 6 + 0.6 * 3.75, 9)
+  expect(s.models.find(m => m.name === 'claude-sonnet-4-6')?.tokens.cacheWrite).toBe(1000000)
 })

@@ -157,7 +157,8 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   }
 
   const cli = meta.sources.some(source => source === 'claude-code' || source === 'codex')
-  const projects = s.projects.filter(p => visible(p.label) && (p.commits > 0 || (cli && (p.cliSessions ?? p.sessions) > 0)))
+  const projects = s.projects.filter(p => visible(p.label)
+    && (p.commits > 0 || cli && (p.prompts > 0 || (p.cliSessions ?? p.sessions) > 0)))
   const commits = projects.reduce((total, p) => total + (p.commits || 0), 0)
   const busiest = projects.reduce((peak, p) => Math.max(peak, p.activeDays), 0)
   const activity = reveal ? 'Busiest project: ' + copy.days(busiest) : days + ' across ' + copy.projects(projects.length)

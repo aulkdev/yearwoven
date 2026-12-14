@@ -37,7 +37,7 @@ texts. The viewer embeds both notices.
 // src/cli/apply.ts
 import { mkdir as mkdir4, open as open3 } from "node:fs/promises";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname6, join as join7 } from "node:path";
+import { dirname as dirname7, join as join7 } from "node:path";
 
 // src/core/copy.ts
 var normal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
@@ -153,21 +153,21 @@ var copy = {
   },
   why: (s) => s.hours.some(Boolean) ? `Your busiest stretch was ${copy.peak(s.peakHours)}.` : `You showed up on ${number(s.activeDays)} days.`
 };
-function interpolate(line, values, stat3) {
+function interpolate(line, values, stat4) {
   if (new RegExp("\\p{N}", "u").test(line)) return "";
   let used = false;
   let valid2 = true;
   const text2 = line.replace(/\{([^{}]+)\}/g, (_, key2) => {
-    const name3 = key2 === "stat" && stat3 ? stat3 : key2;
+    const name3 = key2 === "stat" && stat4 ? stat4 : key2;
     const value = values.get(name3);
-    if (value === void 0 || stat3 !== void 0 && stat3 !== name3) {
+    if (value === void 0 || stat4 !== void 0 && stat4 !== name3) {
       valid2 = false;
       return "";
     }
     used = true;
     return number(value);
   });
-  return valid2 && (stat3 === void 0 || used) && !/[{}]/.test(text2) ? text2 : "";
+  return valid2 && (stat4 === void 0 || used) && !/[{}]/.test(text2) ? text2 : "";
 }
 
 // src/core/common-words.ts
@@ -707,21 +707,21 @@ function parseEnrichment(raw, year, paths) {
     if (length < min || length > max) return drop(path, `expected ${min}\u2013${max} characters`);
     return clean;
   }
-  function line(input, path, max, stat3, truncate = false) {
+  function line(input, path, max, stat4, truncate = false) {
     const clean = text2(input, path, max, 1, truncate);
     if (!clean) return;
     const keys2 = [...clean.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
     if (keys2.some((key2) => !statKeys.includes(key2))) return drop(path, "unknown stat key");
-    if (stat3 && (!keys2.length || keys2.some((key2) => key2 !== stat3))) return drop(path, "expected placeholder for declared stat");
+    if (stat4 && (!keys2.length || keys2.some((key2) => key2 !== stat4))) return drop(path, "expected placeholder for declared stat");
     const rest = clean.replace(/\{[^{}]+\}/g, "");
     if (/[{}]/.test(rest)) return drop(path, "invalid placeholder");
     if (new RegExp("\\p{N}", "u").test(rest)) return drop(path, "digits outside placeholders");
     return clean;
   }
-  function tier2(input, path, max = 140, stat3) {
+  function tier2(input, path, max = 140, stat4) {
     if (!record(input)) return drop(path, "expected public and reveal lines");
-    const broad = line(input.public, path + ".public", max, stat3);
-    const reveal = line(input.reveal, path + ".reveal", max, stat3, max === 48);
+    const broad = line(input.public, path + ".public", max, stat4);
+    const reveal = line(input.reveal, path + ".reveal", max, stat4, max === 48);
     if (broad && reveal) return { public: broad, reveal };
   }
   function add(list2, item, path) {
@@ -765,10 +765,10 @@ function parseEnrichment(raw, year, paths) {
     if (names) add(value.eras, { from, to, label: names }, path);
   });
   value.eras.sort((a, b) => a.from.localeCompare(b.from));
-  items("rapidFire", 6, ({ stat: stat3, line: line2 }, path) => {
-    if (typeof stat3 !== "string" || !statKeys.includes(stat3)) return drop(path + ".stat", "unknown stat key");
-    const lines2 = tier2(line2, path + ".line", 140, stat3);
-    if (lines2) add(value.rapidFire, { stat: stat3, line: lines2 }, path);
+  items("rapidFire", 6, ({ stat: stat4, line: line2 }, path) => {
+    if (typeof stat4 !== "string" || !statKeys.includes(stat4)) return drop(path + ".stat", "unknown stat key");
+    const lines2 = tier2(line2, path + ".line", 140, stat4);
+    if (lines2) add(value.rapidFire, { stat: stat4, line: lines2 }, path);
   });
   const title = data.title;
   if (record(title)) {
@@ -1026,13 +1026,21 @@ function* assistantEvents(base, message, messages, tools) {
   if (messageKey && !messages.has(messageKey)) {
     messages.add(messageKey);
     const usage3 = message.usage;
-    const tokens2 = isRow(usage3) ? {
-      input: count(usage3.input_tokens),
-      output: count(usage3.output_tokens),
-      cacheWrite: count(usage3.cache_creation_input_tokens),
-      cacheRead: count(usage3.cache_read_input_tokens)
-    } : void 0;
-    yield { ...base, kind: "assistant", messageKey, model: name(message.model), tokens: tokens2 };
+    const model = name(message.model);
+    let tokens2;
+    if (isRow(usage3)) {
+      tokens2 = {
+        input: count(usage3.input_tokens),
+        output: count(usage3.output_tokens),
+        cacheWrite: count(usage3.cache_creation_input_tokens),
+        cacheRead: count(usage3.cache_read_input_tokens)
+      };
+      const hour2 = isRow(usage3.cache_creation) ? count(usage3.cache_creation.ephemeral_1h_input_tokens) : 0;
+      if (hour2) tokens2.cacheWrite1h = Math.min(hour2, tokens2.cacheWrite);
+      if (model?.toLowerCase() === "claude-haiku-5-5" && tokens2.input + tokens2.cacheRead + tokens2.cacheWrite > 1e5)
+        tokens2.longContext = { ...tokens2 };
+    }
+    yield { ...base, kind: "assistant", messageKey, model, tokens: tokens2 };
   }
   if (!Array.isArray(message.content)) return;
   for (const item of message.content) {
@@ -1364,8 +1372,8 @@ async function countTopics(e, events) {
 }
 
 // src/cli/build.ts
-import { chmod, mkdir as mkdir3, readFile as readFile4 } from "node:fs/promises";
-import { join as join6 } from "node:path";
+import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3, stat as stat3 } from "node:fs/promises";
+import { basename as basename4, dirname as dirname6, join as join6 } from "node:path";
 
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
@@ -1431,6 +1439,7 @@ var pricing_default = {
     {
       match: "^claude-haiku-5-5$",
       input: 0.1,
+      longContextMultiplier: 5,
       output: 0.5,
       cacheWrite: 0.125,
       cacheRead: 0.01,
@@ -1661,7 +1670,12 @@ function priceFor(model, t) {
   return t.models.find((row) => new RegExp(row.match, "i").test(model));
 }
 function costUsd(tokens2, p) {
-  return (tokens2.input * p.input + tokens2.output * p.output + tokens2.cacheWrite * p.cacheWrite + tokens2.cacheRead * p.cacheRead) / 1e6;
+  function base(t) {
+    const hour2 = t.cacheWrite1h ?? 0;
+    return t.input * p.input + t.output * p.output + t.cacheRead * p.cacheRead + (t.cacheWrite - hour2) * p.cacheWrite + hour2 * 2 * p.input;
+  }
+  const premium = tokens2.longContext && p.longContextMultiplier ? base(tokens2.longContext) * (p.longContextMultiplier - 1) : 0;
+  return (base(tokens2) + premium) / 1e6;
 }
 
 // src/core/session.ts
@@ -1709,11 +1723,16 @@ function longestStretch(times, prompts) {
 var pad = (n) => String(n).padStart(2, "0");
 var hours = () => Array(24).fill(0);
 var emptyTokens = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
-function addTokens(target, delta) {
+function addCounts(target, delta) {
   target.input += delta.input;
   target.output += delta.output;
   target.cacheWrite += delta.cacheWrite;
   target.cacheRead += delta.cacheRead;
+  if (delta.cacheWrite1h) target.cacheWrite1h = (target.cacheWrite1h ?? 0) + delta.cacheWrite1h;
+}
+function addTokens(target, delta) {
+  addCounts(target, delta);
+  if (delta.longContext) addCounts(target.longContext ??= emptyTokens(), delta.longContext);
 }
 function newDay() {
   return {
@@ -1995,7 +2014,8 @@ function costs(raw, table) {
 }
 function usage(raw) {
   const tokens2 = { ...emptyTokens(), total: 0 };
-  const models = Object.entries(raw.models).map(([name3, { messages, ...counts2 }]) => {
+  const models = Object.entries(raw.models).map(([name3, { messages, input, output, cacheRead, cacheWrite }]) => {
+    const counts2 = { input, output, cacheRead, cacheWrite };
     addTokens(tokens2, counts2);
     const family = families.find(([pattern]) => pattern.test(name3))?.[1] ?? "other";
     return { name: name3, family, tokens: counts2, messages };
@@ -2139,7 +2159,7 @@ function derive(raw, pricing) {
     commits2.count += p.commitKeys.length;
     commits2.added += p.added;
     commits2.deleted += p.deleted;
-    const sessions = p.sessions.map((key2) => raw.sessions[key2]).filter((s) => s?.prompts > 0);
+    const sessions = p.sessions.map((key2) => raw.sessions[key2]).filter((s) => s?.prompts > 0 && s.project === label);
     return {
       label,
       sessions: sessions.length,
@@ -2179,17 +2199,32 @@ function isRecord(value) {
 }
 var source3 = (v) => sourceIds.some((id) => id === v);
 var count3 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+var fields = ["input", "output", "cacheWrite", "cacheRead"];
+function validCounts(t) {
+  return isRecord(t) && fields.every((key2) => count3(t[key2])) && (t.cacheWrite1h === void 0 || count3(t.cacheWrite1h) && count3(t.cacheWrite) && t.cacheWrite1h <= t.cacheWrite);
+}
+function validTokens(t) {
+  if (!validCounts(t)) return false;
+  const long = t.longContext;
+  if (long === void 0) return true;
+  if (!validCounts(long) || !fields.every((key2) => long[key2] <= t[key2])) return false;
+  const hour2 = t.cacheWrite1h ?? 0, longHour = long.cacheWrite1h ?? 0;
+  return longHour <= hour2 && long.cacheWrite - longHour <= t.cacheWrite - hour2;
+}
+function tokenMap(value) {
+  return isRecord(value) && Object.values(value).every(validTokens);
+}
 function dailyUsage2(day, projects) {
   const { bySource: bySource2, usageBySource } = day;
   return isRecord(bySource2) && Object.entries(bySource2).every(([key2, n]) => source3(key2) ? count3(n) : n === 0) && validPool(day, projects) && (usageBySource === void 0 || isRecord(usageBySource) && Object.entries(usageBySource).every(([key2, pool]) => source3(key2) && isRecord(pool) && validPool(pool, projects)));
 }
 function validPool({ promptsByProject, unlinkedByModel }, projects) {
-  return (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || isRecord(unlinkedByModel) && Object.values(unlinkedByModel).every((t) => isRecord(t) && ["input", "output", "cacheWrite", "cacheRead"].every((key2) => count3(t[key2]))));
+  return (promptsByProject === void 0 || isRecord(promptsByProject) && Object.entries(promptsByProject).every(([key2, n]) => Object.hasOwn(projects, key2) && count3(n))) && (unlinkedByModel === void 0 || tokenMap(unlinkedByModel));
 }
 function hasAggregates(raw) {
   if (!isRecord(raw) || !isRecord(raw.projects)) return false;
   const projects = raw.projects;
-  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
+  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && Object.values(raw.tokensBySource).every(tokenMap) && Object.values(projects).every((p) => isRecord(p) && tokenMap(p.tokensByModel)) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && validTokens(day.tokens) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -2456,7 +2491,7 @@ function sumCounts(a, b) {
   return result;
 }
 function sumTokens(a, b) {
-  const result = { ...a };
+  const result = structuredClone(a);
   addTokens(result, b);
   return result;
 }
@@ -2574,20 +2609,77 @@ function mergeCoverage(a, b) {
   }
   return result;
 }
-function machineIds(files) {
-  return [...new Set(files.flatMap((f) => f.machines ?? [f.machine]))].sort();
-}
 var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
+  return mergeStatsWithMachines(files).raw;
+}
+function legacyContent(raw, content) {
+  const detailed = /* @__PURE__ */ new Set();
+  function include(t) {
+    if (t.longContext !== void 0 || t.cacheWrite1h !== void 0) detailed.add(t);
+  }
+  Object.values(raw.models).forEach(include);
+  for (const models of Object.values(raw.tokensBySource)) Object.values(models).forEach(include);
+  for (const project of Object.values(raw.projects)) Object.values(project.tokensByModel).forEach(include);
+  for (const day of Object.values(raw.days)) {
+    include(day.tokens);
+    for (const pool of [day, ...Object.values(day.usageBySource ?? {})])
+      Object.values(pool.unlinkedByModel ?? {}).forEach(include);
+  }
+  if (!detailed.size) return content;
+  return JSON.stringify(raw, function(key2, value) {
+    if ((key2 === "longContext" || key2 === "cacheWrite1h") && detailed.has(this)) return void 0;
+    return value;
+  });
+}
+var machineIds = (file) => file.machines ?? [file.machine];
+function uniqueHistories(files) {
+  if (files.length === 1) return files;
+  const exact = /* @__PURE__ */ new Map();
+  const upgrades = /* @__PURE__ */ new Map();
+  for (const file of files) {
+    const content = JSON.stringify(file.raw);
+    const copies = exact.get(content);
+    if (copies) {
+      copies.push(file);
+      continue;
+    }
+    exact.set(content, [file]);
+    const legacy = legacyContent(file.raw, content);
+    if (legacy !== content) upgrades.set(legacy, upgrades.has(legacy) ? null : content);
+  }
+  const histories = /* @__PURE__ */ new Map();
+  for (const [content, copies] of exact) {
+    const id = upgrades.get(content) ?? content;
+    const group = histories.get(id) ?? [];
+    group.push(...copies);
+    histories.set(id, group);
+  }
+  const required = /* @__PURE__ */ new Set();
+  for (const [first, ...copies] of histories.values()) {
+    const common2 = new Set(machineIds(first));
+    for (const copy2 of copies) {
+      if (!common2.size) break;
+      const ids = new Set(machineIds(copy2));
+      for (const id of common2) if (!ids.has(id)) common2.delete(id);
+    }
+    for (const id of common2) required.add(id);
+  }
+  const extra = (file) => machineIds(file).filter((id) => !required.has(id)).length;
+  const key2 = (file) => JSON.stringify([[...machineIds(file)].sort(), file.machine]);
+  return Array.from(histories, ([id, group]) => {
+    const owner = group.reduce((a, b) => {
+      const difference = extra(a) - extra(b);
+      return difference < 0 || difference === 0 && key2(a) <= key2(b) ? a : b;
+    });
+    return { ...owner, raw: exact.get(id)[0].raw };
+  });
+}
+function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
-  const seen = /* @__PURE__ */ new Set();
-  const raws = files.filter(({ raw }) => {
-    if (files.length === 1) return true;
-    const content = JSON.stringify(raw);
-    if (seen.has(content)) return false;
-    seen.add(content);
-    return true;
-  }).map(({ raw, machine }) => ({
+  const unique = uniqueHistories(files);
+  const machines = [...new Set(unique.flatMap(machineIds))].sort();
+  const raws = unique.map(({ raw, machine }) => ({
     ...raw,
     warnings: raw.warnings.map((message) => `[${machine}] ${message}`)
   }));
@@ -2625,7 +2717,7 @@ function mergeStatsFiles(files) {
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
   if (raws.some((raw) => raw.timeZone !== merged.timeZone))
     merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`);
-  return merged;
+  return { raw: merged, machines };
 }
 function merge(files) {
   if (!files.length) throw new Error("Expected at least one file");
@@ -2636,7 +2728,7 @@ function merge(files) {
 
 // src/core/yearbook.ts
 var record2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-var shape = (fields) => (v) => record2(v) && Object.entries(fields).every(([key2, valid2]) => valid2(v[key2]));
+var shape = (fields2) => (v) => record2(v) && Object.entries(fields2).every(([key2, valid2]) => valid2(v[key2]));
 var optional = (check) => (v) => v === void 0 || check(v);
 var list = (check, size) => (v) => Array.isArray(v) && (size === void 0 || v.length === size) && v.every(check);
 var boolean = (v) => typeof v === "boolean";
@@ -2762,14 +2854,15 @@ function defaultYear(now = /* @__PURE__ */ new Date()) {
   return year;
 }
 function parseArgs(argv) {
-  if (argv.includes("--help") || argv.includes("-h")) return { command: "help" };
   const [command = "collect", ...args] = argv;
+  if (command === "--help" || command === "-h") return { command: "help" };
   if (!isCommand(command)) throw new UsageError("Unknown command: " + command);
   const allowed = options[command];
   const files = [];
   const flags = /* @__PURE__ */ new Map();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === "--help" || flag === "-h") return { command: "help" };
     if (!flag.startsWith("-")) {
       files.push(flag);
       continue;
@@ -2942,7 +3035,7 @@ async function* gitEvents(locations, emails, opts) {
     "--pretty=%H%x09%at"
   ];
   let skipped = roots.skipped;
-  let oversized = 0, partial = 0;
+  let oversized = 0, partial = 0, branchesOnly = 0;
   let configured = authors.size > 0;
   for (const [common2, label] of roots.repos) {
     let log;
@@ -2965,12 +3058,27 @@ async function* gitEvents(locations, emails, opts) {
       }
       configured = true;
       const promisor = await config("--name-only", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$");
-      log = await git([
+      let trees = "";
+      try {
+        trees = await git([...dir, "worktree", "list", "--porcelain", "-z"]);
+      } catch {
+      }
+      const detached = [...trees.matchAll(/\0HEAD ([a-f0-9]{40,64})\0detached\0/g)].map((m) => m[1]);
+      const walk = (tips) => git([
         ...dir,
         ...args,
         ...Array.from(local, (e) => "--author=<" + e + ">"),
-        ...promisor ? [] : ["--numstat"]
+        ...promisor ? [] : ["--numstat"],
+        ...tips,
+        "--"
       ], opts.logMaxBuffer);
+      try {
+        log = await walk(detached);
+      } catch (error) {
+        if (!detached.length) throw error;
+        log = await walk([]);
+        branchesOnly++;
+      }
       if (promisor) partial++;
     } catch (error) {
       if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") oversized++;
@@ -2985,6 +3093,7 @@ async function* gitEvents(locations, emails, opts) {
     opts.onWarn("No Git email configured, skipping commits");
     return;
   }
+  if (branchesOnly) opts.onWarn("Detached history omitted for repos: " + branchesOnly);
   if (partial) opts.onWarn("Line counts omitted for partial clones: " + partial);
   if (oversized) opts.onWarn(`${oversized} ${oversized === 1 ? "repo" : "repos"} skipped: git output too large`);
   if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
@@ -3059,7 +3168,7 @@ async function digest({
   async function* events() {
     yield* claudeCodeEvents(claudeDir, opts("claude-code"));
     yield* codexEvents(codexDir, opts("codex"));
-    if (roots) yield* gitEvents(roots, [], opts("claude-code"));
+    if (roots) yield* gitEvents(roots, [], { year, labels, onWarn: () => warnings++ });
   }
   const file = await buildDigest(events(), year, { year, coverage: coverage2, redact: await identities() });
   if (warnings) console.error("Source warnings: " + warnings);
@@ -3075,8 +3184,16 @@ async function readInput(path) {
     throw error;
   }
 }
-async function readStatsInput(path) {
-  return parseStatsFile(await readInput(path));
+async function readStatsInput(path, collectYear) {
+  try {
+    return parseStatsFile(await readInput(path));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      const advice = collectYear === void 0 ? "Check the --stats path or run yearwoven collect --out with the requested filename." : `Please run yearwoven collect --year ${collectYear} first.`;
+      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error });
+    }
+    throw error;
+  }
 }
 function record3(value) {
   return !!value && typeof value === "object";
@@ -3092,10 +3209,10 @@ async function readMergeInput(path) {
 }
 async function merge2(args) {
   const files = await Promise.all(args.files.map(readMergeInput));
-  const raw = merge(files);
+  const { raw, machines } = files.every((f) => f.kind === "yearwoven.stats") ? mergeStatsWithMachines(files) : { raw: merge(files) };
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
-  await saveStats(raw, args.out, "merge", machineIds(files.filter((f) => f.kind === "yearwoven.stats")));
+  await saveStats(raw, args.out, "merge", machines);
   if (raw.overlap) console.error(overlapNote);
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
@@ -3110,6 +3227,7 @@ import { once } from "node:events";
 import { createReadStream as createReadStream2 } from "node:fs";
 import { realpath as realpath2, stat as stat2 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { BlockList, isIP } from "node:net";
 import { extname, isAbsolute, join as join5, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 var types = {
@@ -3130,11 +3248,11 @@ async function sendFile(root, url2, head, res) {
   const missing = () => res.writeHead(404, headers).end();
   try {
     const path = decodeURIComponent(url2.split("?")[0]);
-    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").includes(".."))
+    if (!path.startsWith("/") || path.startsWith("//") || /[\\:\0]/.test(path) || path.split("/").some((part) => part.startsWith(".")))
       return missing();
     const file = await realpath2(join5(root, path === "/" ? "index.html" : path.slice(1)));
     const local = relative(root, file);
-    if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return missing();
+    if (isAbsolute(local) || local.split(sep).some((part) => part.startsWith("."))) return missing();
     const info = await stat2(file);
     if (!info.isFile()) return missing();
     res.writeHead(200, {
@@ -3186,19 +3304,27 @@ function openBrowser(url2) {
     warn();
   }
 }
+var loopbackAddresses = new BlockList();
+loopbackAddresses.addSubnet("127.0.0.0", 8);
+loopbackAddresses.addAddress("::1", "ipv6");
+function isLoopback(host) {
+  const family = isIP(host);
+  return host === "localhost" || family !== 0 && loopbackAddresses.check(host, family === 6 ? "ipv6" : "ipv4");
+}
 async function openStory(out, host = buildDefaults.host, requested = buildDefaults.port) {
   const { server, port, address } = await serve(out, host, requested);
   process.once("SIGINT", () => {
     server.close();
     server.closeAllConnections();
   });
-  const network = address === "0.0.0.0" || address === "::";
-  const name3 = network ? "localhost" : address.includes(":") ? `[${address}]` : address;
+  const loopback = isLoopback(address);
+  const wildcard = address === "0.0.0.0" || address === "::";
+  const name3 = wildcard ? "localhost" : address.includes(":") ? `[${address}]` : address;
   const url2 = `http://${name3}:${port}`;
   console.log(url2);
   console.error(`Viewer running (PID ${process.pid}). Stop it with: kill ${process.pid}`);
-  if (network) console.error("The folder is reachable on your network.");
-  if (network || address.startsWith("127.") || address === "::1") openBrowser(url2);
+  if (!loopback) console.error("The folder is reachable on your network.");
+  if (wildcard || loopback) openBrowser(url2);
 }
 
 // src/cli/build.ts
@@ -3213,17 +3339,17 @@ async function readYearbook(path) {
   return parseYearbook(book);
 }
 async function loadStats(paths, year) {
-  if (!paths.length) {
-    paths = [collectPath(year ?? defaultYear())];
+  const collectYear = paths.length ? void 0 : year ?? defaultYear();
+  if (collectYear !== void 0) {
+    paths = [collectPath(collectYear)];
     console.error("Using default stats file: " + paths[0]);
   }
-  const files = await Promise.all(paths.map(readStatsInput));
-  const raw = mergeStatsFiles(files);
+  const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
+  const { raw, machines } = mergeStatsWithMachines(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
   if (raw.overlap) console.error(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);
-  const machines = machineIds(files).length;
   const book = {
     kind: "yearwoven.yearbook",
     schemaVersion: 1,
@@ -3232,7 +3358,7 @@ async function loadStats(paths, year) {
       year: raw.year,
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       sources,
-      machines,
+      machines: machines.length,
       ...raw.overlap && { overlap: true },
       tool: "yearwoven",
       coverage: stats2.coverage,
@@ -3262,8 +3388,17 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
   if (year && book.meta.year !== year) throw new Error("Yearbook year does not match --year");
   const html = await render(book);
   const path = join6(out, "index.html");
-  await mkdir3(out, { recursive: true, mode: 448 });
-  if (process.platform !== "win32") await chmod(out, 448);
+  out = dirname6(path);
+  await mkdir3(dirname6(out), { recursive: true, mode: 448 });
+  let created = false;
+  try {
+    await mkdir3(out, { mode: 448 });
+    created = true;
+  } catch (error) {
+    if (error.code !== "EEXIST" || !(await stat3(out)).isDirectory()) throw error;
+  }
+  if (process.platform !== "win32" && (created || basename4(await realpath3(out)) === "yearwoven-out"))
+    await chmod(out, 448);
   await writePrivate(path, html);
   console.error("Wrote " + path);
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
@@ -3338,8 +3473,8 @@ async function apply({
     }
   }
   book.enrichment = await countTopics(guarded, events());
-  const path = out ?? join7(dirname6(stats2[0] ?? collectPath(year)), "yearbook.json");
-  await mkdir4(dirname6(path), { recursive: true, mode: 448 });
+  const path = out ?? join7(dirname7(stats2[0] ?? collectPath(year)), "yearbook.json");
+  await mkdir4(dirname7(path), { recursive: true, mode: 448 });
   const file = await open3(path, "w", 384);
   try {
     await file.chmod(384);
@@ -3398,7 +3533,7 @@ async function collect(args) {
   for await (const event of claudeCodeEvents(claudeDir, options2("claude-code"))) builder.add(event);
   for await (const event of codexEvents(codexDir, options2("codex"))) builder.add(event);
   if (roots) {
-    for await (const event of gitEvents(roots, args.gitEmails, options2("claude-code"))) builder.add(event);
+    for await (const event of gitEvents(roots, args.gitEmails, { year, labels, onWarn: (message) => builder.warn(message) })) builder.add(event);
   }
   const raw = builder.result();
   const tip = raw.coverage["claude-code"] && await needsCleanupTip(claudeDir, builder);

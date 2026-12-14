@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { Digest } from '../core/digest.js'
 import { saveDigest } from './digest.js'
 import { countSessions } from '../core/derive.js'
-import { merge as combine, machineIds, overlapNote } from '../core/merge.js'
+import { merge as combine, mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { parseStatsFile } from '../core/stats-file.js'
 import { sourceIds } from '../core/types.js'
 import type { Args } from './args.js'
@@ -18,8 +18,18 @@ async function readInput(path: string): Promise<unknown> {
   }
 }
 
-export async function readStatsInput(path: string) {
-  return parseStatsFile(await readInput(path))
+export async function readStatsInput(path: string, collectYear?: number) {
+  try {
+    return parseStatsFile(await readInput(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const advice = collectYear === undefined
+        ? 'Check the --stats path or run yearwoven collect --out with the requested filename.'
+        : `Please run yearwoven collect --year ${collectYear} first.`
+      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error })
+    }
+    throw error
+  }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -48,10 +58,11 @@ async function readMergeInput(path: string) {
 
 export async function merge(args: Extract<Args, { command: 'merge' }>) {
   const files = await Promise.all(args.files.map(readMergeInput))
-  const raw = combine(files)
+  const { raw, machines } = files.every(f => f.kind === 'yearwoven.stats')
+    ? mergeStatsWithMachines(files) : { raw: combine(files) }
   if (args.year && args.year !== raw.year) throw new Error('Input year does not match --year')
   if ('kind' in raw) return saveDigest(raw, args.out)
-  await saveStats(raw, args.out, 'merge', machineIds(files.filter(f => f.kind === 'yearwoven.stats')))
+  await saveStats(raw, args.out, 'merge', machines)
   if (raw.overlap) console.error(overlapNote)
   const { sessions, agentRuns } = countSessions(raw)
   console.error(`Files merged: ${files.length}\nSessions: ${sessions}\nAgent runs: ${agentRuns}\nWarnings: ${raw.warnings.length}`)
