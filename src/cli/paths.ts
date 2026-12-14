@@ -1,8 +1,20 @@
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { createStatsFile, machineId, writeStatsFile } from '../core/stats-file.js'
 import type { RawAggregates } from '../core/types.js'
+
+export function displayPath(path: string) {
+  // Leave ~/ outside the quotes so the shell still expands it.
+  const quote = (value: string) => /^[\w./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'"
+  if (!isAbsolute(path)) return quote(path)
+  const fromHome = relative(homedir(), path)
+  if (!fromHome) return '~'
+  if (!isAbsolute(fromHome) && fromHome !== '..' && !fromHome.startsWith('..' + sep))
+    return '~/' + quote(fromHome)
+  const fromCwd = relative(process.cwd(), path) || '.'
+  return quote(fromCwd.startsWith('-') ? './' + fromCwd : fromCwd)
+}
 
 export function outputDir(year: number) {
   return join(homedir(), 'yearwoven', String(year))

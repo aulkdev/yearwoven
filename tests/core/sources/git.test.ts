@@ -221,6 +221,38 @@ it('includes detached commits in the main and linked worktrees exactly once', as
   expect(events.map(e => e.commit?.key).sort()).toEqual([base, first, second].sort())
 })
 
+async function digestPrompts(cwds: string[], display: string) {
+  await writeFile(join(home, 'history.jsonl'), cwds.map((project, i) => JSON.stringify({
+    project, sessionId: String(i), timestamp: date, display,
+  })).join('\n'))
+  const out = join(home, 'digest.json')
+  await digest({ command: 'digest', year: 2026, noGit: false, claudeDir: home, codexDir: home, out })
+  return readFile(out, 'utf8')
+}
+
+it('scrubs conditional and worktree identities across linked checkouts', async () => {
+  await commit('base')
+  const left = join(home, 'left'), right = join(home, 'right')
+  await git(['worktree', 'add', '-b', 'left', left])
+  await git(['worktree', 'add', '-b', 'right', right])
+  await git(['config', 'extensions.worktreeConfig', 'true'])
+  await git(['-C', left, 'config', '--worktree', 'user.name', 'Left Finch'])
+  await writeFile(join(home, 'included'), '[user]\n name = Right Wren\n')
+  await git(['config', 'includeIf.gitdir:**/worktrees/right.path', join(home, 'included')])
+  const json = await digestPrompts([left, right], 'Review this with Left Finch and Right Wren')
+  expect(json).not.toMatch(/Left Finch|Right Wren/)
+  expect(json).toContain('Review this with «redacted» and «redacted»')
+})
+
+it('aborts digest discovery on a broken repository config below a nested cwd', async () => {
+  const nested = join(repo, 'src')
+  await mkdir(nested)
+  await writeFile(join(repo, '.git', 'config'), '[user]\n name = Hidden Wren\n[broken\n')
+  await expect(digestPrompts([nested], 'Review this with Hidden Wren'))
+    .rejects.toThrow(/^Could not read Git identities for redaction$/)
+  await expect(readFile(join(home, 'digest.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 it('digest gives Git no chat coverage callback', async () => {
   const spy = vi.spyOn(gitSource, 'gitEvents')
   try {

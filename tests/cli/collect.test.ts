@@ -211,7 +211,8 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(digest.available).not.toContain('toolCalls')
   expect(json).toContain('«redacted» this')
   expect(json).not.toMatch(/private|Please check|task-notification|command-message|Please delegate|Please read summary|Please process notification/)
-  expect(result.stderr).toContain(path)
+  expect(result.stderr).not.toContain(home)
+  expect(result.stderr).toContain('~/yearwoven/2026/digest.json')
   expect(result.stderr).toContain(Buffer.byteLength(json) + ' bytes')
   expect(result.stderr).toContain(digest.samples.length + ' samples')
   expect(result.stderr).toContain('Review this file before giving it to an AI — it contains short excerpts of your prompts.')
@@ -234,6 +235,39 @@ test('digest uses human prompts, local identity redaction, default path and kind
   expect(JSON.parse(await readFile(join(home, 'legacy-merged.json'), 'utf8')).available).toEqual([])
   await writeFile(join(home, 'invalid.json'), JSON.stringify({ ...digest, available: [1] }))
   expect(cli('merge', 'invalid.json').status).toBe(1)
+})
+
+test('digest merge scrubs receiving identities from both sample lists and labels', async () => {
+  await writeFile(join(home, 'gitconfig'), '[user]\n name = Receiver Finch\n')
+  await writeFile(join(home, 'incoming.json'), JSON.stringify({
+    kind: 'yearwoven.digest', profile: 'cli', schemaVersion: 1, year: 2026, statKeys: [],
+    samples: [{ month: 1, source: 'codex', project: 'Receiver Finch', text: 'Ask Receiver Finch for feedback' }],
+    projects: [
+      { label: 'Receiver Finch', samples: ['Review the new layout'] },
+      { label: 'garden', samples: ['Review with Receiver Finch today'] },
+    ],
+  }))
+  expect(cli('merge', 'incoming.json', '--out', 'received.json').status).toBe(0)
+  const json = await readFile(join(home, 'received.json'), 'utf8')
+  expect(json).not.toContain('Receiver Finch')
+  const merged = JSON.parse(json)
+  expect(merged.samples).toEqual([{ month: 1, source: 'codex', text: 'Ask «redacted» for feedback' }])
+  expect(merged.projects).toEqual([{ label: 'garden', samples: ['Review with «redacted» today'] }])
+})
+
+test('apply hides home and suggests a shell-safe yearbook path', async () => {
+  expect(cli(...collect, '--claude-dir', claude.dir).status).toBe(0)
+  await writeFile(join(home, 'minimal.json'), JSON.stringify({ schemaVersion: 1 }))
+  for (const path of ['yearwoven/2026/yearbook.json', "my books/Finch's $HOME.json"]) {
+    const out = path.startsWith('yearwoven') ? [] : ['--out', join(home, path)]
+    const result = cli('apply', '--year', '2026', 'minimal.json', ...out)
+    expect(result.status, result.stderr).toBe(0)
+    expect.soft(result.stderr).not.toContain(home)
+    const command = result.stderr.match(/^yearwoven build --yearbook (.+) --open$/m)![1]
+    expect.soft(execFileSync('sh', ['-c', 'printf "%s\\n" ' + command], {
+      env: { HOME: home }, encoding: 'utf8', cwd: home,
+    })).toBe(join(home, path) + '\n')
+  }
 })
 
 test('apply counts local prompts, merges stats, reports drops privately and writes a yearbook', async () => {
@@ -394,7 +428,7 @@ test.each([
     await writeFile(enrichment, JSON.stringify({ schemaVersion: 1, topics: [], eras: [], rapidFire: [] }))
   }
   const roots = vi.spyOn(gitSource, 'resolveProjectRoots').mockResolvedValue({
-    repos: new Map([[repo, 'synthetic']]), skipped: 0,
+    repos: new Map([[repo, 'synthetic']]), gitDirs: new Set([repo]), skipped: 0,
   })
   // Only discovery is simulated for vanished repositories. Run real Git outside
   // the checkout so neither its config nor the host's config supplies a name.

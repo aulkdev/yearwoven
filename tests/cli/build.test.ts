@@ -78,7 +78,8 @@ test('build defaults to the matching collect file and announces it', async () =>
   await writeStatsFile(path, file)
   const result = cli('--out', 'default')
   expect(result.status, result.stderr).toBe(0)
-  expect(result.stderr).toContain(path)
+  expect(result.stderr).not.toContain(home)
+  expect(result.stderr).toContain(`~/yearwoven/${year}/stats.${file.machine}.json`)
   expect((await injected('default')).meta.year).toBe(year)
 })
 

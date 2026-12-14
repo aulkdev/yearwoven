@@ -49,6 +49,26 @@ function isRelativeMkdir(text: string, start: number) {
   return hasPath
 }
 
+// A MySQL password can be a single character. Keep quoted and escaped
+// parts of the same argument together, including an unfinished quote.
+function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
+  const databaseCommand = /\b(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
+  const shellToken = /[;&|\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|"'\\])+/g
+  // Start at the command so an apostrophe in preceding prose cannot
+  // swallow the flag. Resume after each command separator.
+  while (databaseCommand.exec(text)) {
+    shellToken.lastIndex = databaseCommand.lastIndex
+    let token
+    while ((token = shellToken.exec(text))) {
+      if (/^[;&|\r\n]$/.test(token[0])) break
+      if (/^["']?-p./.test(token[0]))
+        ranges.push({ start: token.index, end: shellToken.lastIndex })
+    }
+    if (!token) return
+    databaseCommand.lastIndex = shellToken.lastIndex
+  }
+}
+
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
@@ -83,6 +103,7 @@ export function createScrubber(options?: ScrubOptions) {
     // Match against the same normalized line. Replacing a phone number inside
     // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
+    databasePasswords(text, ranges)
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
