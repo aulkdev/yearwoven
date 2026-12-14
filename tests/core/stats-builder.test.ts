@@ -12,6 +12,22 @@ test('buckets by local date in the given time zone', () => {
   expect([raw.hours[0], raw.hours[23], raw.sessions.s.prompts]).toEqual([1, 1, 2])
 })
 
+test('buckets both occurrences of 1:30 on a 25-hour day between local midnights', () => {
+  const b = new StatsBuilder(2026, 'America/New_York')
+  for (const date of [
+    '2026-11-01T03:59Z', '2026-11-01T04:00Z',
+    '2026-11-01T05:30Z', '2026-11-01T06:30Z',
+    '2026-11-02T04:59Z', '2026-11-02T05:00Z',
+  ]) b.add({ ...prompt, ts: Date.parse(date) })
+  const raw = b.result()
+  expect(raw.days).toMatchObject({
+    '2026-10-31': { prompts: 1 },
+    '2026-11-01': { prompts: 4 },
+    '2026-11-02': { prompts: 1 },
+  })
+  expect(raw.hours[1]).toBe(2)
+})
+
 test('counts assistant usage once per messageKey', () => {
   const b = new StatsBuilder(2026, 'UTC')
   const tokens = { input: 1, output: 100, cacheWrite: 2, cacheRead: 3 }
