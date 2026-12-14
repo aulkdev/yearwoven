@@ -2295,9 +2295,9 @@ function isRelativeMkdir(text2, start) {
   return hasPath;
 }
 var databaseClient = /\b(?:mysql|mariadb)\b/i;
-var attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!rint0?\b|rune\b|erm\b|ath\b|\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g;
+var attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g;
 function databasePasswords(text2, ranges) {
-  for (const line of text2.matchAll(/[^\r\n]+/g)) {
+  for (const line of text2.matchAll(/[^\r\n\u2028\u2029]+/g)) {
     if (!databaseClient.test(line[0])) continue;
     attachedPassword.lastIndex = 0;
     const flag = attachedPassword.exec(line[0]);
@@ -2342,7 +2342,7 @@ function createScrubber(options2) {
       while (match = pattern.exec(text2)) {
         if (pattern === credentialFlag) {
           if (isRelativeMkdir(text2, match.index)) continue;
-          const value = /^-p\s+(?=--)/i.exec(match[0]);
+          const value = /^(?:-p|--(?:token|password|api-key|secret))\s+(?=--)/i.exec(match[0]);
           if (value) pattern.lastIndex = match.index + value[0].length;
         }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);

@@ -52,11 +52,11 @@ function isRelativeMkdir(text: string, start: number) {
 // Fail closed: shell quoting, expansions and remote commands make both the
 // command and the end of a password ambiguous. On any line that mentions a
 // database client, mask each attached password flag through the end of the
-// line. Only flags known not to carry a password are left alone.
+// line. Only port mappings such as -p3306:3306 are left alone.
 const databaseClient = /\b(?:mysql|mariadb)\b/i
-const attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!rint0?\b|rune\b|erm\b|ath\b|\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g
+const attachedPassword = /(?<![^\s"'`=;|&(])["']?-["']?p["']?(?=[^\s"'])(?!\d+:\d+)|(?<![^\s"'`=;|&(])--password=(?!(["'])\1(?:\s|$))(?=\S)/g
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
-  for (const line of text.matchAll(/[^\r\n]+/g)) {
+  for (const line of text.matchAll(/[^\r\n\u2028\u2029]+/g)) {
     if (!databaseClient.test(line[0])) continue
     attachedPassword.lastIndex = 0
     const flag = attachedPassword.exec(line[0])
@@ -106,8 +106,8 @@ export function createScrubber(options?: ScrubOptions) {
           if (isRelativeMkdir(text, match.index)) continue
           // A value that looks like another flag is still masked, but the
           // flag can carry its own secret, as in "-p --token x". Only an
-          // unquoted value directly after the flag is rescanned.
-          const value = /^-p\s+(?=--)/i.exec(match[0])
+          // unquoted flag-like value directly after any credential flag is rescanned.
+          const value = /^(?:-p|--(?:token|password|api-key|secret))\s+(?=--)/i.exec(match[0])
           if (value) pattern.lastIndex = match.index + value[0].length
         }
         // A literal may also overlap itself. Advance by one Unicode character.
