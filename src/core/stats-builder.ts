@@ -42,7 +42,7 @@ function newProject(): ProjectAgg {
 export class StatsBuilder {
   private readonly clock: ReturnType<typeof localClock>
   private readonly raw: RawAggregates
-  private readonly times = new Map<string, number[]>()
+  private readonly times = new Map<string, { ts: number; project?: string }[]>()
   private readonly promptTimes = new Map<string, number[]>()
   private readonly messages = new Set<string>()
   private readonly commits = new Set<string>()
@@ -101,16 +101,24 @@ export class StatsBuilder {
 
     const { sessionKey, ts, source } = e
     const day = raw.days[date] ??= newDay()
+    const project = e.project === undefined ? undefined : (raw.projects[e.project] ??= newProject())
+    if (e.kind === 'tool') {
+      const name = e.tool ?? 'other'
+      raw.tools[name] = (raw.tools[name] ?? 0) + 1
+      day.tools++
+      if (project) project.tools++
+    }
+    if (e.kind === 'assistant') this.recordAssistant(e, day, project)
+    if (e.dailyTotal) return
     const session: SessionAgg = raw.sessions[sessionKey] ??= { source, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 }
     session.first = Math.min(session.first, ts)
     session.last = Math.max(session.last, ts)
     if (e.project !== undefined) session.project ??= e.project
     let times = this.times.get(sessionKey)
     if (!times) this.times.set(sessionKey, times = [])
-    times.push(ts)
+    times.push({ ts, project: e.project })
     this.include(day.sessions, sessionKey)
 
-    const project = e.project === undefined ? undefined : (raw.projects[e.project] ??= newProject())
     if (project) this.include(project.sessions, sessionKey)
 
     switch (e.kind) {
@@ -136,47 +144,49 @@ export class StatsBuilder {
         }
         break
       }
-      case 'tool': {
-        const name = e.tool ?? 'other'
-        raw.tools[name] = (raw.tools[name] ?? 0) + 1
-        day.tools++
+      case 'tool':
         session.tools++
-        if (project) project.tools++
         break
-      }
       case 'interrupt':
         day.interrupts++
         session.interrupts = (session.interrupts ?? 0) + 1
         break
-      case 'assistant': {
-        day.assistant++
-        if (!e.model && !e.tokens) break
-        const model = e.model ?? 'unknown'
-        const usage = raw.models[model] ??= { ...emptyTokens(), messages: 0 }
-        usage.messages++
-        if (!e.tokens) break
-        addTokens(usage, e.tokens)
-        addTokens(day.tokens, e.tokens)
-        const sourceModels = raw.tokensBySource[source] ??= Object.create(null)
-        addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
-        const models = project ? project.tokensByModel : (dailyUsage(day, source).unlinkedByModel ??= Object.create(null))
-        addTokens(models[model] ??= emptyTokens(), e.tokens)
-        break
-      }
     }
+  }
+
+  private recordAssistant(e: ActivityEvent, day: DayAgg, project?: ProjectAgg) {
+    const raw = this.raw
+    const { source } = e
+    if (!e.dailyTotal) day.assistant++
+    if (!e.model && !e.tokens) return
+    const model = e.model ?? 'unknown'
+    const usage = raw.models[model] ??= { ...emptyTokens(), messages: 0 }
+    if (!e.dailyTotal) usage.messages++
+    if (!e.tokens) return
+    addTokens(usage, e.tokens)
+    addTokens(day.tokens, e.tokens)
+    const sourceModels = raw.tokensBySource[source] ??= Object.create(null)
+    addTokens(sourceModels[model] ??= emptyTokens(), e.tokens)
+    const models = project ? project.tokensByModel : (dailyUsage(day, source).unlinkedByModel ??= Object.create(null))
+    addTokens(models[model] ??= emptyTokens(), e.tokens)
   }
 
   result(): RawAggregates {
     const slots = new Map<string, bigint>()
     for (const day of Object.values(this.raw.days)) day.minutes = 0
-    for (const [key, times] of this.times) {
+    for (const [key, events] of this.times) {
       const session = this.raw.sessions[key]
       const prompts = this.promptTimes.get(key)
       if (!prompts) continue
-      times.sort((a, b) => a - b)
+      events.sort((a, b) => a.ts - b.ts)
+      const times = events.map(e => e.ts)
       prompts.sort((a, b) => a - b)
       const { start, elapsed, count } = longestStretch(session.historyOnly ? prompts : times, prompts)
       session.stretchPrompts = count
+      // Use the first known label within this stretch, even for resumed sessions.
+      const project = events.find(e => e.ts >= start && e.ts <= start + elapsed && e.project !== undefined)?.project
+      if (project !== session.project) session.stretchProject = project ?? null
+      else delete session.stretchProject
       const { date, hour, minute } = this.clock(start)
       session.start = date + 'T' + pad(hour) + ':' + pad(minute)
       const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1)

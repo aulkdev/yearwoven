@@ -189,3 +189,15 @@ it('includes Jan 3 resumption in a December 20 rollout and discovers its cwd', a
   expect((await collect()).raw.days['2026-01-03']?.prompts).toBe(1)
   expect(await codexCwds(dir, 2026)).toContain('/old')
 })
+
+it('an empty usage snapshot preserves the cumulative baseline', async () => {
+  const rows = [
+    { type: 'session_meta', payload: { id: 'baseline' } },
+    ...[{ input_tokens: 100 }, {}, { input_tokens: 110 }].map(total_token_usage => ({
+      type: 'event_msg', timestamp: '2026-05-03T12:00:00',
+      payload: { type: 'token_count', info: { total_token_usage } },
+    })),
+  ]
+  await writeFile(join(dir, 'sessions', '2026', 'baseline.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'))
+  expect((await collect()).raw.days['2026-05-03'].tokens.input).toBe(110)
+})

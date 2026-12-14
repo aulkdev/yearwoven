@@ -69,6 +69,7 @@ function hasAggregates(raw: unknown): boolean {
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)
       && (s.historyOnly === undefined || typeof s.historyOnly === 'boolean')
+      && (s.stretchProject == null || typeof s.stretchProject === 'string')
       && (s.stretchHistoryOnly === undefined || typeof s.stretchHistoryOnly === 'boolean')
       && (s.transcriptMinutes === undefined || typeof s.transcriptMinutes === 'number'
         && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0)

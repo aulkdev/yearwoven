@@ -75,12 +75,25 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
       bins[i - day / 15] += bins[i]
     bins.splice(firstOmitted)
   }
+  const markers = compressed && start ? [point(0), point(span)] : []
+  function clearMarkers(minute: number) {
+    // Stay on the same lap and move less than one bin to preserve stitch order.
+    const lap = lapAt(minute)
+    for (let offset = 0; offset < 15; offset++) {
+      for (const candidate of [minute - offset, minute + offset]) {
+        if (candidate < lap.from || candidate >= lap.to) continue
+        const p = point(candidate)
+        if (markers.every(m => Math.hypot(p.x - m.x, p.y - m.y) > markerRadius * r)) return candidate
+      }
+    }
+    return minute
+  }
   const knots = bins.flatMap((count, i) => {
     if (!count || i * 15 > span) return []
-    // Leave space for both clock markers on the compressed thread.
-    const minute = compressed && !extra
+    const mapped = compressed && !extra
       ? span * (i + 1) / (quarters + 1)
       : midpoint(i)
+    const minute = markers.length ? clearMarkers(mapped) : mapped
     return [{ count, minute, ink: lapAt(minute).ink, ...point(minute) }]
   })
   // Separate nearby clocks along the rim, including at the midnight seam.

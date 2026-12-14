@@ -551,3 +551,27 @@ test('growth shows the direction of changes below the label precision', () => {
   expect(card.scene.copy(card.vm).labels?.filter(l => l.size).map(l => l.text))
     .toEqual(['2.000', '2.000↑', '0.952', '0.950', '<0.001', '<0.001↓'])
 })
+
+test('compressed multi-day stitches clear the start marker in order', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(641).fill(0)
+  activity[106] = 1
+  for (const counts of [[1], [2, 1, 3]]) {
+    if (counts.length > 1) activity.splice(105, 3, ...counts)
+    book.stats.longestSession = { minutes: 8640, elapsedMinutes: 9600, prompts: counts.length === 1 ? 1 : 6,
+      start: '2026-01-01T00:00', activity }
+    const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+      .find(c => c.scene.id === 'bigOne')!
+    const dial = planCard(card, viewport(1080, 1080)).dial!
+    expect(dial.knots.map(k => k.count)).toEqual(counts)
+    let previous = 0
+    for (const knot of dial.knots) {
+      expect(knot.minute).toBeGreaterThan(previous)
+      previous = knot.minute
+      for (const end of dial.ends) {
+        const p = dial.point(end.minute)
+        expect.soft(Math.hypot(knot.x - p.x, knot.y - p.y)).toBeGreaterThan(.032 * dial.r)
+      }
+    }
+  }
+})

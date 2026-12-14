@@ -97,6 +97,9 @@ const injected = /^(?:<(?:environment_context|user_instructions|subagent_notific
 function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): Tokens | undefined {
   if (!isRow(info) || !isRow(info.total_token_usage)) return
   const usage = info.total_token_usage
+  // An absent reading is not a reset. Explicit zero counters still count.
+  if (![usage.input_tokens, usage.cached_input_tokens, usage.output_tokens]
+    .some(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) return
   const input = count(usage.input_tokens)
   const cacheRead = Math.min(input, count(usage.cached_input_tokens))
   const total = { input: input - cacheRead, cacheRead, output: count(usage.output_tokens), cacheWrite: 0 }

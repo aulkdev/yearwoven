@@ -25,6 +25,10 @@ export function validTrace({ start, activity, elapsedMinutes }: Record<string, u
 
 const gapMinutes = 6 * 60
 
+export function stretchProject(session: SessionAgg) {
+  return session.stretchProject === undefined ? session.project : session.stretchProject ?? undefined
+}
+
 export function stretchFromHistory(session: SessionAgg) {
   return !!(session.historyOnly || session.stretchHistoryOnly)
 }

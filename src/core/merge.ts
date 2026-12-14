@@ -1,5 +1,5 @@
 import { mergeDigests, type Digest } from './digest.js'
-import { stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
+import { stretchProject, stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
 import type { StatsFile } from './stats-file.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
@@ -73,7 +73,8 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
       (right ?? -1) - (left ?? -1) || y.minutes - x.minutes ||
       recorded(y) - recorded(x) || (x.start ?? 'Z').localeCompare(y.start ?? 'Z') ||
       String(x.activity).localeCompare(String(y.activity)) ||
-      (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts)
+      (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts) ||
+      (stretchProject(x) ?? '').localeCompare(stretchProject(y) ?? '')
   })
   const historyOnly = a.historyOnly && b.historyOnly
   // Even a recording ineligible for the dial can have the most active time.
@@ -90,6 +91,7 @@ function mergeSession(a: SessionAgg, b: SessionAgg): SessionAgg {
     ...(trace.stretchPrompts !== undefined
       ? { stretchPrompts: trace.stretchPrompts }
       : { legacyPrompts: trace.legacyPrompts ?? trace.prompts }),
+    ...(stretchProject(trace) !== project && { stretchProject: stretchProject(trace) ?? null }),
     ...(trace.start && { start: trace.start }),
     ...(trace.activity && { activity: [...trace.activity] }),
     ...(elapsedMinutes !== undefined && { elapsedMinutes }),
@@ -160,6 +162,17 @@ export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
   return mergeStatsWithMachines(files).raw
 }
 
+// Sort object keys recursively, preserving array order and arbitrary labels.
+function canonicalContent(raw: RawAggregates, legacy?: Set<object>) {
+  return JSON.stringify(raw, (_, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    const strip = legacy?.has(value)
+    return Object.fromEntries(Object.keys(value).sort()
+      .filter(key => !strip || (key !== 'longContext' && key !== 'cacheWrite1h'))
+      .map(key => [key, (value as Record<string, unknown>)[key]]))
+  })
+}
+
 // A project, tool or model can itself be named "longContext" or "cacheWrite1h".
 // Strip pricing detail only on token records produced by the collector.
 function legacyContent(raw: RawAggregates, content: string) {
@@ -175,11 +188,7 @@ function legacyContent(raw: RawAggregates, content: string) {
     for (const pool of [day, ...Object.values(day.usageBySource ?? {})])
       Object.values(pool.unlinkedByModel ?? {}).forEach(include)
   }
-  if (!detailed.size) return content
-  return JSON.stringify(raw, function (this: object, key, value: unknown) {
-    if ((key === 'longContext' || key === 'cacheWrite1h') && detailed.has(this)) return undefined
-    return value
-  })
+  return detailed.size ? canonicalContent(raw, detailed) : content
 }
 
 const machineIds = (file: StatsInput) => file.machines ?? [file.machine]
@@ -189,7 +198,7 @@ function uniqueHistories(files: readonly StatsInput[]) {
   const exact = new Map<string, StatsInput[]>()
   const upgrades = new Map<string, string | null>()
   for (const file of files) {
-    const content = JSON.stringify(file.raw)
+    const content = canonicalContent(file.raw)
     const copies = exact.get(content)
     if (copies) {
       copies.push(file)
@@ -243,7 +252,8 @@ export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   const merged = raws.reduce((a, b): RawAggregates => {
     if (a.year !== b.year) throw new Error(`Cannot merge different years (${a.year} and ${b.year})`)
     return {
-      year: a.year, timeZone: a.timeZone,
+      // Growth assigns absolute session bounds to dates. Keep local day buckets intact.
+      year: a.year, timeZone: a.timeZone === b.timeZone ? a.timeZone : 'UTC',
       days: mergeRecords(a.days, b.days, mergeDay),
       hours: sumHours(a.hours, b.hours),
       sessions: mergeRecords(a.sessions, b.sessions, (x, y, key) => {
@@ -267,7 +277,7 @@ export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)
   if (raws.some(raw => raw.timeZone !== merged.timeZone))
-    merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`)
+    merged.warnings.push(`Stats files use different time zones. Using ${merged.timeZone}`)
   return { raw: merged, machines }
 }
 

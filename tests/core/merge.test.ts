@@ -693,3 +693,47 @@ test('stats reject malformed merged recording metadata', () => {
     expect.soft(() => parseStatsFile({ ...file, raw: { ...file.raw, sessions } })).toThrow(/Incomplete/)
   }
 })
+
+test('reordering day keys preserves one history even across pricing upgrades', () => {
+  const b = builder()
+  record(b, 'first', 1)
+  record(b, 'second', 25)
+  const raw = b.result()
+  const reordered = structuredClone(raw)
+  reordered.days = Object.fromEntries(Object.entries(raw.days).reverse())
+  expect.soft(mergeRaw(raw, reordered).days[date].prompts).toBe(1)
+  reordered.days[date].tokens.cacheWrite1h = 1
+  expect(mergeRaw(raw, reordered).days[date]).toMatchObject({ prompts: 1, tokens: { cacheWrite1h: 1 } })
+})
+
+test('mixed time zones use UTC for Growth in either order', () => {
+  const a = builder(), b = new StatsBuilder(2026, 'America/Los_Angeles')
+  a.setCoverage('codex', { from: date, transcriptFrom: date, to: '2026-12-31' })
+  record(a, 'early', 1)
+  record(b, 'late', 360 * 24)
+  const left = a.result(), right = b.result()
+  for (const merged of [mergeRaw(left, right), mergeRaw(right, left)]) {
+    expect.soft(derive(merged, defaultPricing).growth.autonomy).toEqual({ early: 1, late: 1 })
+    expect(merged.timeZone).toBe('UTC')
+  }
+})
+
+test('the dial uses the project of the longest local stretch', () => {
+  const b = builder()
+  const event = { kind: 'prompt', source: 'codex', sessionKey: 'same' } as const
+  b.add({ ...event, ts: start, project: 'apple' })
+  b.add({ ...event, ts: start + 8 * 3600000, project: 'pear' })
+  b.add({ ...event, ts: start + 9 * 3600000, project: 'pear' })
+  expect(derive(b.result(), defaultPricing).longestSession.project).toBe('pear')
+})
+
+test.each(['pear', undefined])('the dial keeps the winning recording’s project across machines (%s)', project => {
+  const a = builder(), b = builder()
+  const event = { kind: 'prompt', source: 'codex', sessionKey: 'same', ts: start } as const
+  a.add({ ...event, project: 'apple' })
+  b.add({ ...event, project })
+  b.add({ ...event, project, ts: start + 60000 })
+  const left = a.result(), right = b.result()
+  for (const raw of [mergeRaw(left, right), mergeRaw(right, left)])
+    expect(derive(raw, defaultPricing).longestSession.project).toBe(project)
+})

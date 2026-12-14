@@ -17,7 +17,8 @@ export function start(book: ReturnType<typeof loadYearbook>) {
 }
 
 async function boot(book: ReturnType<typeof loadYearbook>) {
-  if (!book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
+  const { sessions, prompts, commits, agentRuns, tokens, toolCalls } = book.stats
+  if (!sessions && !prompts && !commits.count && !agentRuns && !tokens.total && !toolCalls) {
     element('status').textContent = 'No activity found for this year.'
     return
   }

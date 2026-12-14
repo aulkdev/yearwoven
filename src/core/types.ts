@@ -25,6 +25,7 @@ export interface ActivityEvent {
   project?: string // label only
   model?: string
   tokens?: Tokens
+  dailyTotal?: boolean // aggregate usage with no observed session or message
   messageKey?: string
   tool?: string
   phraseHits?: Partial<Record<PhraseKey, number>>
@@ -62,6 +63,7 @@ export interface DayAgg extends DailyUsage {
 
 export interface SessionAgg extends SessionTrace {
   stretchPrompts?: number
+  stretchProject?: string | null // differs from session project, null when unlabelled
   // A merged dial can come from history or a legacy recording with fewer
   // prompts. Keep these separate from session totals and measured stretches.
   stretchHistoryOnly?: boolean

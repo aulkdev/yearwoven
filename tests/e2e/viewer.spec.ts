@@ -3,6 +3,8 @@ import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { derive } from '../../src/core/derive.js'
+import { StatsBuilder } from '../../src/core/stats-builder.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 
 declare global {
@@ -171,10 +173,31 @@ test('the headline width eases from 100 to 75 and playback respects pause and ta
   await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
 })
 
+for (const metric of ['agentRuns', 'tokens', 'toolCalls'] as const) {
+  test('usage-only year opens the story for ' + metric, async ({ page }) => {
+    const html = await readFile('dist/viewer.html', 'utf8')
+    const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+    delete book.enrichment
+    const builder = new StatsBuilder(book.meta.year, 'UTC')
+    const source = metric === 'agentRuns' ? 'codex' : 'claude-code'
+    builder.add({ source, sessionKey: 'usage', ts: Date.UTC(book.meta.year, 0, 1),
+      kind: metric === 'toolCalls' ? 'tool' : 'assistant', dailyTotal: metric !== 'agentRuns',
+      ...(metric === 'tokens' && { tokens: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0 } }) })
+    book.stats = derive(builder.result(), { asOf: '', models: [] })
+    book.meta.sources = [source]
+    book.meta.coverage = book.stats.coverage
+    const path = test.info().outputPath('usage.html')
+    await writeFile(path, html.replace('__YEARBOOK__', () => JSON.stringify(book).replaceAll('<', '\\u003c')))
+    await page.goto(pathToFileURL(path).href)
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'cover')
+  })
+}
+
 test('missing data and invalid files have readable states', async ({ page }) => {
   const html = await readFile('dist/viewer.html', 'utf8')
   const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
   book.stats.sessions = book.stats.prompts = book.stats.commits.count = 0
+  book.stats.agentRuns = book.stats.tokens.total = book.stats.toolCalls = 0
   const path = test.info().outputPath('empty.html')
   await writeFile(path, html.replace('__YEARBOOK__', () => JSON.stringify(book).replaceAll('<', '\\u003c')))
   await page.goto(pathToFileURL(path).href)

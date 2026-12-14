@@ -1,6 +1,6 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
-import { stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
+import { stretchProject, stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
@@ -183,7 +183,7 @@ function activity(raw: RawAggregates) {
 
   let longestSession: Stats['longestSession'] | undefined
   for (const session of Object.values(raw.sessions)) {
-    const { source, project, start, activity } = session
+    const { source, start, activity } = session
     if (session.prompts === 0) {
       bySource[source].agentRuns++
       continue
@@ -198,7 +198,7 @@ function activity(raw: RawAggregates) {
     const winsTie = longestSession && minutes === longestSession.minutes &&
       (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts)
     if (!longestSession || minutes > longestSession.minutes || winsTie)
-      longestSession = { minutes, prompts, project, start, activity, ...(historyOnly && { lowerBound: true }) }
+      longestSession = { minutes, prompts, project: stretchProject(session), start, activity, ...(historyOnly && { lowerBound: true }) }
   }
   longestSession ??= { minutes: 0, prompts: 0 }
   longestSession.minutes = Math.min(longestSession.minutes, totalMinutes)
