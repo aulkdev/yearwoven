@@ -203,6 +203,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
       biggest, ...(longest.minutes > 0 && { session: copy.session(longest.minutes, reveal && longest.lowerBound) }),
       ...(e?.bigOne && { line: tierLine(guarded, 'line', e.bigOne, biggest) }),
     }, {
+      repeatsBiggest: /\{biggestDay(?:\.prompts)?\}/.test(e?.bigOne?.[o.mode] ?? ''),
       daily: s.daily, biggestDay: { date: big.date, prompts: big.prompts, ...(full && { activeMinutes: big.activeMinutes }) },
       ...(longest.minutes > 0 && { longestSession: {
         minutes: longest.minutes, prompts: longest.prompts,

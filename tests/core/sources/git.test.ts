@@ -88,7 +88,7 @@ it('counts a June 2026 commit even when recommitted in June 2027', async () => {
 it('reports oversized logs separately from missing locations', async () => {
   await commit('one')
   const { events, raw } = await collect([repo, join(home, 'missing')], [email], 'UTC', 8)
-  expect(raw.warnings.sort()).toEqual(['1 repos skipped: git output too large', 'Skipped Git locations: 1'])
+  expect(raw.warnings.sort()).toEqual(['1 repo skipped: git output too large', 'Skipped Git locations: 1'])
   expect(events).toEqual([])
 })
 

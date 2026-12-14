@@ -311,6 +311,7 @@ test('zero matches disappear from topic rankings and streaks read naturally', ()
   }
   for (const days of [8, 11, 18, 80]) {
     book.stats.longestStreak.days = days
+    expect(buildViewModel(book, options).find(s => s.id === 'showingUp')!.texts.streak).toBe(days + '-day streak')
     expect(rapidLines(book.stats, true).map(l => l.line)).toContain(days + ' days in a row.')
   }
 })
