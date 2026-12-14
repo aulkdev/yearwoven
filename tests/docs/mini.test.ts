@@ -64,7 +64,7 @@ test('mini explains custom styles and shows a usable example', () => {
 })
 
 test('both mini introductions explain memory settings and the fallback', () => {
-  for (const intro of [read('MINI.md').split('## Instructions')[0], read('README.md').split('**Paste into claude.ai')[1]]) {
+  for (const intro of [read('MINI.md').split('## Instructions')[0], read('README.md').split('### In claude.ai or ChatGPT')[1].split('###')[0]]) {
     expect(intro).toMatch(/Claude.*memory and past-chat search.*in settings/i)
     expect(intro).toMatch(/ChatGPT.*memory and reference chat history.*in settings/i)
     expect(intro).toMatch(/off.*ask.*highlights.*only use what you tell it/i)
