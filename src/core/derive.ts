@@ -1,5 +1,6 @@
 import { computeBadges } from './badges.js'
 import { costUsd, priceFor, type PricingTable } from './pricing.js'
+import { stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens, emptyTokens } from './stats-builder.js'
 import { growthDays, transcriptCoverage } from './stat-values.js'
 import { calendar, localClock } from './time.js'
@@ -103,27 +104,32 @@ function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
   const clock = localClock(raw.timeZone)
   // Compare complete human sessions only, excluding history and background runs.
   function window(days: string[]) {
-    let count = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0
-    if (!comparable || span.length < 2 * growthDays) return { count, minutes, prompts, tools, interrupts }
+    let count = 0, measured = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0
+    if (!comparable || span.length < 2 * growthDays) return { count, measured, minutes, prompts, tools, interrupts }
     for (const s of Object.values(raw.sessions)) {
       if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue
       if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue
       count++
-      minutes += s.minutes
+      // A missing duration affects only the time average. A measured zero still counts.
+      const active = transcriptMinutes(s)
+      if (active !== undefined) {
+        measured++
+        minutes += active
+      }
       prompts += s.prompts
       tools += s.tools
       interrupts += s.interrupts ?? 0
     }
-    return { count, minutes, prompts, tools, interrupts }
+    return { count, measured, minutes, prompts, tools, interrupts }
   }
   const early = window(span.slice(0, growthDays))
   const late = window(span.slice(-growthDays))
-  function compare(metric: 'minutes' | 'tools' | 'interrupts', denominator: 'count' | 'prompts') {
+  function compare(metric: 'minutes' | 'tools' | 'interrupts', denominator: 'count' | 'measured' | 'prompts') {
     if (!early[denominator] || !late[denominator]) return { early: 0, late: 0 }
     return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] }
   }
   return {
-    sessionMinutes: compare('minutes', 'count'), autonomy: compare('tools', 'prompts'),
+    sessionMinutes: compare('minutes', 'measured'), autonomy: compare('tools', 'prompts'),
     interruptsPerSession: compare('interrupts', 'count'),
   }
 }
@@ -176,7 +182,7 @@ function activity(raw: RawAggregates) {
 
   let longestSession: Stats['longestSession'] | undefined
   for (const session of Object.values(raw.sessions)) {
-    const { source, project, start, activity, historyOnly } = session
+    const { source, project, start, activity } = session
     if (session.prompts === 0) {
       bySource[source].agentRuns++
       continue
@@ -184,8 +190,10 @@ function activity(raw: RawAggregates) {
     bySource[source].sessions++
     // A merged session can span several machines. Use the same recording
     // as its dial, falling back to event timestamps for pre-dial stats.
-    const minutes = session.elapsedMinutes ?? (start ? session.minutes : (session.last - session.first) / 60000)
-    const prompts = session.stretchPrompts ?? session.prompts
+    const minutes = stretchMinutes(session)
+    if (minutes === undefined) continue
+    const historyOnly = stretchFromHistory(session)
+    const prompts = session.stretchPrompts ?? session.legacyPrompts ?? session.prompts
     const winsTie = longestSession && minutes === longestSession.minutes &&
       (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts > longestSession.prompts)
     if (!longestSession || minutes > longestSession.minutes || winsTie)

@@ -57,6 +57,12 @@ export interface DayAgg extends DailyUsage {
 
 export interface SessionAgg extends SessionTrace {
   stretchPrompts?: number
+  // A merged dial can come from history or a legacy recording with fewer
+  // prompts. Keep these separate from session totals and measured stretches.
+  stretchHistoryOnly?: boolean
+  legacyPrompts?: number
+  // Maximum known transcript active time across merged recordings, independent of the dial.
+  transcriptMinutes?: number
   historyOnly?: boolean
   interrupts?: number
   source: SourceId
