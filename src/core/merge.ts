@@ -1,7 +1,7 @@
 import { mergeDigests, type Digest } from './digest.js'
+import { rejectLegacyCache, type StatsFile } from './parse-stats.js'
 import { stretchProject, stretchFromHistory, stretchMinutes, transcriptMinutes } from './session.js'
 import { addTokens } from './stats-builder.js'
-import type { StatsFile } from './stats-file.js'
 import type { Coverage, DailyUsage, DayAgg, ProjectAgg, RawAggregates, SessionAgg, Tokens } from './types.js'
 
 function mergeRecords<T>(
@@ -156,50 +156,12 @@ function mergeCoverage(a: Coverage, b: Coverage): Coverage {
   return result
 }
 
-export const cacheNote = 'Legacy Claude cache mixed with session data. Retained message counts may include cached totals.'
 export const overlapNote = 'Overlapping sessions. Some totals may be doubled.'
 
 type StatsInput = Pick<StatsFile, 'raw' | 'machine' | 'machines'>
 
 export function mergeStatsFiles(files: readonly StatsInput[]): RawAggregates {
   return mergeStatsWithMachines(files).raw
-}
-
-// Older collectors emitted one synthetic assistant per cached model and day.
-// Match the reserved Claude key and its day, leaving observed sessions intact.
-function normalizeCache(file: StatsInput, notes: Set<string>): StatsInput {
-  let raw: RawAggregates | undefined
-  // A saved normalization warning is not a difference in recorded history.
-  if (file.raw.warnings.includes(cacheNote)) {
-    notes.add(cacheNote)
-    raw = structuredClone(file.raw)
-    raw.warnings = raw.warnings.filter(message => message !== cacheNote)
-  }
-  for (const [key, session] of Object.entries(file.raw.sessions)) {
-    if (session.source !== 'claude-code' || session.prompts || !/^cache:\d{4}-\d{2}-\d{2}$/.test(key)) continue
-    const date = key.slice(6)
-    if (!file.raw.days[date]?.sessions.includes(key)) continue
-    raw ??= structuredClone(file.raw)
-    const day = raw.days[date]
-    delete raw.sessions[key]
-    day.sessions = day.sessions.filter(id => id !== key)
-    const models = Object.keys(day.usageBySource?.['claude-code']?.unlinkedByModel ?? {})
-    // A previous merge can mix unlabelled transcript usage into this pool.
-    // History prompts also create sessions, even outside the transcript range.
-    const coverage = raw.coverage['claude-code']
-    const historyOnly = coverage && coverage.from <= date && date <= coverage.to &&
-      (!coverage.transcriptFrom || date < coverage.transcriptFrom || date > (coverage.transcriptTo ?? coverage.to))
-    if (models.length && !historyOnly && day.sessions.some(id => file.raw.sessions[id]?.source === 'claude-code')) {
-      notes.add(cacheNote)
-      continue
-    }
-    for (const name of models) {
-      if (day.assistant > 0) day.assistant--
-      const model = raw.models[name]
-      if (model?.messages > 0) model.messages--
-    }
-  }
-  return raw ? { ...file, raw } : file
 }
 
 // Sort object keys recursively, preserving array order and arbitrary labels.
@@ -315,9 +277,9 @@ function uniqueHistories(files: readonly StatsInput[]) {
 
 export function mergeStatsWithMachines(files: readonly StatsInput[]) {
   if (!files.length) throw new Error('Expected at least one stats file')
-  // Add normalization warnings after comparing histories so synced copies still match.
-  const notes = new Set<string>()
-  const unique = uniqueHistories(files.map(file => normalizeCache(file, notes)))
+  // Direct callers can supply aggregates without going through parseStatsFile.
+  for (const file of files) rejectLegacyCache(file.raw)
+  const unique = uniqueHistories(files)
   const machines = [...new Set(unique.flatMap(machineIds))].sort()
   const raws = unique.map(({ raw, machine }) => ({
     ...raw, warnings: raw.warnings.map(message => `[${machine}] ${message}`),
@@ -347,7 +309,6 @@ export function mergeStatsWithMachines(files: readonly StatsInput[]) {
     }
   })
   if (raws.length > 1) uniqueCommits(merged.projects)
-  merged.warnings.push(...notes)
   if (collisions.size || raws.some(r => r.overlap)) merged.overlap = true
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`)

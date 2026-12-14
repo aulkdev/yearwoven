@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { Digest } from '../core/digest.js'
 import { saveDigest } from './digest.js'
 import { countSessions } from '../core/derive.js'
-import { merge as combine, cacheNote, mergeStatsWithMachines, overlapNote } from '../core/merge.js'
+import { merge as combine, mergeStatsWithMachines, overlapNote } from '../core/merge.js'
 import { parseStatsFile } from '../core/stats-file.js'
 import { sourceIds } from '../core/types.js'
 import type { Args } from './args.js'
@@ -63,7 +63,6 @@ export async function merge(args: Extract<Args, { command: 'merge' }>) {
   if (args.year && args.year !== raw.year) throw new Error('Input year does not match --year')
   if ('kind' in raw) return saveDigest(raw, args.out)
   await saveStats(raw, args.out, 'merge', machines)
-  if (raw.warnings.includes(cacheNote)) console.error(cacheNote)
   if (raw.overlap) console.error(overlapNote)
   const { sessions, agentRuns } = countSessions(raw)
   console.error(`Files merged: ${files.length}\nSessions: ${sessions}\nAgent runs: ${agentRuns}\nWarnings: ${raw.warnings.length}`)

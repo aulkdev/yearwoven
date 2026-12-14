@@ -738,26 +738,21 @@ test.each(['pear', undefined])('the dial keeps the winning recording’s project
     expect(derive(raw, defaultPricing).longestSession.project).toBe(project)
 })
 
-test('legacy cache sessions normalize before dedupe and keep distinct usage additive', () => {
-  function cached(machine: string, input: number, dailyTotal: boolean, calls = 0) {
-    const b = builder()
-    const base = { source: 'claude-code', sessionKey: 'cache:2026-05-02', ts: Date.UTC(2026, 4, 2, 12), dailyTotal } as const
-    b.add({ ...base, kind: 'assistant', model: 'm', tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 } })
-    for (let i = 0; i < calls; i++) b.add({ ...base, kind: 'tool', tool: 'other' })
-    b.setCoverage(base.source, { from: '2026-05-02', to: '2026-05-02' })
-    return parseStatsFile({ ...createStatsFile(b.result(), 'test', [machine]), machine })
-  }
-  const old = cached('a', 45, false), current = cached('b', 45, true)
-  for (const files of [[old, current], [current, old], [old]]) {
-    const raw = mergeStatsFiles(files)
-    expect.soft(raw.models.m).toMatchObject({ input: 45, messages: 0 })
-    expect.soft(raw).toEqual(current.raw)
-    expect.soft(derive(raw, defaultPricing).agentRuns).toBe(0)
-  }
-  const distinct = mergeStatsFiles([old, cached('c', 55, false, 2)])
-  expect(distinct.days['2026-05-02']).toMatchObject({ assistant: 0, sessions: [], tools: 2, tokens: { input: 100 } })
-  expect(distinct.warnings).toEqual([])
-  expect(old.raw.models.m.messages).toBe(1)
+test('parsing and direct merges reject legacy Claude cache sessions', () => {
+  const b = builder()
+  b.add({ source: 'claude-code', sessionKey: 'cache:2026-05-02', kind: 'tool', ts: start })
+  const file = createStatsFile(b.result(), 'test')
+  const error = new Error('This stats file was written by an older yearwoven. Run collect again on that machine.')
+  expect.soft(() => parseStatsFile(file)).toThrow(error)
+  expect.soft(() => mergeStatsFiles([file])).toThrow(error)
+})
+
+test('only the exact Claude cache key is reserved', () => {
+  const b = builder()
+  b.add({ source: 'codex', sessionKey: 'cache:2026-05-02', kind: 'tool', ts: start })
+  b.add({ source: 'claude-code', sessionKey: 'cache:2026-05-02-extra', kind: 'tool', ts: start })
+  const file = createStatsFile(b.result(), 'test')
+  expect(mergeStatsFiles([parseStatsFile(file)])).toEqual(file.raw)
 })
 
 test('synced histories retain a unique stretch project upgrade in either order', () => {
@@ -801,57 +796,6 @@ test('a shorter recording cannot break a three-way dial tie in any order', () =>
     const dial = derive(mergeStatsFiles(files), defaultPricing).longestSession
     expect.soft(dial, files.map(f => f.machine).join()).toMatchObject({ minutes: 15, prompts: 2, activity: [1, 1], project: 'apple' })
   }
-})
-
-test.each([
-  { from: '2026-05-02', to: '2026-05-02' },
-  { from: '2026-05-02', to: '2026-05-03', transcriptFrom: '2026-05-03' },
-  { from: '2026-05-01', to: '2026-05-02', transcriptFrom: '2026-05-01', transcriptTo: '2026-05-01' },
-])('legacy cache and a history prompt dedupe outside transcript coverage %j', coverage => {
-  const date = '2026-05-02'
-  function saved(dailyTotal: boolean) {
-    const b = builder()
-    const source = 'claude-code'
-    b.setCoverage(source, coverage)
-    b.add({ source, sessionKey: 's', kind: 'prompt', ts: Date.UTC(2026, 4, 2, 13), project: 'pear', historyOnly: true })
-    b.add({ source, sessionKey: 'cache:' + date, kind: 'assistant', ts: Date.UTC(2026, 4, 2, 12), dailyTotal,
-      model: 'm', tokens: { input: 45, output: 0, cacheRead: 0, cacheWrite: 0 } })
-    return { raw: b.result(), machine: dailyTotal ? 'current' : 'legacy' }
-  }
-  const old = saved(false), current = saved(true)
-  for (const files of [[old], [old, current], [current, old]]) {
-    const raw = mergeStatsFiles(files)
-    expect.soft(raw.days[date]).toMatchObject({ prompts: 1, assistant: 0, tokens: { input: 45 } })
-    expect.soft(raw.models.m.messages).toBe(0)
-    expect.soft(raw.warnings).toEqual([])
-    expect.soft(raw.overlap).toBeFalsy()
-  }
-})
-
-test('legacy cached tools alongside a real Claude session preserve unlinked messages', () => {
-  const date = '2026-05-02'
-  function saved(dailyTotal: boolean, cachedModel = false) {
-    const b = builder()
-    const base = { source: 'claude-code', sessionKey: 'cache:' + date, ts: Date.UTC(2026, 4, 2, 12), dailyTotal } as const
-    b.add({ ...base, kind: 'tool', tool: 'other' })
-    if (cachedModel) b.add({ ...base, kind: 'assistant', model: 'm', tokens })
-    b.add({ source: 'claude-code', sessionKey: 'real', ts: Date.UTC(2026, 4, 2, 13),
-      kind: 'assistant', model: cachedModel ? 'm2' : 'm', tokens: { input: 23, output: 0, cacheRead: 0, cacheWrite: 0 } })
-    return parseStatsFile(createStatsFile(b.result(), 'test', ['a', 'b']))
-  }
-  const old = saved(false), current = saved(true)
-  for (const files of [[old], [old, current], [current, old]]) {
-    const raw = mergeStatsFiles(files)
-    expect.soft(raw.models.m).toMatchObject({ messages: 1, input: 23 })
-    expect.soft(raw.days[date]).toMatchObject({ assistant: 1, tools: 1, sessions: ['real'] })
-    expect.soft(raw.overlap).toBeFalsy()
-    expect.soft(raw.warnings).toEqual([expect.stringMatching(/legacy Claude cache/i)])
-  }
-  const resaved = createStatsFile(mergeStatsFiles([old]), 'test', ['a', 'b'])
-  expect(mergeStatsFiles([resaved, current])).toEqual(resaved.raw)
-  const mixed = mergeStatsFiles([saved(false, true)])
-  expect.soft(mixed.models.m2.messages).toBe(1)
-  expect(mixed.days[date].assistant).toBe(2)
 })
 
 test('synced out-of-order prompts keep the first project in source order', () => {

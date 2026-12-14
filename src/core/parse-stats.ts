@@ -78,6 +78,13 @@ function hasAggregates(raw: unknown): boolean {
       && typeof s.minutes === 'number' && validTrace(s))
 }
 
+export function rejectLegacyCache({ sessions }: RawAggregates) {
+  for (const key of Object.keys(sessions)) {
+    if (/^cache:\d{4}-\d{2}-\d{2}$/.test(key) && sessions[key].source === 'claude-code')
+      throw new Error('This stats file was written by an older yearwoven. Run collect again on that machine.')
+  }
+}
+
 export function parseStatsFile(file: unknown): StatsFile {
   if (!file || typeof file !== 'object' || !('kind' in file) || file.kind !== 'yearwoven.stats')
     throw new Error('Invalid stats file kind. Expected yearwoven.stats')
@@ -91,5 +98,6 @@ export function parseStatsFile(file: unknown): StatsFile {
     || !('raw' in file) || !hasAggregates(file.raw))
     throw new Error('Incomplete yearwoven.stats file')
   const stats = file as StatsFile
+  rejectLegacyCache(stats.raw)
   return { ...stats, machines: stats.machines ?? [stats.machine] }
 }

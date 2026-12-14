@@ -2266,6 +2266,12 @@ function hasAggregates(raw) {
   const projects = raw.projects;
   return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && Object.values(raw.tokensBySource).every(tokenMap) && Object.values(projects).every((p) => isRecord(p) && tokenMap(p.tokensByModel)) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && validTokens(day.tokens) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchProject == null || typeof s.stretchProject === "string") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
 }
+function rejectLegacyCache({ sessions }) {
+  for (const key2 of Object.keys(sessions)) {
+    if (/^cache:\d{4}-\d{2}-\d{2}$/.test(key2) && sessions[key2].source === "claude-code")
+      throw new Error("This stats file was written by an older yearwoven. Run collect again on that machine.");
+  }
+}
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
     throw new Error("Invalid stats file kind. Expected yearwoven.stats");
@@ -2274,6 +2280,7 @@ function parseStatsFile(file) {
   if (!("machine" in file) || typeof file.machine !== "string" || "machines" in file && (!Array.isArray(file.machines) || !file.machines.length || !file.machines.every((id) => typeof id === "string" && id.length)) || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
     throw new Error("Incomplete yearwoven.stats file");
   const stats2 = file;
+  rejectLegacyCache(stats2.raw);
   return { ...stats2, machines: stats2.machines ?? [stats2.machine] };
 }
 
@@ -2700,40 +2707,9 @@ function mergeCoverage(a, b) {
   }
   return result;
 }
-var cacheNote = "Legacy Claude cache mixed with session data. Retained message counts may include cached totals.";
 var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
   return mergeStatsWithMachines(files).raw;
-}
-function normalizeCache(file, notes) {
-  let raw;
-  if (file.raw.warnings.includes(cacheNote)) {
-    notes.add(cacheNote);
-    raw = structuredClone(file.raw);
-    raw.warnings = raw.warnings.filter((message) => message !== cacheNote);
-  }
-  for (const [key2, session] of Object.entries(file.raw.sessions)) {
-    if (session.source !== "claude-code" || session.prompts || !/^cache:\d{4}-\d{2}-\d{2}$/.test(key2)) continue;
-    const date4 = key2.slice(6);
-    if (!file.raw.days[date4]?.sessions.includes(key2)) continue;
-    raw ??= structuredClone(file.raw);
-    const day = raw.days[date4];
-    delete raw.sessions[key2];
-    day.sessions = day.sessions.filter((id) => id !== key2);
-    const models = Object.keys(day.usageBySource?.["claude-code"]?.unlinkedByModel ?? {});
-    const coverage2 = raw.coverage["claude-code"];
-    const historyOnly = coverage2 && coverage2.from <= date4 && date4 <= coverage2.to && (!coverage2.transcriptFrom || date4 < coverage2.transcriptFrom || date4 > (coverage2.transcriptTo ?? coverage2.to));
-    if (models.length && !historyOnly && day.sessions.some((id) => file.raw.sessions[id]?.source === "claude-code")) {
-      notes.add(cacheNote);
-      continue;
-    }
-    for (const name3 of models) {
-      if (day.assistant > 0) day.assistant--;
-      const model = raw.models[name3];
-      if (model?.messages > 0) model.messages--;
-    }
-  }
-  return raw ? { ...file, raw } : file;
 }
 function canonicalContent(raw, legacy) {
   return JSON.stringify(raw, (_, value) => {
@@ -2828,8 +2804,8 @@ function uniqueHistories(files) {
 }
 function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
-  const notes = /* @__PURE__ */ new Set();
-  const unique = uniqueHistories(files.map((file) => normalizeCache(file, notes)));
+  for (const file of files) rejectLegacyCache(file.raw);
+  const unique = uniqueHistories(files);
   const machines = [...new Set(unique.flatMap(machineIds))].sort();
   const raws = unique.map(({ raw, machine }) => ({
     ...raw,
@@ -2865,7 +2841,6 @@ function mergeStatsWithMachines(files) {
     };
   });
   if (raws.length > 1) uniqueCommits(merged.projects);
-  merged.warnings.push(...notes);
   if (collisions.size || raws.some((r) => r.overlap)) merged.overlap = true;
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
@@ -3378,7 +3353,6 @@ async function merge2(args) {
   if (args.year && args.year !== raw.year) throw new Error("Input year does not match --year");
   if ("kind" in raw) return saveDigest(raw, args.out);
   await saveStats(raw, args.out, "merge", machines);
-  if (raw.warnings.includes(cacheNote)) console.error(cacheNote);
   if (raw.overlap) console.error(overlapNote);
   const { sessions, agentRuns } = countSessions(raw);
   console.error(`Files merged: ${files.length}
@@ -3513,7 +3487,6 @@ async function loadStats(paths, year, report = console.error) {
   const files = await Promise.all(paths.map((path) => readStatsInput(path, collectYear)));
   const { raw, machines } = mergeStatsWithMachines(files);
   if (year && year !== raw.year) throw new Error("Stats year does not match --year");
-  if (raw.warnings.includes(cacheNote)) report(cacheNote);
   if (raw.overlap) report(overlapNote);
   const stats2 = derive(raw, defaultPricing);
   const sources = Object.keys(stats2.coverage);
