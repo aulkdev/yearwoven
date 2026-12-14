@@ -9,8 +9,10 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
 import { serve } from '../../src/cli/serve.js'
+import { copy } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
+import { buildViewModel } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 
 let home: string
@@ -236,12 +238,16 @@ test('synced copies count as one machine in direct builds and saved merges', asy
   expect(JSON.parse(await readFile(join(home, 'merged.json'), 'utf8')).machines).toEqual(['a'])
 })
 
-test('synced history prefers the unique contributor in every build and saved merge order', async () => {
+async function writeSyncedHistories() {
   for (const [name, machine, sessionKey] of [['ax', 'a', 'x'], ['bx', 'b', 'x'], ['by', 'b', 'y']]) {
     const builder = new StatsBuilder(2026, 'UTC')
     builder.add({ source: 'codex', sessionKey, ts: Date.UTC(2026, 0, 1), kind: 'prompt' })
     await writeStatsFile(join(home, name + '.json'), { ...createStatsFile(builder.result(), 'test', [machine]), machine })
   }
+}
+
+test('synced history prefers the unique contributor in every build and saved merge order', async () => {
+  await writeSyncedHistories()
   for (const order of ['012', '021', '102', '120', '201', '210', '10']) {
     const files = [...order].map(i => ['ax.json', 'bx.json', 'by.json'][Number(i)])
     expect(cli('--stats', files.join(','), '--out', 'order' + order).status).toBe(0)
@@ -252,4 +258,22 @@ test('synced history prefers the unique contributor in every build and saved mer
     expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', out], { cwd: home }).status).toBe(0)
     expect.soft(JSON.parse(await readFile(join(home, out), 'utf8')).machines, order).toEqual([files.length === 2 ? 'a' : 'b'])
   }
+})
+
+test('duplicating the only contributor’s history preserves one machine in builds and saved merges', async () => {
+  await writeSyncedHistories()
+  await copyFile(join(home, 'by.json'), join(home, 'by-copy.json'))
+  const files = ['bx.json', 'ax.json', 'by.json', 'by-copy.json']
+  expect(cli('--stats', files.join(','), '--out', 'repeated').status).toBe(0)
+  const book = await injected('repeated')
+  expect(book.stats.prompts).toBe(2)
+  expect.soft(book.meta.machines).toBe(1)
+  const fixture: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  book.enrichment = fixture.enrichment
+  const scenes = buildViewModel(book, { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true })
+  const topics = scenes.find(scene => scene.id === 'topTopics')
+  expect(topics).toBeDefined()
+  expect.soft(topics?.coverageNote).not.toBe(copy.localTopics)
+  expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', 'repeated.json'], { cwd: home }).status).toBe(0)
+  expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
 })

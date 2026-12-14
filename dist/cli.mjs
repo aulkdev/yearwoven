@@ -2629,8 +2629,15 @@ function uniqueHistories(files) {
     histories.set(id, group);
   }
   const required = /* @__PURE__ */ new Set();
-  for (const group of histories.values())
-    if (group.length === 1) for (const id of machineIds(group[0])) required.add(id);
+  for (const [first, ...copies] of histories.values()) {
+    const common2 = new Set(machineIds(first));
+    for (const copy2 of copies) {
+      if (!common2.size) break;
+      const ids = new Set(machineIds(copy2));
+      for (const id of common2) if (!ids.has(id)) common2.delete(id);
+    }
+    for (const id of common2) required.add(id);
+  }
   const extra = (file) => machineIds(file).filter((id) => !required.has(id)).length;
   const key2 = (file) => JSON.stringify([[...machineIds(file)].sort(), file.machine]);
   return Array.from(histories, ([id, group]) => {

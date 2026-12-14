@@ -193,11 +193,18 @@ function uniqueHistories(files: readonly StatsInput[]) {
     histories.set(id, group)
   }
 
-  // Pick provenance independently of pricing. Prefer IDs already required by
-  // unique histories, then break ties by machine ID, regardless of file order.
+  // Every copy of a history may require the same machine, even when the
+  // copies came from different merges. Prefer those IDs before breaking ties.
   const required = new Set<string>()
-  for (const group of histories.values())
-    if (group.length === 1) for (const id of machineIds(group[0])) required.add(id)
+  for (const [first, ...copies] of histories.values()) {
+    const common = new Set(machineIds(first))
+    for (const copy of copies) {
+      if (!common.size) break
+      const ids = new Set(machineIds(copy))
+      for (const id of common) if (!ids.has(id)) common.delete(id)
+    }
+    for (const id of common) required.add(id)
+  }
   const extra = (file: StatsInput) => machineIds(file).filter(id => !required.has(id)).length
   const key = (file: StatsInput) => JSON.stringify([[...machineIds(file)].sort(), file.machine])
   return Array.from(histories, ([id, group]) => {

@@ -207,6 +207,22 @@ test('rejects incomplete stats instead of silently dropping required aggregates'
   }
 })
 
+test('only machine IDs common to every copy of a merged history are required', () => {
+  const x = builder(), y = builder()
+  record(x, 'x', 1)
+  record(y, 'y', 2)
+  const shared = x.result(), merged = y.result()
+  const files = [
+    { raw: shared, machine: 'a' },
+    { raw: shared, machine: 'b' },
+    { raw: merged, machine: 'first', machines: ['a', 'b', 'd'] },
+    { raw: merged, machine: 'second', machines: ['b', 'c'] },
+  ]
+  // Both copies require b. The smaller copy adds only c, so a is unnecessary.
+  for (const order of [files, [...files].reverse()])
+    expect.soft(mergeStatsWithMachines(order).machines).toEqual(['b', 'c'])
+})
+
 test('identical synced aggregates count once regardless of machine', () => {
   const b = builder()
   record(b, 'a', 8)
