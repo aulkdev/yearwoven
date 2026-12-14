@@ -14,7 +14,7 @@ pnpm exec playwright install chromium
 - Use invented data only. Never copy real logs, paths, identities or screenshots into fixtures, tests, issues or pull requests. Keep personal outputs outside the checkout.
 - Allowlist fields at the reader. Keep prompt text out of stats and raw records out of the viewer. Keep browser processing offline. See the [privacy model](docs/privacy.md).
 - Plant recognizable fake private values in test inputs. Assert that they are absent from serialized stats where applicable, Public view models, previews and exports. Check that the intended Reveal fields still work. See [view model tests](tests/core/viewmodel.test.ts) and [export tests](tests/e2e/export.spec.ts).
-- Review new files yourself. `check:private` scans tracked files and staged versions. It cannot catch everything.
+- Review new files yourself. `check:private` scans tracked file names, working copies and staged versions. Without a local term list it checks only generic patterns. It cannot catch everything.
 
 ## Add a source
 
@@ -45,11 +45,11 @@ Keep `mini/mini.html` at or below 24,576 bytes because plain chats have to retyp
 
 ## Regenerate the screenshots
 
-Install [pngquant](https://pngquant.org/) on your PATH for PNG optimization. With Playwright Chromium installed, run the following from the repository root.
+[pngquant](https://pngquant.org/) is optional. The script uses it for 1080 × 1080 PNGs when available on your PATH. Otherwise it saves 540 × 540 full-color PNGs. With Playwright Chromium installed, run the following from the repository root.
 
 ```sh
 pnpm build
 pnpm screenshots
 ```
 
-The script opens the built viewer with [the synthetic yearbook](fixtures/yearbook.synthetic.json) and downloads Public cards through **Share images**. Check all six images in `docs/screenshots/` before including them. Keep their combined size under 2 MB.
+The script opens the built viewer with [the synthetic yearbook](fixtures/yearbook.synthetic.json) and downloads Public cards through **Share images**. It adds the woven mark beside each footer. Check all six images in `docs/screenshots/` before including them. Keep their combined size at or below 3 MB.
