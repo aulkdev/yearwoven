@@ -18,12 +18,16 @@ async function readInput(path: string): Promise<unknown> {
   }
 }
 
-export async function readStatsInput(path: string) {
+export async function readStatsInput(path: string, collectYear?: number) {
   try {
     return parseStatsFile(await readInput(path))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      throw new Error(`Missing stats file ${path}. Please run yearwoven collect first.`, { cause: error })
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const advice = collectYear === undefined
+        ? 'Check the --stats path or run yearwoven collect --out with the requested filename.'
+        : `Please run yearwoven collect --year ${collectYear} first.`
+      throw new Error(`Missing stats file ${path}. ${advice}`, { cause: error })
+    }
     throw error
   }
 }

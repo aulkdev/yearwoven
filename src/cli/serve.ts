@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
-import { isIPv4 } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
@@ -83,8 +83,14 @@ function openBrowser(url: string) {
   }
 }
 
+// BlockList also matches IPv4-mapped IPv6 addresses against IPv4 subnets.
+const loopbackAddresses = new BlockList()
+loopbackAddresses.addSubnet('127.0.0.0', 8)
+loopbackAddresses.addAddress('::1', 'ipv6')
+
 export function isLoopback(host: string) {
-  return host === 'localhost' || host === '::1' || (isIPv4(host) && host.startsWith('127.'))
+  const family = isIP(host)
+  return host === 'localhost' || (family !== 0 && loopbackAddresses.check(host, family === 6 ? 'ipv6' : 'ipv4'))
 }
 
 export async function openStory(out: string, host = buildDefaults.host, requested = buildDefaults.port) {

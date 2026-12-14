@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmod, stat, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -80,10 +81,15 @@ test('build defaults to the matching collect file and announces it', async () =>
 })
 
 test('build explains how to collect missing stats', () => {
-  for (const args of [['--stats', 'missing.json'], ['--year', '1999']]) {
+  for (const args of [['--year', '1999'], ['--stats', 'missing.json']]) {
     const result = cli(...args)
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('run yearwoven collect first')
+    if (args[0] === '--year') {
+      expect(result.stderr).toContain('run yearwoven collect --year 1999 first')
+    } else {
+      expect(result.stderr).toContain('Check the --stats path')
+      expect(result.stderr).toContain('run yearwoven collect --out')
+    }
     expect(result.stderr).toContain(args[1])
     expect(result.stderr).not.toContain('ENOENT')
   }
@@ -164,18 +170,48 @@ test('bare invocation collects, serves despite a missing opener, and stops on Ct
 test.each([
   ['127.0.0.0', true], ['127.42.0.1', true], ['127.255.255.255', true],
   ['::1', true], ['localhost', true],
+  ['::ffff:127.0.0.1', true], ['::ffff:7f2a:1', true], ['::ffff:192.0.2.1', false],
   ['127.example.com', false], ['128.0.0.0', false], ['192.168.1.2', false],
   ['100.64.0.1', false], ['::', false], ['::ffff:0.0.0.0', false], ['0.0.0.0', false],
 ] as const)('isLoopback(%s) returns %s', (host, expected) => {
   expect(isLoopback(host)).toBe(expected)
 })
 
-const lan = Object.values(networkInterfaces()).flat().find(info => info?.family === 'IPv4' && !info.internal)
-test.each([
+async function supportsBind(host: string) {
+  const probe = createServer()
+  try {
+    probe.listen(0, host)
+    await once(probe, 'listening')
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EAFNOSUPPORT' || code === 'EPROTONOSUPPORT' || code === 'EADDRNOTAVAIL') return false
+    throw error
+  } finally {
+    probe.close()
+  }
+}
+
+test.for([
   ['::', true], ['0.0.0.0', true], ['::ffff:0.0.0.0', true],
-  ...(lan ? [[lan.address, true] as const] : []),
-  ['::1', false], ['127.0.0.1', false], ['localhost', false],
-] as const)('build --open --host %s sets network warning to %s', async (host, expected) => {
+  ['::ffff:127.0.0.1', false], ['::1', false], ['127.0.0.1', false], ['localhost', false],
+] as const)('build --open --host %s sets network warning to %s', async ([host, expected], { skip }) => {
+  if (host.includes(':') && !await supportsBind(host)) return skip('IPv6 bind unavailable')
+  await checkNetworkWarning(host, expected)
+})
+
+test('build --open sets network warning for a non-internal interface', async ({ skip }) => {
+  const lan = Object.values(networkInterfaces()).flat().find(info => info?.family === 'IPv4' && !info.internal)
+  if (!lan) return skip('No non-internal IPv4 interface')
+  // Spawn errors can include the host in their arguments. Keep CI diagnostics private.
+  try {
+    await checkNetworkWarning(lan.address, true)
+  } catch {
+    throw new Error('Viewer failed to start or warn for a non-internal interface')
+  }
+})
+
+async function checkNetworkWarning(host: string, expected: boolean) {
   const child = spawn(process.execPath, [
     'bin/cli.mjs', 'build', '--yearbook', resolve('fixtures/yearbook.synthetic.json'),
     '--out', 'preview', '--open', '--host', host,
@@ -186,15 +222,15 @@ test.each([
   try {
     await Promise.race([
       once(child.stdout, 'data'),
-      closed.then(() => { throw new Error(stderr) }),
+      closed.then(() => { throw new Error('Viewer failed to start') }),
     ])
   } finally {
     child.kill('SIGINT')
     await closed
   }
-  expect(stderr).toContain('Viewer running')
+  expect(stderr.includes('Viewer running')).toBe(true)
   expect(stderr.includes('reachable on your network')).toBe(expected)
-})
+}
 
 test('server binds the requested host and serves index.html; 404 elsewhere; no directory listing', async ({ onTestFinished }) => {
   const root = join(home, 'public')
@@ -266,6 +302,17 @@ test('build preserves existing custom output directory permissions', async () =>
   }
   expect(cli('--yearbook', yearbook, '--out', 'new').status).toBe(0)
   expect((await stat(join(home, 'new'))).mode & 0o777).toBe(0o700)
+})
+
+test('build preserves an existing destination after a missing component and ..', async () => {
+  if (process.platform === 'win32') return
+  const root = join(home, 'shared-site')
+  await mkdir(root)
+  await chmod(root, 0o750)
+  const result = cli('--yearbook', resolve('fixtures/yearbook.synthetic.json'), '--out', 'temp/../shared-site')
+  expect(result.status).toBe(0)
+  expect((await stat(root)).mode & 0o777).toBe(0o750)
+  expect((await injected('shared-site')).kind).toBe('yearwoven.yearbook')
 })
 
 test('private builds and stats replace permissive files', async () => {
