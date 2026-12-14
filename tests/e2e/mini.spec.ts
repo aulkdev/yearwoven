@@ -47,9 +47,11 @@ test('empty mini accepts pasted JSON, supports retry, autoplay and pause', async
   await page.clock.install()
   await page.goto(pathToFileURL(file).href)
   const input = page.getByRole('textbox')
+  await expect(page.getByRole('alert')).toHaveCSS('margin-block', '0px')
   await input.fill(JSON.stringify({ ...year, signoff: undefined, themes: undefined }))
   await page.getByRole('button', { name: 'Start' }).click()
   await expect(page.getByRole('alert')).toHaveText('Missing: signoff, themes')
+  await expect(page.getByRole('alert')).toBeVisible()
   await input.fill(JSON.stringify({ ...year, title: {}, eras: [{ label: 'Planting' }], themes: [{}] }))
   await page.getByText('Start').click()
   await expect(page.getByRole('alert')).toHaveText(

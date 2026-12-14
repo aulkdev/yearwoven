@@ -1,5 +1,5 @@
-import { chmod, mkdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { derive } from '../core/derive.js'
 import { writePrivate } from '../core/stats-file.js'
 import { mergeStatsWithMachines, overlapNote } from '../core/merge.js'
@@ -22,11 +22,12 @@ async function readYearbook(path: string): Promise<Yearbook> {
 }
 
 export async function loadStats(paths: string[], year?: number) {
-  if (!paths.length) {
-    paths = [collectPath(year ?? defaultYear())]
+  const collectYear = paths.length ? undefined : year ?? defaultYear()
+  if (collectYear !== undefined) {
+    paths = [collectPath(collectYear)]
     console.error('Using default stats file: ' + paths[0])
   }
-  const files = await Promise.all(paths.map(readStatsInput))
+  const files = await Promise.all(paths.map(path => readStatsInput(path, collectYear)))
   const { raw, machines } = mergeStatsWithMachines(files)
   if (year && year !== raw.year) throw new Error('Stats year does not match --year')
   if (raw.overlap) console.error(overlapNote)
@@ -75,8 +76,18 @@ export async function build({ stats, year, yearbook, out = './yearwoven-out', op
   if (year && book.meta.year !== year) throw new Error('Yearbook year does not match --year')
   const html = await render(book)
   const path = join(out, 'index.html')
-  await mkdir(out, { recursive: true, mode: 0o700 })
-  if (process.platform !== 'win32') await chmod(out, 0o700)
+  // Use the same normalized destination for creation, writing and serving.
+  out = dirname(path)
+  await mkdir(dirname(out), { recursive: true, mode: 0o700 })
+  let created = false
+  try {
+    await mkdir(out, { mode: 0o700 })
+    created = true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !(await stat(out)).isDirectory()) throw error
+  }
+  if (process.platform !== 'win32' && (created || basename(await realpath(out)) === 'yearwoven-out'))
+    await chmod(out, 0o700)
   await writePrivate(path, html)
   console.error('Wrote ' + path)
   console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.")

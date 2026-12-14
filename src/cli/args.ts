@@ -32,14 +32,15 @@ export function defaultYear(now = new Date()) {
 }
 
 export function parseArgs(argv: string[]) {
-  if (argv.includes('--help') || argv.includes('-h')) return { command: 'help' } as const
   const [command = 'collect', ...args] = argv
+  if (command === '--help' || command === '-h') return { command: 'help' } as const
   if (!isCommand(command)) throw new UsageError('Unknown command: ' + command)
   const allowed = options[command]
   const files: string[] = []
   const flags = new Map<string, string[]>()
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
+    if (flag === '--help' || flag === '-h') return { command: 'help' } as const
     if (!flag.startsWith('-')) {
       files.push(flag)
       continue
