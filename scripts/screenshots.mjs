@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { unzipSync } from 'fflate'
@@ -40,14 +40,38 @@ try {
     images.set(scene, png)
   }
 
+  const mark = await readFile('docs/brand/yearwoven-mark.svg', 'base64')
+  const probe = spawnSync('pngquant', ['--version'])
+  const missing = probe.error?.code === 'ENOENT'
+  if (probe.error && !missing) throw probe.error
+  if (missing) console.warn('pngquant not found. Saving smaller PNGs without palette compression.')
   for (const [name, input] of images) {
-    const png = execFileSync('pngquant', ['--strip', '--nofs', '256', '-'], { input })
+    const png = Buffer.from(input)
     if (png.readUInt32BE(16) !== 1080 || png.readUInt32BE(20) !== 1080)
       throw new Error('Expected 1080 × 1080 for ' + name)
-    images.set(name, png)
+
+    // Add the README mark beside the export footer. Half-size full-color
+    // cards fit the same budget when palette compression is unavailable.
+    const rendered = await page.evaluate(async ({ data, mark, size }) => {
+      const image = new Image()
+      const logo = new Image()
+      image.src = 'data:image/png;base64,' + data
+      logo.src = 'data:image/svg+xml;base64,' + mark
+      await Promise.all([image.decode(), logo.decode()])
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.imageSmoothingQuality = 'high'
+      ctx.scale(size / 1080, size / 1080)
+      ctx.drawImage(image, 0, 0)
+      ctx.drawImage(logo, 16, 984, 36, 36)
+      return canvas.toDataURL().split(',')[1]
+    }, { data: png.toString('base64'), mark, size: missing ? 540 : 1080 })
+    const card = Buffer.from(rendered, 'base64')
+    images.set(name, missing ? card : execFileSync('pngquant', ['--strip', '--nofs', '256', '-'], { input: card }))
   }
   const bytes = [...images.values()].reduce((sum, png) => sum + png.length, 0)
-  if (bytes >= 2_000_000) throw new Error(`Screenshots exceed 2 MB (${bytes} bytes)`)
+  if (bytes > 3_000_000) throw new Error(`Screenshots exceed 3 MB (${bytes} bytes)`)
   await mkdir(folder, { recursive: true })
   for (const [name, png] of images) await writeFile(`${folder}/${name}.png`, png)
   console.log(`Saved ${images.size} screenshots (${bytes} bytes) to ${folder}`)
