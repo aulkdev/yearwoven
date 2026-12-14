@@ -1686,7 +1686,7 @@ function transcriptMinutes(session) {
 }
 function stretchMinutes(session) {
   const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 6e4);
-  if (session.stretchPrompts === void 0 && span > gapMinutes && span !== session.minutes) return void 0;
+  if (session.stretchPrompts === void 0 && span > gapMinutes && span - session.minutes > gapMinutes) return void 0;
   return span;
 }
 function longestStretch(times, prompts) {

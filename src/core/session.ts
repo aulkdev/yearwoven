@@ -39,8 +39,8 @@ export function transcriptMinutes(session: SessionAgg) {
 export function stretchMinutes(session: SessionAgg) {
   const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 60000)
   // Older files kept no event timeline. A longer span is only provably
-  // continuous if every gap contributed to the active minutes.
-  if (session.stretchPrompts === undefined && span > gapMinutes && span !== session.minutes) return undefined
+  // continuous if the time it excludes could not hide a six-hour gap.
+  if (session.stretchPrompts === undefined && span > gapMinutes && span - session.minutes > gapMinutes) return undefined
   return span
 }
 

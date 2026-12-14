@@ -286,6 +286,17 @@ test('legacy spans retain six-hour ties and fully active longer sessions', () =>
   expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(360)
 })
 
+test('a legacy span with a short break and under six hours excluded keeps its length', () => {
+  const b = new StatsBuilder(2026, 'UTC')
+  for (let minute = 0; minute <= 420; minute += 15)
+    if (minute < 180 || minute > 225) b.add({ ...prompt, ts: prompt.ts + minute * 60000 })
+  const raw = b.result()
+  delete raw.sessions.s.stretchPrompts
+  expect(raw.sessions.s.minutes).toBeLessThan(420)
+  // The stretch survives; the year's 25 occupied quarters still cap it.
+  expect(derive(raw, { asOf: '', models: [] }).longestSession.minutes).toBe(375)
+})
+
 test('a sparse stretch cannot exceed the year’s occupied quarters', () => {
   const b = new StatsBuilder(2026, 'UTC')
   b.add(prompt)
