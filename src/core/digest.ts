@@ -2,10 +2,13 @@ import { createScrubber, type ScrubOptions } from './scrub.js'
 import { derive } from './derive.js'
 import { defaultPricing } from './pricing.js'
 import { StatsBuilder } from './stats-builder.js'
-import { canonicalStatKeys, statKeys, statValues } from './stat-values.js'
-import type { ActivityEvent, Coverage, SourceId, Stats } from './types.js'
+import { canonicalStatKeys, statKeys, statValues, transcriptCoverage, transcriptStats } from './stat-values.js'
+import { calendar } from './time.js'
+import { sourceIds, type ActivityEvent, type Coverage, type SourceId, type Stats } from './types.js'
 
 export const DIGEST_LIMIT = 200_000
+type TranscriptRanges = Partial<Record<SourceId, [string, string]>>
+
 export interface Digest {
   kind: 'yearwoven.digest'
   schemaVersion: 1
@@ -15,6 +18,8 @@ export interface Digest {
   projects: { label: string; samples: string[] }[]
   statKeys: string[]
   available: string[]
+  // Older digests only saved keys that passed the local coverage check.
+  transcripts?: { ranges: TranscriptRanges; nonzero: string[] }
 }
 
 type Sample = Digest['samples'][number]
@@ -70,9 +75,9 @@ function sampler(seed: number, options?: ScrubOptions) {
     return items
   }
 
-  function finish(year: number, available: string[]): Digest {
+  function finish(year: number, available: string[], transcripts?: Digest['transcripts']): Digest {
     const digest: Digest = { kind: 'yearwoven.digest', schemaVersion: 1, year, profile: 'cli',
-      samples: [], projects: [], statKeys: [...statKeys], available }
+      samples: [], projects: [], statKeys: [...statKeys], available, transcripts }
     let remaining = DIGEST_LIMIT - bytes(digest) - 1 // trailing newline on disk
     // Reserve most of the file for month-weighted excerpts. Count UTF-8
     // including escaping and array separators, without serializing the whole file per pick.
@@ -160,7 +165,13 @@ export async function buildDigest(events: AsyncIterable<ActivityEvent>, seed: nu
     for (const [source, range] of Object.entries(options.coverage)) builder.setCoverage(source as SourceId, range)
   const stats = options.stats ?? (builder && derive(builder.result(), defaultPricing))
   const values = stats && statValues(stats)
-  return samples.finish(year ?? new Date().getFullYear(), canonicalStatKeys.filter(key => values?.get(key)))
+  const ranges: TranscriptRanges = {}
+  for (const source of sourceIds) {
+    const range = stats?.coverage[source]
+    if (range?.transcriptFrom) ranges[source] = [range.transcriptFrom, range.transcriptTo ?? range.to]
+  }
+  const nonzero = Object.keys(transcriptStats).filter(key => stats && transcriptStats[key](stats))
+  return samples.finish(year ?? new Date().getFullYear(), canonicalStatKeys.filter(key => values?.get(key)), { ranges, nonzero })
 }
 
 export function mergeDigests(files: readonly Digest[], options?: ScrubOptions): Digest {
@@ -172,5 +183,30 @@ export function mergeDigests(files: readonly Digest[], options?: ScrubOptions): 
     for (const p of file.projects) for (const text of p.samples) samples.project(p.label, text)
   }
   const available = new Set(files.flatMap(file => file.available ?? []))
-  return samples.finish(year, canonicalStatKeys.filter(key => available.has(key)))
+  const keys = Object.keys(transcriptStats)
+  if (files.some(file => !file.transcripts)) {
+    // Without dates we cannot prove that different machines share a window.
+    if (files.length > 1) for (const key of keys) available.delete(key)
+    return samples.finish(year, canonicalStatKeys.filter(key => available.has(key)))
+  }
+  // Match stats merging: extend each source first, then intersect sources.
+  const dates = new Set(calendar(year))
+  const coverage: Stats['coverage'] = {}
+  const ranges: TranscriptRanges = {}
+  for (const source of sourceIds) {
+    for (const file of files) {
+      const pair = file.transcripts?.ranges?.[source]
+      if (!Array.isArray(pair) || !dates.has(pair[0]) || !dates.has(pair[1]) || pair[0] > pair[1]) continue
+      const previous = ranges[source]
+      const from = previous && previous[0] < pair[0] ? previous[0] : pair[0]
+      const to = previous && previous[1] > pair[1] ? previous[1] : pair[1]
+      ranges[source] = [from, to]
+      coverage[source] = { from, transcriptFrom: from, to }
+    }
+  }
+  const nonzero = keys.filter(key => files.some(f =>
+    Array.isArray(f.transcripts?.nonzero) && f.transcripts.nonzero.includes(key)))
+  for (const key of keys) available.delete(key)
+  if (transcriptCoverage(coverage).available) for (const key of nonzero) available.add(key)
+  return samples.finish(year, canonicalStatKeys.filter(key => available.has(key)), { ranges, nonzero })
 }

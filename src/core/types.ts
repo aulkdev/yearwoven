@@ -21,10 +21,12 @@ export interface ActivityEvent {
   source: SourceId
   sessionKey: string // sha256(source+sessionId).slice(0,16)
   ts: number // epoch ms
+  sourceOrder?: number // original row position for readers that delay events
   kind: 'prompt' | 'assistant' | 'tool' | 'interrupt' | 'commit'
   project?: string // label only
   model?: string
   tokens?: Tokens
+  dailyTotal?: boolean // aggregate usage with no observed session or message
   messageKey?: string
   tool?: string
   phraseHits?: Partial<Record<PhraseKey, number>>
@@ -62,6 +64,7 @@ export interface DayAgg extends DailyUsage {
 
 export interface SessionAgg extends SessionTrace {
   stretchPrompts?: number
+  stretchProject?: string | null // differs from session project, null when unlabelled
   // A merged dial can come from history or a legacy recording with fewer
   // prompts. Keep these separate from session totals and measured stretches.
   stretchHistoryOnly?: boolean

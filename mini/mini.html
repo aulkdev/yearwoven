@@ -253,11 +253,11 @@ function start({year, title, eras, themes, rapidFire, signoff, style}) {
   const focus = f => Number.isFinite(f?.x) && Number.isFinite(f?.y)
   const extras = ['colors', 'focus', 'cards', 'density', 'slides']
   const keys = Object.keys(style ?? {})
-  // A motif can start the rotation on its own or in the legacy trio.
-  const legacy = motif(style?.motif) &&
-    (keys.length === 1 || Object.keys(palettes).includes(style.palette) && energy(style.energy))
+  const validStyle = (!keys.includes('motif') || motif(style.motif)) &&
+    (!keys.includes('palette') || Object.keys(palettes).includes(style.palette)) &&
+    (!keys.includes('energy') || energy(style.energy))
   const allowed = [...extras, 'motif', 'palette', 'energy']
-  if (!keys.every(k => allowed.includes(k)) || !(legacy || keys.some(k => extras.includes(k)))) style = {}
+  if (!style || !keys.every(k => allowed.includes(k)) || !validStyle && !keys.some(k => extras.includes(k))) style = {}
   if (motif(style.motif)) order.unshift(...order.splice(order.indexOf(style.motif), 1))
   function valid(list) {
     const a = Array.isArray(list) ? list.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) : []

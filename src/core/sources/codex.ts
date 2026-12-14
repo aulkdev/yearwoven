@@ -15,7 +15,7 @@ const source = 'codex'
 const interactiveClients = new Set(['codex-tui', 'codex_cli_rs', 'codex_vscode'])
 const isRow = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v)
 const name = (v: unknown) => typeof v === 'string' && v.length ? v : undefined
-const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0
+const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
 
 async function* transcripts(dir: string): AsyncGenerator<string> {
   const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
@@ -94,28 +94,42 @@ function userText(payload: Row): string | undefined {
 
 const injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i
 
-function usageDelta(info: unknown, key: string, totals: Map<string, Tokens>): Tokens | undefined {
+type Baseline = { gross: number; output: number; cached?: number; pendingCache?: number; cacheLimit?: number }
+
+function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): Tokens | undefined {
   if (!isRow(info) || !isRow(info.total_token_usage)) return
   const usage = info.total_token_usage
-  const input = count(usage.input_tokens)
-  const cacheRead = Math.min(input, count(usage.cached_input_tokens))
-  const total = { input: input - cacheRead, cacheRead, output: count(usage.output_tokens), cacheWrite: 0 }
   const prev = totals.get(key)
-  const delta = {
-    input: total.input - (prev?.input ?? 0),
-    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
-    output: total.output - (prev?.output ?? 0),
-    cacheWrite: 0,
+  const input = count(usage.input_tokens)
+  const cached = count(usage.cached_input_tokens)
+  const output = count(usage.output_tokens)
+  if (input === undefined && cached === undefined && output === undefined) return
+  const gross = input ?? prev?.gross ?? 0
+  const total: Baseline = { gross, output: output ?? prev?.output ?? 0 }
+  const increase = gross - (prev?.gross ?? 0)
+  const produced = total.output - (prev?.output ?? 0)
+  if (input === undefined) {
+    // Defer a cache-only reading until its gross input is known.
+    total.pendingCache = cached ?? prev?.pendingCache
+    total.cached = prev?.cached
+    // Each cumulative reading bounds how much of the previous gross was cached.
+    total.cacheLimit = Math.min(prev?.cacheLimit ?? gross, cached ?? gross)
+  } else {
+    // A gross reset invalidates both the old split and any pending reading.
+    const split = cached ?? (increase < 0 ? undefined : prev?.pendingCache ?? prev?.cached)
+    if (split !== undefined) total.cached = Math.min(gross, split)
   }
-  // A decrease starts a new baseline. Only subsequent increases count.
   totals.set(key, total)
-  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return
-  if (!delta.input && !delta.cacheRead && !delta.output) return
-  return delta
+  if (increase < 0 || produced < 0 || (!increase && !produced)) return
+  // A late split can describe input already counted. Charge only new input,
+  // and only the provable cached portion when the previous split was unknown.
+  const priorCacheLimit = prev?.cached ?? prev?.cacheLimit ?? prev?.gross ?? 0
+  const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit))
+  return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 }
 }
 
 async function* fileEvents(
-  path: string, home: string, opts: SourceOpts, totals: Map<string, Tokens>,
+  path: string, home: string, opts: SourceOpts, totals: Map<string, Baseline>,
 ): AsyncGenerator<ActivityEvent> {
   let sessionKey: string | undefined
   let cwd: string | undefined
@@ -185,7 +199,7 @@ async function* fileEvents(
 
 export async function* codexEvents(codexDir: string, opts: SourceOpts): AsyncGenerator<ActivityEvent> {
   const home = basename(codexDir) === '.codex' ? dirname(codexDir) : homedir()
-  const totals = new Map<string, Tokens>()
+  const totals = new Map<string, Baseline>()
   let files = 0
   let first = Infinity
   let last = -Infinity

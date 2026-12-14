@@ -65,6 +65,7 @@ var titles = [
   ["The Evening Explorer", "The After-Hours Builder", "The Twilight Shipper"]
 ];
 function fallbackTitle(s) {
+  if (!s.hours.some(Boolean)) return "Year in numbers";
   const hour2 = s.peakHours[0];
   const row = hour2 < 5 ? 0 : hour2 < 9 ? 1 : hour2 < 18 ? 2 : 3;
   const col = s.activeDays < 60 ? 0 : s.activeDays < 150 ? 1 : 2;
@@ -1114,7 +1115,7 @@ var basic = {
   "longestSession.minutes": (s) => s.longestSession.minutes
 };
 for (const key2 of phraseKeys) basic[key2] = (s) => s.phrases[key2];
-var transcript = {
+var transcriptStats = {
   interrupts: (s) => s.interrupts,
   toolCalls: (s) => s.toolCalls,
   activeHours: (s) => s.activeHours
@@ -1126,7 +1127,7 @@ var aliases = /* @__PURE__ */ new Map([
   ["tools", "toolCalls"]
 ]);
 for (const key2 of phraseKeys) aliases.set("phrases." + key2, key2);
-var canonicalStatKeys = Object.keys({ ...basic, ...transcript });
+var canonicalStatKeys = Object.keys({ ...basic, ...transcriptStats });
 var statKeys = [...canonicalStatKeys, ...aliases.keys()];
 var canonicalStat = (key2) => aliases.get(key2) ?? key2;
 var growthDays = 90;
@@ -1139,7 +1140,7 @@ function transcriptCoverage(coverage2) {
 }
 function statValues(s, coverage2 = s.coverage) {
   const transcripts3 = transcriptCoverage(coverage2).available;
-  const values = new Map(Object.entries(transcripts3 ? { ...basic, ...transcript } : basic).map(([key2, read]) => [key2, read(s)]));
+  const values = new Map(Object.entries(transcripts3 ? { ...basic, ...transcriptStats } : basic).map(([key2, read]) => [key2, read(s)]));
   for (const [alias, key2] of aliases) {
     const value = values.get(key2);
     if (value !== void 0) values.set(alias, value);
@@ -1529,15 +1530,21 @@ function userText(content) {
   }
   return parts.join("\n");
 }
-function* assistantEvents(base, message, messages, tools) {
+function* assistantEvents(base, message, messages, pending, tools) {
   const messageKey = name(message.id);
   if (messageKey && !messages.has(messageKey)) {
-    messages.add(messageKey);
     const usage3 = message.usage;
-    const model = name(message.model);
-    let tokens2;
-    if (isRow(usage3)) {
-      tokens2 = {
+    const first = pending.get(messageKey);
+    const model = name(message.model) ?? first?.model;
+    if (isRow(usage3) && [
+      usage3.input_tokens,
+      usage3.output_tokens,
+      usage3.cache_creation_input_tokens,
+      usage3.cache_read_input_tokens
+    ].some((n) => count(n))) {
+      messages.add(messageKey);
+      pending.delete(messageKey);
+      const tokens2 = {
         input: count(usage3.input_tokens),
         output: count(usage3.output_tokens),
         cacheWrite: count(usage3.cache_creation_input_tokens),
@@ -1547,8 +1554,10 @@ function* assistantEvents(base, message, messages, tools) {
       if (hour2) tokens2.cacheWrite1h = Math.min(hour2, tokens2.cacheWrite);
       if (model?.toLowerCase() === "claude-haiku-5-5" && tokens2.input + tokens2.cacheRead + tokens2.cacheWrite > 1e5)
         tokens2.longContext = { ...tokens2 };
+      yield { ...first ?? base, kind: "assistant", messageKey, model, tokens: tokens2 };
+    } else if (!first) {
+      pending.set(messageKey, { ...base, kind: "assistant", messageKey, model });
     }
-    yield { ...base, kind: "assistant", messageKey, model, tokens: tokens2 };
   }
   if (!Array.isArray(message.content)) return;
   for (const item of message.content) {
@@ -1601,46 +1610,51 @@ async function* cacheEvents(dir, opts, transcriptDates, covered) {
       const total = count(amount);
       if (!total) continue;
       covered.add(date4);
-      yield { ...base, kind: "assistant", model, tokens: splitTokens(total, usage3[model]) };
+      yield { ...base, dailyTotal: true, kind: "assistant", model, tokens: splitTokens(total, usage3[model]) };
     }
   }
   for (const { row, base, date: date4 } of days(cache.dailyActivity)) {
     const calls = count(row.toolCallCount);
     if (calls || count(row.sessionCount)) covered.add(date4);
-    for (let i = 0; i < calls; i++) yield { ...base, kind: "tool", tool: "other" };
+    for (let i = 0; i < calls; i++) yield { ...base, dailyTotal: true, kind: "tool", tool: "other" };
   }
 }
 async function* claudeCodeEvents(claudeDir, opts) {
   const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const home = basename(claudeDir) === ".claude" ? dirname(claudeDir) : homedir();
-  const transcriptSessions = /* @__PURE__ */ new Set();
+  const promptedSessions = /* @__PURE__ */ new Set();
   const messages = /* @__PURE__ */ new Set();
+  const pending = /* @__PURE__ */ new Map();
   const tools = /* @__PURE__ */ new Set();
   const covered = /* @__PURE__ */ new Set();
   const transcriptDates = /* @__PURE__ */ new Set();
+  function observe(ts, history = false) {
+    const { date: date4 } = clock(ts);
+    covered.add(date4);
+    if (!history) transcriptDates.add(date4);
+  }
+  let sourceOrder = 0;
   for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
     const id = name(row.sessionId);
-    if (!id || history && transcriptSessions.has(id)) continue;
-    if (!history) transcriptSessions.add(id);
+    if (!id || history && promptedSessions.has(id)) continue;
     if (typeof row.timestamp !== "string" && typeof row.timestamp !== "number") continue;
     const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : row.timestamp;
     if (new Date(ts).getFullYear() !== opts.year) continue;
-    const { date: date4 } = clock(ts);
     const base = {
       source,
       ts,
+      sourceOrder: sourceOrder++,
       sessionKey: createHash("sha256").update(source + ":" + id).digest("hex").slice(0, 16),
       project: cwd ? projectLabel(cwd, home, opts.labels) : void 0
     };
     const message = !history && isRow(row.message) ? row.message : void 0;
     if (!history && row.type === "assistant") {
       if (!message || message.model === "<synthetic>") continue;
-      let emitted = false;
-      for (const event of assistantEvents(base, message, messages, tools)) {
-        emitted = true;
+      for (const event of assistantEvents(base, message, messages, pending, tools)) {
+        observe(event.ts);
+        if (event.ts !== ts) observe(ts);
         yield event;
       }
-      if (!emitted) continue;
     } else {
       if (!history) {
         if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) continue;
@@ -1654,11 +1668,15 @@ async function* claudeCodeEvents(claudeDir, opts) {
         if (history) continue;
         yield { ...base, kind: "interrupt" };
       } else {
+        if (!history) promptedSessions.add(id);
         yield { ...base, kind: "prompt", ...history && { historyOnly: true }, phraseHits: countPhrases(text2), ...opts.includeText ? { text: text2 } : {} };
       }
+      observe(ts, history);
     }
-    covered.add(date4);
-    if (!history) transcriptDates.add(date4);
+  }
+  for (const event of pending.values()) {
+    observe(event.ts);
+    yield event;
   }
   yield* cacheEvents(claudeDir, opts, transcriptDates, covered);
   if (covered.size) {
@@ -1684,7 +1702,7 @@ var source2 = "codex";
 var interactiveClients = /* @__PURE__ */ new Set(["codex-tui", "codex_cli_rs", "codex_vscode"]);
 var isRow2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var name2 = (v) => typeof v === "string" && v.length ? v : void 0;
-var count2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
+var count2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : void 0;
 async function* transcripts2(dir) {
   const entries = await readdir2(dir, { withFileTypes: true }).catch((error) => {
     if (isRow2(error) && error.code === "ENOENT") return [];
@@ -1754,20 +1772,28 @@ var injected = /^(?:<(?:environment_context|user_instructions|subagent_notificat
 function usageDelta(info, key2, totals) {
   if (!isRow2(info) || !isRow2(info.total_token_usage)) return;
   const usage3 = info.total_token_usage;
-  const input = count2(usage3.input_tokens);
-  const cacheRead = Math.min(input, count2(usage3.cached_input_tokens));
-  const total = { input: input - cacheRead, cacheRead, output: count2(usage3.output_tokens), cacheWrite: 0 };
   const prev = totals.get(key2);
-  const delta = {
-    input: total.input - (prev?.input ?? 0),
-    cacheRead: total.cacheRead - (prev?.cacheRead ?? 0),
-    output: total.output - (prev?.output ?? 0),
-    cacheWrite: 0
-  };
+  const input = count2(usage3.input_tokens);
+  const cached = count2(usage3.cached_input_tokens);
+  const output = count2(usage3.output_tokens);
+  if (input === void 0 && cached === void 0 && output === void 0) return;
+  const gross = input ?? prev?.gross ?? 0;
+  const total = { gross, output: output ?? prev?.output ?? 0 };
+  const increase = gross - (prev?.gross ?? 0);
+  const produced = total.output - (prev?.output ?? 0);
+  if (input === void 0) {
+    total.pendingCache = cached ?? prev?.pendingCache;
+    total.cached = prev?.cached;
+    total.cacheLimit = Math.min(prev?.cacheLimit ?? gross, cached ?? gross);
+  } else {
+    const split = cached ?? (increase < 0 ? void 0 : prev?.pendingCache ?? prev?.cached);
+    if (split !== void 0) total.cached = Math.min(gross, split);
+  }
   totals.set(key2, total);
-  if (delta.input < 0 || delta.cacheRead < 0 || delta.output < 0) return;
-  if (!delta.input && !delta.cacheRead && !delta.output) return;
-  return delta;
+  if (increase < 0 || produced < 0 || !increase && !produced) return;
+  const priorCacheLimit = prev?.cached ?? prev?.cacheLimit ?? prev?.gross ?? 0;
+  const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit));
+  return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 };
 }
 async function* fileEvents(path, home, opts, totals) {
   let sessionKey;
@@ -1942,9 +1968,9 @@ function buildViewModel(y, o, hosting) {
   const visible = (text2) => !mentions(text2, hidden);
   const safe = (text2) => reveal ? visible(text2) : guardPublic(text2, ctx).ok;
   const coverage2 = { ...s.coverage, ...meta.coverage };
-  const transcript2 = transcriptCoverage(coverage2);
-  const note = transcript2.since > meta.year + "-01-31" && transcript2.until >= transcript2.since ? copy.coverage(transcript2.since, transcript2.until, coverage2["claude-code"]?.transcriptFrom === transcript2.since) : void 0;
-  const full = transcript2.available;
+  const transcript = transcriptCoverage(coverage2);
+  const note = transcript.since > meta.year + "-01-31" && transcript.until >= transcript.since ? copy.coverage(transcript.since, transcript.until, coverage2["claude-code"]?.transcriptFrom === transcript.since) : void 0;
+  const full = transcript.available;
   const values = statValues(s, coverage2);
   const scenes = [];
   function untrusted(guarded, slot, text2, fallback) {
@@ -1979,7 +2005,10 @@ function buildViewModel(y, o, hosting) {
   if (cost) price.cost = copy.cost(s.cost);
   const title = (guarded) => e?.title ? untrusted(guarded, "title", interpolate(e.title.text, values), fallbackTitle(s)) : fallbackTitle(s);
   const fingerprint = { year: meta.year, daily: s.daily, months: s.months };
-  add("cover", { year, sessions }, hosting ? { daily: s.daily } : { ...fingerprint, sessions: s.sessions });
+  const usageOnly = !s.prompts && !s.sessions;
+  const toolLabel = usageOnly && !s.agentRuns ? "Cached tool calls" : "Tool calls";
+  const usage3 = s.agentRuns ? number(s.agentRuns) + (s.agentRuns === 1 ? " agent run" : " agent runs") : s.tokens.total ? copy.tokens(s.tokens.total) + " from cached totals" : s.toolCalls ? number(s.toolCalls) + (s.toolCalls === 1 ? " cached tool call" : " cached tool calls") : copy.commits(s.commits.count);
+  add("cover", { year, ...usageOnly ? { usage: usage3 } : { sessions } }, hosting ? { daily: s.daily } : { ...fingerprint, sessions: s.sessions });
   if (s.activeDays) {
     const { from, to } = s.longestStreak;
     add("showingUp", { days, streak, ...hours2 }, hosting ? { daily: s.daily } : {
@@ -2100,7 +2129,7 @@ function buildViewModel(y, o, hosting) {
     const { sessions: sessions2, share, prompts } = s.bySource[source5];
     return { source: source5, sessions: sessions2, share, prompts };
   });
-  if (sources.length || models.length)
+  if (s.prompts && (sources.length || models.length))
     add("crew", {}, hosting ? {
       sources: sources.map(({ source: source5, share, prompts }) => ({ source: source5, share, prompts })),
       models: models.map(({ name: name3 }) => ({ name: name3 }))
@@ -2137,12 +2166,12 @@ function buildViewModel(y, o, hosting) {
   if (moves2.length) add("topMoves", {}, { rows: moves2 }, true);
   const { sessionMinutes, autonomy, interruptsPerSession } = s.growth;
   const comparison = ({ early, late }) => ({ early, late });
-  if (transcript2.comparable && [sessionMinutes, autonomy, interruptsPerSession].some((m) => m.early || m.late)) {
+  if (transcript.comparable && [sessionMinutes, autonomy, interruptsPerSession].some((m) => m.early || m.late)) {
     const guarded = [];
     const fallback = copy.growthLine(s);
     const line = tierLine(guarded, "line", e?.growth, fallback);
     const format = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-    const from = Date.parse(transcript2.since), to = Date.parse(transcript2.until);
+    const from = Date.parse(transcript.since), to = Date.parse(transcript.until);
     const offset = (growthDays - 1) * 864e5;
     const span = format.format(from) + "\u2013" + format.format(from + offset) + " vs. " + format.format(to - offset) + "\u2013" + format.format(to);
     add("growth", { line, span }, {
@@ -2154,22 +2183,26 @@ function buildViewModel(y, o, hosting) {
   const badges = s.badges.filter((b) => full || !["longHaul", "toolbox"].includes(b.id)).map(({ id, name: name3, tier: tier2, value }) => hosting ? { id, name: name3 } : { id, name: name3, tier: tier2, value });
   if (badges.length) add("badges", {}, { badges }, badges.some((b) => ["longHaul", "toolbox"].includes(b.id)));
   const titleGuarded = [];
-  add("title", {
+  if (s.hours.some(Boolean)) add("title", {
     title: title(titleGuarded),
     why: tierLine(titleGuarded, "why", e?.title?.why, copy.why(s)),
     ...!hosting && e?.title?.emoji && { emoji: untrusted(titleGuarded, "emoji", e.title.emoji, copy.emoji) }
   }, hosting ? {} : { hours: s.hours, daily: s.daily }, false, titleGuarded);
-  const panels = [
+  const panels = usageOnly ? [
+    ...s.agentRuns ? [["Agent runs", number(s.agentRuns)]] : [],
+    ...s.toolCalls ? [[toolLabel, number(s.toolCalls)]] : [],
+    ...s.commits.count ? [["Commits", number(s.commits.count)]] : []
+  ] : [
     ["Active days", number(s.activeDays)],
     ["Longest streak", number(s.longestStreak.days) + (s.longestStreak.days === 1 ? " day" : " days")],
     full && s.activeHours ? ["Active hours", s.activeHours < 0.5 ? "< 1" : "\u2248 " + number(Math.round(s.activeHours))] : ["Sessions", number(s.sessions)],
     families2.length ? ["Top model", families2[0].label] : ["Prompts", number(s.prompts)],
     groups[0].rows.length ? ["Top month", groups[0].rows[0].label] : ["Commits", number(s.commits.count)],
     ...moves2.length ? [["Top move", moves2[0].label]] : [],
-    ["Badges", number(badges.length)],
-    ...s.tokens.total ? [["Tokens", number(s.tokens.total)]] : [],
-    ...cost ? [["API list prices", "\u2248 " + copy.price(s.cost.usd)]] : []
+    ["Badges", number(badges.length)]
   ];
+  if (s.tokens.total) panels.push(["Tokens", number(s.tokens.total)]);
+  if (cost) panels.push(["API list prices", "\u2248 " + copy.price(s.cost.usd)]);
   const textures = {
     "Active days": s.daily,
     "Longest streak": [s.longestStreak.days],
@@ -2181,6 +2214,8 @@ function buildViewModel(y, o, hosting) {
     Commits: [s.commits.count],
     "Top move": moves2.map((row) => row.value),
     Badges: [badges.length],
+    "Agent runs": [s.agentRuns],
+    [toolLabel]: [s.toolCalls],
     Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
     ...cost && { "API list prices": Object.values(s.cost.bySource) }
   };
@@ -2191,7 +2226,7 @@ function buildViewModel(y, o, hosting) {
   add("summary", {
     year,
     title: title(summaryGuarded),
-    ...!hosting && { days, streak, sessions, ...hours2 },
+    ...!hosting && { ...usageOnly ? { usage: usage3 } : { days, streak, sessions }, ...hours2 },
     ...price
   }, hosting ? {
     daily: s.daily,
@@ -2586,6 +2621,9 @@ function validTrace({ start, activity: activity2, elapsedMinutes }) {
   return (activity2 === void 0 || Array.isArray(activity2) && activity2.length <= maxSlots && activity2.every((n) => Number.isSafeInteger(n) && n >= 0)) && (elapsedMinutes === void 0 || typeof elapsedMinutes === "number" && Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0);
 }
 var gapMinutes = 6 * 60;
+function stretchProject(session) {
+  return session.stretchProject === void 0 ? session.project : session.stretchProject ?? void 0;
+}
 function stretchFromHistory(session) {
   return !!(session.historyOnly || session.stretchHistoryOnly);
 }
@@ -2721,15 +2759,22 @@ var StatsBuilder = class {
     }
     const { sessionKey, ts, source: source5 } = e;
     const day = raw.days[date4] ??= newDay();
+    const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
+    if (e.kind === "tool") {
+      const name3 = e.tool ?? "other";
+      raw.tools[name3] = (raw.tools[name3] ?? 0) + 1;
+      day.tools++;
+      if (project) project.tools++;
+    }
+    if (e.kind === "assistant") this.recordAssistant(e, day, project);
+    if (e.dailyTotal) return;
     const session = raw.sessions[sessionKey] ??= { source: source5, first: ts, last: ts, prompts: 0, tools: 0, minutes: 0 };
     session.first = Math.min(session.first, ts);
     session.last = Math.max(session.last, ts);
-    if (e.project !== void 0) session.project ??= e.project;
     let times2 = this.times.get(sessionKey);
     if (!times2) this.times.set(sessionKey, times2 = []);
-    times2.push(ts);
+    times2.push({ ts, order: e.sourceOrder ?? times2.length, project: e.project });
     this.include(day.sessions, sessionKey);
-    const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
     if (project) this.include(project.sessions, sessionKey);
     switch (e.kind) {
       case "prompt": {
@@ -2754,46 +2799,50 @@ var StatsBuilder = class {
         }
         break;
       }
-      case "tool": {
-        const name3 = e.tool ?? "other";
-        raw.tools[name3] = (raw.tools[name3] ?? 0) + 1;
-        day.tools++;
+      case "tool":
         session.tools++;
-        if (project) project.tools++;
         break;
-      }
       case "interrupt":
         day.interrupts++;
         session.interrupts = (session.interrupts ?? 0) + 1;
         break;
-      case "assistant": {
-        day.assistant++;
-        if (!e.model && !e.tokens) break;
-        const model = e.model ?? "unknown";
-        const usage3 = raw.models[model] ??= { ...emptyTokens(), messages: 0 };
-        usage3.messages++;
-        if (!e.tokens) break;
-        addTokens(usage3, e.tokens);
-        addTokens(day.tokens, e.tokens);
-        const sourceModels = raw.tokensBySource[source5] ??= /* @__PURE__ */ Object.create(null);
-        addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
-        const models = project ? project.tokensByModel : dailyUsage(day, source5).unlinkedByModel ??= /* @__PURE__ */ Object.create(null);
-        addTokens(models[model] ??= emptyTokens(), e.tokens);
-        break;
-      }
     }
+  }
+  recordAssistant(e, day, project) {
+    const raw = this.raw;
+    const { source: source5 } = e;
+    if (!e.dailyTotal) day.assistant++;
+    if (!e.model && !e.tokens) return;
+    const model = e.model ?? "unknown";
+    const usage3 = raw.models[model] ??= { ...emptyTokens(), messages: 0 };
+    if (!e.dailyTotal) usage3.messages++;
+    if (!e.tokens) return;
+    addTokens(usage3, e.tokens);
+    addTokens(day.tokens, e.tokens);
+    const sourceModels = raw.tokensBySource[source5] ??= /* @__PURE__ */ Object.create(null);
+    addTokens(sourceModels[model] ??= emptyTokens(), e.tokens);
+    const models = project ? project.tokensByModel : dailyUsage(day, source5).unlinkedByModel ??= /* @__PURE__ */ Object.create(null);
+    addTokens(models[model] ??= emptyTokens(), e.tokens);
   }
   result() {
     const slots = /* @__PURE__ */ new Map();
     for (const day of Object.values(this.raw.days)) day.minutes = 0;
-    for (const [key2, times2] of this.times) {
+    for (const [key2, events] of this.times) {
       const session = this.raw.sessions[key2];
+      let first;
+      for (const event of events)
+        if (event.project !== void 0 && (!first || event.order < first.order)) first = event;
+      if (first) session.project = first.project;
       const prompts = this.promptTimes.get(key2);
       if (!prompts) continue;
-      times2.sort((a, b) => a - b);
+      events.sort((a, b) => a.ts - b.ts || a.order - b.order);
+      const times2 = events.map((e) => e.ts);
       prompts.sort((a, b) => a - b);
       const { start, elapsed, count: count4 } = longestStretch(session.historyOnly ? prompts : times2, prompts);
       session.stretchPrompts = count4;
+      const project = events.find((e) => e.ts >= start && e.ts <= start + elapsed && e.project !== void 0)?.project;
+      if (project !== session.project) session.stretchProject = project ?? null;
+      else delete session.stretchProject;
       const { date: date4, hour: hour2, minute } = this.clock(start);
       session.start = date4 + "T" + pad(hour2) + ":" + pad(minute);
       const bins = Math.min(maxSlots, Math.floor(elapsed / slotMs) + 1);
@@ -3008,7 +3057,7 @@ function activity(raw) {
   }
   let longestSession;
   for (const session of Object.values(raw.sessions)) {
-    const { source: source5, project, start: start2, activity: activity2 } = session;
+    const { source: source5, start: start2, activity: activity2 } = session;
     if (session.prompts === 0) {
       bySource2[source5].agentRuns++;
       continue;
@@ -3020,7 +3069,7 @@ function activity(raw) {
     const prompts2 = session.stretchPrompts ?? session.legacyPrompts ?? session.prompts;
     const winsTie = longestSession && minutes === longestSession.minutes && (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts2 > longestSession.prompts);
     if (!longestSession || minutes > longestSession.minutes || winsTie)
-      longestSession = { minutes, prompts: prompts2, project, start: start2, activity: activity2, ...historyOnly && { lowerBound: true } };
+      longestSession = { minutes, prompts: prompts2, project: stretchProject(session), start: start2, activity: activity2, ...historyOnly && { lowerBound: true } };
   }
   longestSession ??= { minutes: 0, prompts: 0 };
   longestSession.minutes = Math.min(longestSession.minutes, totalMinutes);
@@ -3119,7 +3168,13 @@ function validPool({ promptsByProject, unlinkedByModel }, projects) {
 function hasAggregates(raw) {
   if (!isRecord(raw) || !isRecord(raw.projects)) return false;
   const projects = raw.projects;
-  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && Object.values(raw.tokensBySource).every(tokenMap) && Object.values(projects).every((p) => isRecord(p) && tokenMap(p.tokensByModel)) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && validTokens(day.tokens) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
+  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && tokenMap(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && Object.values(raw.tokensBySource).every(tokenMap) && Object.values(projects).every((p) => isRecord(p) && tokenMap(p.tokensByModel)) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && validTokens(day.tokens) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchProject == null || typeof s.stretchProject === "string") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
+}
+function rejectLegacyCache({ sessions }) {
+  for (const key2 of Object.keys(sessions)) {
+    if (/^cache:\d{4}-\d{2}-\d{2}$/.test(key2) && sessions[key2].source === "claude-code")
+      throw new Error("This stats file was written by an older yearwoven. Run collect again on that machine.");
+  }
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -3129,6 +3184,7 @@ function parseStatsFile(file) {
   if (!("machine" in file) || typeof file.machine !== "string" || "machines" in file && (!Array.isArray(file.machines) || !file.machines.length || !file.machines.every((id) => typeof id === "string" && id.length)) || !("tool" in file) || typeof file.tool !== "string" || !("generatedAt" in file) || typeof file.generatedAt !== "string" || !("raw" in file) || !hasAggregates(file.raw))
     throw new Error("Incomplete yearwoven.stats file");
   const stats2 = file;
+  rejectLegacyCache(stats2.raw);
   return { ...stats2, machines: stats2.machines ?? [stats2.machine] };
 }
 
@@ -3303,7 +3359,7 @@ function sampler(seed, options2) {
     }
     return items;
   }
-  function finish(year, available) {
+  function finish(year, available, transcripts3) {
     const digest2 = {
       kind: "yearwoven.digest",
       schemaVersion: 1,
@@ -3312,7 +3368,8 @@ function sampler(seed, options2) {
       samples: [],
       projects: [],
       statKeys: [...statKeys],
-      available
+      available,
+      transcripts: transcripts3
     };
     let remaining = DIGEST_LIMIT - bytes(digest2) - 1;
     let budget = remaining * 0.2;
@@ -3391,7 +3448,13 @@ async function buildDigest(events, seed, options2 = {}) {
     for (const [source5, range2] of Object.entries(options2.coverage)) builder.setCoverage(source5, range2);
   const stats2 = options2.stats ?? (builder && derive(builder.result(), defaultPricing));
   const values = stats2 && statValues(stats2);
-  return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), canonicalStatKeys.filter((key2) => values?.get(key2)));
+  const ranges = {};
+  for (const source5 of sourceIds) {
+    const range2 = stats2?.coverage[source5];
+    if (range2?.transcriptFrom) ranges[source5] = [range2.transcriptFrom, range2.transcriptTo ?? range2.to];
+  }
+  const nonzero = Object.keys(transcriptStats).filter((key2) => stats2 && transcriptStats[key2](stats2));
+  return samples.finish(year ?? (/* @__PURE__ */ new Date()).getFullYear(), canonicalStatKeys.filter((key2) => values?.get(key2)), { ranges, nonzero });
 }
 function mergeDigests(files, options2) {
   const year = files[0].year;
@@ -3402,7 +3465,29 @@ function mergeDigests(files, options2) {
     for (const p of file.projects) for (const text2 of p.samples) samples.project(p.label, text2);
   }
   const available = new Set(files.flatMap((file) => file.available ?? []));
-  return samples.finish(year, canonicalStatKeys.filter((key2) => available.has(key2)));
+  const keys2 = Object.keys(transcriptStats);
+  if (files.some((file) => !file.transcripts)) {
+    if (files.length > 1) for (const key2 of keys2) available.delete(key2);
+    return samples.finish(year, canonicalStatKeys.filter((key2) => available.has(key2)));
+  }
+  const dates = new Set(calendar(year));
+  const coverage2 = {};
+  const ranges = {};
+  for (const source5 of sourceIds) {
+    for (const file of files) {
+      const pair = file.transcripts?.ranges?.[source5];
+      if (!Array.isArray(pair) || !dates.has(pair[0]) || !dates.has(pair[1]) || pair[0] > pair[1]) continue;
+      const previous = ranges[source5];
+      const from = previous && previous[0] < pair[0] ? previous[0] : pair[0];
+      const to = previous && previous[1] > pair[1] ? previous[1] : pair[1];
+      ranges[source5] = [from, to];
+      coverage2[source5] = { from, transcriptFrom: from, to };
+    }
+  }
+  const nonzero = keys2.filter((key2) => files.some((f) => Array.isArray(f.transcripts?.nonzero) && f.transcripts.nonzero.includes(key2)));
+  for (const key2 of keys2) available.delete(key2);
+  if (transcriptCoverage(coverage2).available) for (const key2 of nonzero) available.add(key2);
+  return samples.finish(year, canonicalStatKeys.filter((key2) => available.has(key2)), { ranges, nonzero });
 }
 
 // src/core/merge.ts
@@ -3457,9 +3542,11 @@ function mergeUsage(a, b) {
 function mergeSession(a, b) {
   const project = [a.project, b.project].sort()[0];
   const recorded = (s) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1;
+  const tracePrompts = (s) => s.stretchPrompts ?? s.legacyPrompts ?? s.prompts;
   const [trace] = [a, b].sort((x, y) => {
     const left = stretchMinutes(x), right = stretchMinutes(y);
-    return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts);
+    const xLabel = stretchProject(x) ?? "", yLabel = stretchProject(y) ?? "";
+    return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || tracePrompts(y) - tracePrompts(x) || xLabel.localeCompare(yLabel) || (xLabel < yLabel ? -1 : xLabel > yLabel ? 1 : 0);
   });
   const historyOnly = a.historyOnly && b.historyOnly;
   const totals = [a, b].map(transcriptMinutes).filter((n) => n !== void 0);
@@ -3475,6 +3562,7 @@ function mergeSession(a, b) {
     ...totals.length > 0 && { transcriptMinutes: Math.max(...totals) },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
     ...trace.stretchPrompts !== void 0 ? { stretchPrompts: trace.stretchPrompts } : { legacyPrompts: trace.legacyPrompts ?? trace.prompts },
+    ...stretchProject(trace) !== project && { stretchProject: stretchProject(trace) ?? null },
     ...trace.start && { start: trace.start },
     ...trace.activity && { activity: [...trace.activity] },
     ...elapsedMinutes !== void 0 && { elapsedMinutes },
@@ -3542,6 +3630,13 @@ var overlapNote = "Overlapping sessions. Some totals may be doubled.";
 function mergeStatsFiles(files) {
   return mergeStatsWithMachines(files).raw;
 }
+function canonicalContent(raw, legacy) {
+  return JSON.stringify(raw, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const strip = legacy?.has(value);
+    return Object.fromEntries(Object.keys(value).sort().filter((key2) => !strip || key2 !== "longContext" && key2 !== "cacheWrite1h").map((key2) => [key2, value[key2]]));
+  });
+}
 function legacyContent(raw, content) {
   const detailed = /* @__PURE__ */ new Set();
   function include(t) {
@@ -3555,34 +3650,56 @@ function legacyContent(raw, content) {
     for (const pool of [day, ...Object.values(day.usageBySource ?? {})])
       Object.values(pool.unlinkedByModel ?? {}).forEach(include);
   }
-  if (!detailed.size) return content;
-  return JSON.stringify(raw, function(key2, value) {
-    if ((key2 === "longContext" || key2 === "cacheWrite1h") && detailed.has(this)) return void 0;
-    return value;
-  });
+  return detailed.size ? canonicalContent(raw, detailed) : content;
 }
 var machineIds = (file) => file.machines ?? [file.machine];
+function historyVersion(raw, content) {
+  const labels = /* @__PURE__ */ new Map();
+  let base = raw;
+  for (const [id, session] of Object.entries(raw.sessions)) {
+    if (session.stretchProject === void 0) continue;
+    if (base === raw) base = { ...raw, sessions: { ...raw.sessions } };
+    labels.set(id, session.stretchProject);
+    base.sessions[id] = { ...session };
+    delete base.sessions[id].stretchProject;
+  }
+  const priced = labels.size ? canonicalContent(base) : content;
+  const legacy = legacyContent(base, priced);
+  return { content, legacy, priced, labels };
+}
+function includesVersion(candidate2, older) {
+  if (older.priced !== older.legacy && candidate2.priced !== older.priced) return false;
+  for (const [id, label] of older.labels)
+    if (candidate2.labels.get(id) !== label) return false;
+  return true;
+}
 function uniqueHistories(files) {
   if (files.length === 1) return files;
   const exact = /* @__PURE__ */ new Map();
-  const upgrades = /* @__PURE__ */ new Map();
+  const versions = /* @__PURE__ */ new Map();
   for (const file of files) {
-    const content = JSON.stringify(file.raw);
+    const content = canonicalContent(file.raw);
     const copies = exact.get(content);
     if (copies) {
       copies.push(file);
       continue;
     }
     exact.set(content, [file]);
-    const legacy = legacyContent(file.raw, content);
-    if (legacy !== content) upgrades.set(legacy, upgrades.has(legacy) ? null : content);
+    const version = historyVersion(file.raw, content);
+    const group = versions.get(version.legacy) ?? [];
+    group.push(version);
+    versions.set(version.legacy, group);
   }
   const histories = /* @__PURE__ */ new Map();
-  for (const [content, copies] of exact) {
-    const id = upgrades.get(content) ?? content;
-    const group = histories.get(id) ?? [];
-    group.push(...copies);
-    histories.set(id, group);
+  for (const group of versions.values()) {
+    const richest = group.filter((v) => !group.some((other) => other !== v && includesVersion(other, v)));
+    for (const version of group) {
+      const matches = richest.filter((v) => includesVersion(v, version));
+      const id = matches.length === 1 ? matches[0].content : version.content;
+      const copies = histories.get(id) ?? [];
+      copies.push(...exact.get(version.content));
+      histories.set(id, copies);
+    }
   }
   const required = /* @__PURE__ */ new Set();
   for (const [first, ...copies] of histories.values()) {
@@ -3606,6 +3723,7 @@ function uniqueHistories(files) {
 }
 function mergeStatsWithMachines(files) {
   if (!files.length) throw new Error("Expected at least one stats file");
+  for (const file of files) rejectLegacyCache(file.raw);
   const unique = uniqueHistories(files);
   const machines = [...new Set(unique.flatMap(machineIds))].sort();
   const raws = unique.map(({ raw, machine }) => ({
@@ -3616,8 +3734,9 @@ function mergeStatsWithMachines(files) {
   const merged = raws.reduce((a, b) => {
     if (a.year !== b.year) throw new Error(`Cannot merge different years (${a.year} and ${b.year})`);
     return {
+      // Growth assigns absolute session bounds to dates. Keep local day buckets intact.
       year: a.year,
-      timeZone: a.timeZone,
+      timeZone: a.timeZone === b.timeZone ? a.timeZone : "UTC",
       days: mergeRecords(a.days, b.days, mergeDay),
       hours: sumHours(a.hours, b.hours),
       sessions: mergeRecords(a.sessions, b.sessions, (x, y, key2) => {
@@ -3645,7 +3764,7 @@ function mergeStatsWithMachines(files) {
   if (collisions.size)
     merged.warnings.push(`${collisions.size} sessions appear in more than one stats file; their per-day counts may be doubled`);
   if (raws.some((raw) => raw.timeZone !== merged.timeZone))
-    merged.warnings.push(`Stats files use different time zones. Keeping ${merged.timeZone}`);
+    merged.warnings.push(`Stats files use different time zones. Using ${merged.timeZone}`);
   return { raw: merged, machines };
 }
 function merge(files, options2) {
@@ -4554,8 +4673,8 @@ async function collect(args) {
   const sources = Object.entries(raw.coverage);
   console.error("Sources: " + sources.length);
   for (const [source5, dates] of sources) {
-    const transcript2 = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
-    console.error(`${source5}: ${dates.from} to ${dates.to}${transcript2}`);
+    const transcript = dates.transcriptFrom ? ` (transcripts from ${dates.transcriptFrom})` : "";
+    console.error(`${source5}: ${dates.from} to ${dates.to}${transcript}`);
   }
   const { sessions, agentRuns } = countSessions(raw);
   console.error("Sessions: " + sessions);

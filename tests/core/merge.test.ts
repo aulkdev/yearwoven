@@ -693,3 +693,144 @@ test('stats reject malformed merged recording metadata', () => {
     expect.soft(() => parseStatsFile({ ...file, raw: { ...file.raw, sessions } })).toThrow(/Incomplete/)
   }
 })
+
+test('reordering day keys preserves one history even across pricing upgrades', () => {
+  const b = builder()
+  record(b, 'first', 1)
+  record(b, 'second', 25)
+  const raw = b.result()
+  const reordered = structuredClone(raw)
+  reordered.days = Object.fromEntries(Object.entries(raw.days).reverse())
+  expect.soft(mergeRaw(raw, reordered).days[date].prompts).toBe(1)
+  reordered.days[date].tokens.cacheWrite1h = 1
+  expect(mergeRaw(raw, reordered).days[date]).toMatchObject({ prompts: 1, tokens: { cacheWrite1h: 1 } })
+})
+
+test('mixed time zones use UTC for Growth in either order', () => {
+  const a = builder(), b = new StatsBuilder(2026, 'America/Los_Angeles')
+  a.setCoverage('codex', { from: date, transcriptFrom: date, to: '2026-12-31' })
+  record(a, 'early', 1)
+  record(b, 'late', 360 * 24)
+  const left = a.result(), right = b.result()
+  for (const merged of [mergeRaw(left, right), mergeRaw(right, left)]) {
+    expect.soft(derive(merged, defaultPricing).growth.autonomy).toEqual({ early: 1, late: 1 })
+    expect(merged.timeZone).toBe('UTC')
+  }
+})
+
+test('the dial uses the project of the longest local stretch', () => {
+  const b = builder()
+  const event = { kind: 'prompt', source: 'codex', sessionKey: 'same' } as const
+  b.add({ ...event, ts: start, project: 'apple' })
+  b.add({ ...event, ts: start + 8 * 3600000, project: 'pear' })
+  b.add({ ...event, ts: start + 9 * 3600000, project: 'pear' })
+  expect(derive(b.result(), defaultPricing).longestSession.project).toBe('pear')
+})
+
+test.each(['pear', undefined])('the dial keeps the winning recording’s project across machines (%s)', project => {
+  const a = builder(), b = builder()
+  const event = { kind: 'prompt', source: 'codex', sessionKey: 'same', ts: start } as const
+  a.add({ ...event, project: 'apple' })
+  b.add({ ...event, project })
+  b.add({ ...event, project, ts: start + 60000 })
+  const left = a.result(), right = b.result()
+  for (const raw of [mergeRaw(left, right), mergeRaw(right, left)])
+    expect(derive(raw, defaultPricing).longestSession.project).toBe(project)
+})
+
+test('parsing and direct merges reject legacy Claude cache sessions', () => {
+  const b = builder()
+  b.add({ source: 'claude-code', sessionKey: 'cache:2026-05-02', kind: 'tool', ts: start })
+  const file = createStatsFile(b.result(), 'test')
+  const error = new Error('This stats file was written by an older yearwoven. Run collect again on that machine.')
+  expect.soft(() => parseStatsFile(file)).toThrow(error)
+  expect.soft(() => mergeStatsFiles([file])).toThrow(error)
+})
+
+test('only the exact Claude cache key is reserved', () => {
+  const b = builder()
+  b.add({ source: 'codex', sessionKey: 'cache:2026-05-02', kind: 'tool', ts: start })
+  b.add({ source: 'claude-code', sessionKey: 'cache:2026-05-02-extra', kind: 'tool', ts: start })
+  const file = createStatsFile(b.result(), 'test')
+  expect(mergeStatsFiles([parseStatsFile(file)])).toEqual(file.raw)
+})
+
+test('synced histories retain a unique stretch project upgrade in either order', () => {
+  const b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', project: 'pear' } as const
+  b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 9), project: 'apple' })
+  for (const minute of [0, 15]) b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 17, minute) })
+  b.add({ ...event, kind: 'assistant', model: 'm', ts: Date.UTC(2026, 5, 1, 17, 16),
+    tokens: { input: 42, output: 0, cacheRead: 0, cacheWrite: 0 } })
+  const current = parseStatsFile({ ...createStatsFile(b.result(), 'test', ['b']), machine: 'b' })
+  const legacy = structuredClone(current)
+  delete legacy.raw.sessions.s.stretchProject
+  const old = parseStatsFile({ ...legacy, machine: 'a', machines: ['a'] })
+  const unknown = structuredClone(current)
+  unknown.raw.sessions.s.stretchProject = null
+  for (const richer of [current, unknown]) {
+    for (const files of [[old, richer], [richer, old]]) {
+      const raw = mergeStatsFiles(files)
+      expect.soft(raw.days['2026-06-01'].prompts).toBe(3)
+      expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+      expect.soft(raw.warnings).toEqual([])
+      expect.soft(derive(raw, defaultPricing).longestSession.project).toBe(richer.raw.sessions.s.stretchProject ?? undefined)
+    }
+  }
+  expect(mergeStatsFiles([current, unknown]).overlap).toBe(true)
+  expect(mergeStatsFiles([old, current, unknown]).days['2026-06-01'].prompts).toBe(9)
+  const priced = structuredClone(current)
+  priced.raw.models.m.cacheWrite1h = 0
+  expect(mergeStatsFiles([old, current, priced])).toEqual(priced.raw)
+})
+
+test('a shorter recording cannot break a three-way dial tie in any order', () => {
+  function trace(project: string, minutes: number[]) {
+    const b = builder()
+    for (const minute of minutes)
+      b.add({ source: 'claude-code', sessionKey: 's', project, kind: 'prompt', ts: start + minute * 60000 })
+    return parseStatsFile({ ...createStatsFile(b.result(), 'test', [project]), machine: project })
+  }
+  const a = trace('apple', [0, 15]), b = trace('pear', [0, 15]), c = trace('plum', [0, 1, 2])
+  for (const files of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+    const dial = derive(mergeStatsFiles(files), defaultPricing).longestSession
+    expect.soft(dial, files.map(f => f.machine).join()).toMatchObject({ minutes: 15, prompts: 2, activity: [1, 1], project: 'apple' })
+  }
+})
+
+test('synced out-of-order prompts keep the first project in source order', () => {
+  const b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', project: 'pear' } as const
+  for (const minute of [0, 15]) b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 17, minute) })
+  b.add({ ...event, kind: 'assistant', model: 'm', ts: Date.UTC(2026, 5, 1, 17, 16),
+    tokens: { input: 42, output: 0, cacheRead: 0, cacheWrite: 0 } })
+  b.add({ ...event, kind: 'prompt', ts: Date.UTC(2026, 5, 1, 9), project: 'apple' })
+  const current = b.result(), old = structuredClone(current)
+  old.sessions.s.project = 'pear'
+  delete old.sessions.s.stretchProject
+  expect.soft(current.sessions.s.project).toBe('pear')
+  for (const raw of [mergeRaw(old, current), mergeRaw(current, old)]) {
+    expect.soft(raw.days['2026-06-01'].prompts).toBe(3)
+    expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+    expect.soft(raw.warnings).toEqual([])
+    expect.soft(derive(raw, defaultPricing).longestSession).toMatchObject({ project: 'pear', minutes: 16 })
+  }
+})
+
+test('dial ties between distinct projects that collate equally use code-unit order', () => {
+  const a = builder(), b = builder()
+  const event = { source: 'claude-code', sessionKey: 's', kind: 'prompt' } as const
+  const composed = 'caf\u00e9', decomposed = 'cafe\u0301'
+  for (const minute of [0, 15, 480]) {
+    const ts = Date.UTC(2026, 5, 1, 0, minute)
+    if (minute < 480) a.add({ ...event, project: composed, ts })
+    b.add({ ...event, project: decomposed, ts })
+  }
+  const left = a.result(), right = b.result()
+  for (const raw of [mergeRaw(left, right), mergeRaw(right, left)]) {
+    expect.soft(raw.sessions.s.stretchProject).toBeUndefined()
+    expect.soft(derive(raw, defaultPricing).longestSession).toMatchObject({
+      project: decomposed, minutes: 15, prompts: 2, activity: [1, 1],
+    })
+  }
+})

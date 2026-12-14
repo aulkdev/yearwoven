@@ -435,6 +435,24 @@ test('duplicating the only contributor’s history preserves one machine in buil
   expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
 })
 
+test.each(['build', 'merge'])('%s rejects legacy Claude cache sessions before writing output', async command => {
+  const b = new StatsBuilder(2026, 'UTC')
+  const base = { source: 'claude-code', sessionKey: 'cache:2026-05-02', ts: Date.UTC(2026, 4, 2, 12) } as const
+  b.add({ ...base, kind: 'tool' })
+  await writeStatsFile(join(home, 'old.json'), createStatsFile(b.result(), 'test'))
+  const current = new StatsBuilder(2026, 'UTC')
+  current.add({ ...base, kind: 'tool', dailyTotal: true })
+  await writeStatsFile(join(home, 'current.json'), createStatsFile(current.result(), 'test'))
+  const result = command === 'build'
+    ? cli('--stats', 'old.json', '--out', 'legacy-web')
+    : spawnSync(process.execPath, ['bin/cli.mjs', 'merge', 'current.json', 'old.json', '--out', 'legacy.json'], {
+      cwd: home, encoding: 'utf8', env: { ...process.env, HOME: home, YEARWOVEN_DEBUG: '' },
+    })
+  expect(result.status, result.stderr).toBe(1)
+  expect(result.stderr.trim()).toBe('yearwoven: This stats file was written by an older yearwoven. Run collect again on that machine.')
+  await expect(stat(join(home, command === 'build' ? 'legacy-web' : 'legacy.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 test('build --public strips private stats and enriched wording from the entire HTML', async () => {
   const project = 'zebrafrost-ledger', repo = 'mistquartz-repo', model = 'gpt-firglint-preview'
   const name = 'Lunafirth Vesper', email = 'vesper47@example.com'

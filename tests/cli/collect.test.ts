@@ -67,7 +67,7 @@ test('collect over synthetic ~/.claude + ~/.codex writes a valid StatsFile', asy
     expect(stderr).toContain(dates.to)
   }
   const stats = derive(raw, defaultPricing)
-  expect(stats).toMatchObject({ sessions: 5, agentRuns: 3 })
+  expect(stats).toMatchObject({ sessions: 5, agentRuns: 1 })
   expect(stderr).toContain('Sessions: ' + stats.sessions)
   expect(stderr).toContain('Agent runs: ' + stats.agentRuns)
   expect(stderr).toContain('Warnings: ' + raw.warnings.length)

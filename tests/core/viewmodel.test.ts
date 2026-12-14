@@ -137,7 +137,17 @@ test('rejects private input in each tiered slot with safe replacements and stabl
   e.topics[0].category = topic
   e.eras[0].label = line
   e.bigOne = e.growth = line
-  e.rapidFire[0].line = { public: email, reveal: secret + ' {stat}' }
+  const address = 'jane' + '@corp.invalid'
+  e.rapidFire[0].line = { public: address + ' {stat}', reveal: secret + ' {stat}' }
+  const publicLine = e.rapidFire[0].line.public
+  e.rapidFire[0].line.public = publicLine.replace(address, 'Sent')
+  const control = buildViewModel(y, options).find(scene => scene.id === 'rapidFire')!
+  expect(control.data.lines).toContain('Sent 1,668')
+  // The domain alone must pass so that only the email check rejects the address.
+  e.rapidFire[0].line.public = publicLine.replace('@', ' ')
+  const domain = buildViewModel(y, options).find(scene => scene.id === 'rapidFire')!
+  expect(domain.data.lines).toContain(address.replace('@', ' ') + ' 1,668')
+  e.rapidFire[0].line.public = publicLine
   y.stats.models[0].name = secret
   const scenes = buildViewModel(y, options)
   const scene = (id: string) => scenes.find(v => v.id === id)!
@@ -147,6 +157,7 @@ test('rejects private input in each tiered slot with safe replacements and stabl
   expect(scene('title').texts.title).toContain('The ')
   expect(scene('eras').data.eras).toContainEqual(expect.objectContaining({ label: 'Chapter 1' }))
   expect(scene('topTopics').data.rows).toEqual([{ label: 'Other interests', value: 42 }])
+  expect(scene('rapidFire').data.guarded).toContain('lines:0')
   expect(scene('rapidFire').data.lines).toContain('You said thanks 417 times.')
   expect(JSON.stringify(scenes)).not.toMatch(/moon|planted_topic|@corp/i)
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: [secret] }))).not.toMatch(/moon/i)

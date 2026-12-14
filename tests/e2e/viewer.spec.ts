@@ -4,6 +4,9 @@ import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { derive } from '../../src/core/derive.js'
+import { claudeCodeEvents } from '../../src/core/sources/claude-code.js'
+import { StatsBuilder } from '../../src/core/stats-builder.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 
 declare global {
@@ -176,10 +179,60 @@ test('the headline width eases from 100 to 75 and playback respects pause and ta
   await expect(canvas).toHaveAttribute('data-scene', 'showingUp')
 })
 
+for (const metric of ['agentRuns', 'agentTool', 'tokens', 'toolCalls'] as const) {
+  test('usage-only story shows observed ' + metric, async ({ page }) => {
+    const html = await readFile('dist/viewer.html', 'utf8')
+    const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+    delete book.enrichment
+    const builder = new StatsBuilder(book.meta.year, 'UTC')
+    const source = metric === 'agentRuns' || metric === 'agentTool' ? 'codex' : 'claude-code'
+    if (source === 'codex') {
+      builder.add({ source, sessionKey: 'usage', ts: Date.UTC(book.meta.year, 5, 1),
+        kind: metric === 'agentTool' ? 'tool' : 'assistant' })
+    } else {
+      const date = book.meta.year + '-06-01'
+      const cache = metric === 'tokens' ? { dailyModelTokens: [{ date, tokensByModel: { m: 100 } }] }
+        : { dailyActivity: [{ date, toolCallCount: 1 }] }
+      await writeFile(test.info().outputPath('stats-cache.json'), JSON.stringify(cache))
+      for await (const event of claudeCodeEvents(test.info().outputDir, {
+        year: book.meta.year, labels: new Map(), includeText: false,
+        onCoverage: range => builder.setCoverage(source, range), onWarn: message => { throw new Error(message) },
+      })) builder.add(event)
+    }
+    book.stats = derive(builder.result(), { asOf: '', models: [] })
+    book.meta.sources = [source]
+    book.meta.coverage = book.stats.coverage
+    const path = test.info().outputPath('usage.html')
+    await writeFile(path, html.replace('__YEARBOOK__', () => JSON.stringify(book).replaceAll('<', '\\u003c')))
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await recordDrawnText(page)
+    await page.goto(pathToFileURL(path).href)
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'cover')
+    const fact = { agentRuns: '1 agent run', agentTool: '1 agent run', tokens: '100 tokens from cached totals', toolCalls: '1 cached tool call' }[metric]
+    const panel = { agentRuns: 'Agent runs', agentTool: 'Agent runs', tokens: 'Tokens', toolCalls: 'Cached tool calls' }[metric]
+    const captions = []
+    const count = Number((await page.locator('#position').innerText()).split('/')[1])
+    for (let i = 0; i < count; i++) {
+      if (i) await page.keyboard.press('ArrowRight')
+      captions.push(await page.locator('#caption').textContent())
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+    }
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'summary')
+    expect.soft(captions.join(' ')).not.toMatch(/0%|Midnight Tinkerer|0 sessions|0 days/)
+    expect.soft(captions[0]).toContain(fact)
+    expect.soft(captions.at(-1)).toContain(panel + ' · ' + (metric === 'tokens' ? '100' : '1'))
+    const text = await page.evaluate(() => window.drawn.join('\n'))
+    expect.soft(text).toContain(fact)
+    expect(text).toContain(panel)
+  })
+}
+
 test('missing data and invalid files have readable states', async ({ page }) => {
   const html = await readFile('dist/viewer.html', 'utf8')
   const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
   book.stats.sessions = book.stats.prompts = book.stats.commits.count = 0
+  book.stats.agentRuns = book.stats.tokens.total = book.stats.toolCalls = 0
   const path = test.info().outputPath('empty.html')
   await writeFile(path, html.replace('__YEARBOOK__', () => JSON.stringify(book).replaceAll('<', '\\u003c')))
   await page.goto(pathToFileURL(path).href)

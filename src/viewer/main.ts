@@ -16,12 +16,15 @@ export function start(book: ReturnType<typeof loadYearbook>) {
   })
 }
 
+function hasStats({ sessions, prompts, commits, agentRuns, tokens, toolCalls }: { sessions: number, prompts: number, commits: { count: number }, agentRuns: number, tokens: { total: number }, toolCalls: number }) {
+  return Boolean(sessions || prompts || commits.count || agentRuns || tokens.total || toolCalls)
+}
+
 async function boot(book: ReturnType<typeof loadYearbook>) {
   if (book.kind === 'yearwoven.public') {
     for (const node of document.querySelectorAll('.switch, #chip, #hide, #include, #notice, #filters')) node.remove()
   }
-  if (!('stats' in book) || (book.kind === 'yearwoven.public' ? !book.scenes.length
-    : !book.stats.sessions && !book.stats.prompts && !book.stats.commits.count)) {
+  if (!('stats' in book) || (book.kind === 'yearwoven.public' ? !book.scenes.length : !hasStats(book.stats))) {
     element('status').textContent = 'No activity found for this year.'
     return
   }

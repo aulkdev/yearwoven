@@ -123,3 +123,51 @@ test('omit scrubbed project labels in both collections including merged digests'
     expect(result.samples[0].text).toBe(text)
   }
 })
+
+test('merged toolCalls require 30 shared transcript days across sources', async () => {
+  const digest = (source: ActivityEvent['source'], from: string, to: string) =>
+    buildDigest(events({ ...prompt(''), source, kind: 'tool' }), 7,
+      { coverage: { [source]: { from, transcriptFrom: from, to } } })
+  const first = await digest('codex', '2026-01-01', '2026-02-28')
+  const last = await digest('claude-code', '2026-06-01', '2026-07-31')
+  expect(first.available).toContain('toolCalls')
+  expect(last.available).toContain('toolCalls')
+  const merged = merge([first, last])
+  expect.soft(merged.available).not.toContain('toolCalls')
+  const extension = await digest('codex', '2026-06-01', '2026-07-31')
+  expect(merge([merged, extension]).available).toContain('toolCalls')
+})
+
+test('short ranges combine within a source before testing transcript availability', async () => {
+  const part = (from: string, to: string) => buildDigest(events({ ...prompt(''), kind: 'tool' }), 7,
+    { coverage: { codex: { from, transcriptFrom: from, to } } })
+  const a = await part('2026-01-01', '2026-01-15')
+  const b = await part('2026-01-16', '2026-01-30')
+  expect(a.available).not.toContain('toolCalls')
+  expect(merge([a, b]).available).toContain('toolCalls')
+})
+
+test('digest merges limit transcript metadata to dates, sources and stat keys', async () => {
+  const part = await buildDigest(events({ ...prompt(''), kind: 'tool' }), 7,
+    { coverage: { codex: { from: '2026-01-01', transcriptFrom: '2026-01-01', to: '2026-03-01' } } })
+  const legacy = { ...part, transcripts: undefined }
+  expect(merge([legacy, part]).available).not.toContain('toolCalls')
+  const altered = { ...part, transcripts: {
+    ranges: { ...part.transcripts!.ranges, private: ['private'], 'claude-code': ['private', 'private'] as [string, string] },
+    nonzero: ['private', 'toolCalls'],
+  } }
+  const combined = merge([altered, part])
+  expect(combined.available).toContain('toolCalls')
+  expect(JSON.stringify(combined)).not.toContain('private')
+})
+
+test('era guidance distinguishes prompt months from exact transcript coverage without samples', async () => {
+  const date = '2026-03-01'
+  const digest = await buildDigest(events({ kind: 'assistant', source: 'claude-code', sessionKey: 's',
+    ts: Date.parse(date + 'T12:00:00') }), 7,
+    { coverage: { 'claude-code': { from: date, to: date, transcriptFrom: date } } })
+  expect(digest.samples).toEqual([])
+  expect(digest.transcripts?.ranges['claude-code']).toEqual([date, date])
+  const guidance = readFileSync('ENRICHMENT.md', 'utf8').split('\n').find(line => line.includes('chronological `eras`'))
+  expect(guidance).toMatch(/prompt samples.*month.*transcript dates.*coverage.*month boundaries/i)
+})

@@ -9,7 +9,7 @@ const basic: Record<string, (s: Stats) => number> = {
 }
 for (const key of phraseKeys) basic[key] = s => s.phrases[key]
 
-const transcript: typeof basic = {
+export const transcriptStats: typeof basic = {
   interrupts: s => s.interrupts, toolCalls: s => s.toolCalls,
   activeHours: s => s.activeHours,
 }
@@ -19,7 +19,7 @@ const aliases = new Map([
 ])
 for (const key of phraseKeys) aliases.set('phrases.' + key, key)
 
-export const canonicalStatKeys = Object.keys({ ...basic, ...transcript })
+export const canonicalStatKeys = Object.keys({ ...basic, ...transcriptStats })
 export const statKeys = [...canonicalStatKeys, ...aliases.keys()]
 export const canonicalStat = (key: string) => aliases.get(key) ?? key
 
@@ -36,7 +36,7 @@ export function transcriptCoverage(coverage: Stats['coverage']) {
 
 export function statValues(s: Stats, coverage = s.coverage) {
   const transcripts = transcriptCoverage(coverage).available
-  const values = new Map(Object.entries(transcripts ? { ...basic, ...transcript } : basic).map(([key, read]) => [key, read(s)]))
+  const values = new Map(Object.entries(transcripts ? { ...basic, ...transcriptStats } : basic).map(([key, read]) => [key, read(s)]))
   for (const [alias, key] of aliases) {
     const value = values.get(key)
     if (value !== undefined) values.set(alias, value)

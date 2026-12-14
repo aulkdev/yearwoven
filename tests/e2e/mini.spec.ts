@@ -556,6 +556,8 @@ test('palettes and energy change the art, malformed styles restore the defaults'
     return hash(page)
   }
   const original = await render()
+  expect.soft(await render({ palette: 'ocean' })).not.toBe(original)
+  expect.soft(await render({ energy: 'calm' })).not.toBe(original)
   const weave = await render(defaults)
   expect(await render({ motif: 'weave' })).toBe(weave)
   const palettes = new Set<string>()

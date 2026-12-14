@@ -97,17 +97,20 @@ function userText(content: unknown): string {
   return parts.join('\n')
 }
 
-type Base = Pick<ActivityEvent, 'source' | 'sessionKey' | 'ts' | 'project'>
+type Base = Pick<ActivityEvent, 'source' | 'sessionKey' | 'ts' | 'project' | 'sourceOrder'>
 
-function* assistantEvents(base: Base, message: Row, messages: Set<string>, tools: Set<string>): Generator<ActivityEvent> {
+function* assistantEvents(base: Base, message: Row, messages: Set<string>,
+  pending: Map<string, ActivityEvent>, tools: Set<string>): Generator<ActivityEvent> {
   const messageKey = name(message.id)
   if (messageKey && !messages.has(messageKey)) {
-    messages.add(messageKey)
     const usage = message.usage
-    const model = name(message.model)
-    let tokens: Tokens | undefined
-    if (isRow(usage)) {
-      tokens = {
+    const first = pending.get(messageKey)
+    const model = name(message.model) ?? first?.model
+    if (isRow(usage) && [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens,
+      usage.cache_read_input_tokens].some(n => count(n))) {
+      messages.add(messageKey)
+      pending.delete(messageKey)
+      const tokens: Tokens = {
         input: count(usage.input_tokens),
         output: count(usage.output_tokens),
         cacheWrite: count(usage.cache_creation_input_tokens),
@@ -118,8 +121,11 @@ function* assistantEvents(base: Base, message: Row, messages: Set<string>, tools
       // Only transcript requests have a known prompt length. Daily cache totals do not.
       if (model?.toLowerCase() === 'claude-haiku-5-5' && tokens.input + tokens.cacheRead + tokens.cacheWrite > 100_000)
         tokens.longContext = { ...tokens }
+      yield { ...(first ?? base), kind: 'assistant', messageKey, model, tokens }
+    } else if (!first) {
+      // Keep the original time and model if usage arrives in a later chunk.
+      pending.set(messageKey, { ...base, kind: 'assistant', messageKey, model })
     }
-    yield { ...base, kind: 'assistant', messageKey, model, tokens }
   }
   // An additional chunk of a known message can still introduce a new tool call.
   if (!Array.isArray(message.content)) return
@@ -177,36 +183,41 @@ async function* cacheEvents(
       const total = count(amount)
       if (!total) continue
       covered.add(date)
-      yield { ...base, kind: 'assistant', model, tokens: splitTokens(total, usage[model]) }
+      yield { ...base, dailyTotal: true, kind: 'assistant', model, tokens: splitTokens(total, usage[model]) }
     }
   }
   for (const { row, base, date } of days(cache.dailyActivity)) {
     const calls = count(row.toolCallCount)
     // Session totals establish coverage but cannot identify individual sessions or prompts.
     if (calls || count(row.sessionCount)) covered.add(date)
-    for (let i = 0; i < calls; i++) yield { ...base, kind: 'tool', tool: 'other' }
+    for (let i = 0; i < calls; i++) yield { ...base, dailyTotal: true, kind: 'tool', tool: 'other' }
   }
 }
 
 export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): AsyncGenerator<ActivityEvent> {
   const clock = localClock(Intl.DateTimeFormat().resolvedOptions().timeZone)
   const home = basename(claudeDir) === '.claude' ? dirname(claudeDir) : homedir()
-  const transcriptSessions = new Set<string>()
+  const promptedSessions = new Set<string>()
   const messages = new Set<string>()
+  const pending = new Map<string, ActivityEvent>()
   const tools = new Set<string>()
   const covered = new Set<string>()
   const transcriptDates = new Set<string>()
+  function observe(ts: number, history = false) {
+    const { date } = clock(ts)
+    covered.add(date)
+    if (!history) transcriptDates.add(date)
+  }
 
+  let sourceOrder = 0
   for await (const { row, history, cwd } of records(claudeDir, opts.onWarn)) {
     const id = name(row.sessionId)
-    if (!id || (history && transcriptSessions.has(id))) continue
-    if (!history) transcriptSessions.add(id)
+    if (!id || (history && promptedSessions.has(id))) continue
     if (typeof row.timestamp !== 'string' && typeof row.timestamp !== 'number') continue
     const ts = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : row.timestamp
     if (new Date(ts).getFullYear() !== opts.year) continue
-    const { date } = clock(ts)
     const base: Base = {
-      source, ts,
+      source, ts, sourceOrder: sourceOrder++,
       sessionKey: createHash('sha256').update(source + ':' + id).digest('hex').slice(0, 16),
       project: cwd ? projectLabel(cwd, home, opts.labels) : undefined,
     }
@@ -214,12 +225,12 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
     const message = !history && isRow(row.message) ? row.message : undefined
     if (!history && row.type === 'assistant') {
       if (!message || message.model === '<synthetic>') continue
-      let emitted = false
-      for (const event of assistantEvents(base, message, messages, tools)) {
-        emitted = true
+      for (const event of assistantEvents(base, message, messages, pending, tools)) {
+        observe(event.ts)
+        // A later billed chunk also covers its own date for cache exclusion.
+        if (event.ts !== ts) observe(ts)
         yield event
       }
-      if (!emitted) continue
     } else {
       if (!history) {
         if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) continue
@@ -233,13 +244,17 @@ export async function* claudeCodeEvents(claudeDir: string, opts: SourceOpts): As
         if (history) continue
         yield { ...base, kind: 'interrupt' }
       } else {
+        if (!history) promptedSessions.add(id)
         yield { ...base, kind: 'prompt', ...(history && { historyOnly: true }), phraseHits: countPhrases(text), ...(opts.includeText ? { text } : {}) }
       }
+      observe(ts, history)
     }
-    covered.add(date)
-    if (!history) transcriptDates.add(date)
   }
 
+  for (const event of pending.values()) {
+    observe(event.ts)
+    yield event
+  }
   yield* cacheEvents(claudeDir, opts, transcriptDates, covered)
   if (covered.size) {
     const sorted = [...covered].sort()

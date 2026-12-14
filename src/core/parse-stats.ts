@@ -69,12 +69,20 @@ function hasAggregates(raw: unknown): boolean {
       && typeof day.slots === 'string' && /^[0-9a-f]{24}$/i.test(day.slots))
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)
       && (s.historyOnly === undefined || typeof s.historyOnly === 'boolean')
+      && (s.stretchProject == null || typeof s.stretchProject === 'string')
       && (s.stretchHistoryOnly === undefined || typeof s.stretchHistoryOnly === 'boolean')
       && (s.transcriptMinutes === undefined || typeof s.transcriptMinutes === 'number'
         && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0)
       && (s.legacyPrompts === undefined || count(s.legacyPrompts) && count(s.prompts) && s.legacyPrompts <= s.prompts)
       && (s.stretchPrompts === undefined || count(s.stretchPrompts) && count(s.prompts) && s.stretchPrompts <= s.prompts)
       && typeof s.minutes === 'number' && validTrace(s))
+}
+
+export function rejectLegacyCache({ sessions }: RawAggregates) {
+  for (const key of Object.keys(sessions)) {
+    if (/^cache:\d{4}-\d{2}-\d{2}$/.test(key) && sessions[key].source === 'claude-code')
+      throw new Error('This stats file was written by an older yearwoven. Run collect again on that machine.')
+  }
 }
 
 export function parseStatsFile(file: unknown): StatsFile {
@@ -90,5 +98,6 @@ export function parseStatsFile(file: unknown): StatsFile {
     || !('raw' in file) || !hasAggregates(file.raw))
     throw new Error('Incomplete yearwoven.stats file')
   const stats = file as StatsFile
+  rejectLegacyCache(stats.raw)
   return { ...stats, machines: stats.machines ?? [stats.machine] }
 }

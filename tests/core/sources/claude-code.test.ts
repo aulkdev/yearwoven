@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { makeClaudeCodeFixture } from '../../../fixtures/gen/claude-code.js'
 import { derive } from '../../../src/core/derive.js'
+import { mergeRaw } from '../../../src/core/merge.js'
 import { defaultPricing } from '../../../src/core/pricing.js'
 import { projectLabel } from '../../../src/core/project-label.js'
 import { claudeCodeCwds, claudeCodeEvents } from '../../../src/core/sources/claude-code.js'
@@ -250,4 +251,77 @@ it('prices only the one-hour share of mixed Claude cache writes at twice input',
   }])
   expect(s.cost.usd).toBeCloseTo(0.4 * 6 + 0.6 * 3.75, 9)
   expect(s.models.find(m => m.name === 'claude-sonnet-4-6')?.tokens.cacheWrite).toBe(1000000)
+})
+
+it('cached days keep usage without sessions, messages or cross-machine overlap', async () => {
+  await rm(join(dir, 'projects'), { recursive: true })
+  await rm(join(dir, 'history.jsonl'))
+  const { raw } = await collect()
+  const other = structuredClone(raw)
+  other.warnings.push('second machine')
+  const merged = mergeRaw(raw, other)
+  expect.soft(merged.overlap).toBeFalsy()
+  expect.soft(merged.days['2026-03-04']).toMatchObject({ sessions: [], assistant: 0, tools: 4, tokens: { input: 160 } })
+  expect.soft(merged.models['model-a']).toMatchObject({ messages: 0, input: 480 })
+  expect(derive(merged, defaultPricing)).toMatchObject({ sessions: 0, agentRuns: 0, toolCalls: 12 })
+})
+
+it.each([
+  { timestamp: '2025-12-31T12:00:00', type: 'user', message: { content: 'Last year' } },
+  { timestamp: '2026-01-02T12:00:00', type: 'assistant', message: { id: 'reply' } },
+  { timestamp: '2026-01-02T12:00:00', type: 'user', message: { content: '<command-name>/help' } },
+])('history survives without an accepted prompt after $timestamp $type', async row => {
+  const sessionId = 'resumed'
+  await writeFile(join(dir, 'projects', 'resume.jsonl'), JSON.stringify({ ...row, sessionId }))
+  await appendFile(join(dir, 'history.jsonl'), JSON.stringify({ sessionId, timestamp: '2026-01-02T12:01:00', display: 'Resume work' }))
+  const { events } = await collect(true)
+  expect(events.find(e => e.text === 'Resume work')).toMatchObject({ kind: 'prompt', historyOnly: true })
+})
+
+it.each([undefined, {}, { service_tier: 'standard' }])(
+  'counts usage once when it arrives after the first assistant chunk with %j', async usage => {
+    const row = { type: 'assistant', timestamp: '2026-05-01T10:00:00', sessionId: 'chunks' }
+    const message = { id: 'chunked', model: 'chunk-model', usage }
+    const billed = { id: message.id, usage: { input_tokens: 42 } }
+    await writeFile(join(dir, 'projects', 'chunks.jsonl'), [message, billed, billed, { ...message, id: 'unbilled' }]
+      .map((message, i) => JSON.stringify({ ...row, message, timestamp: i ? '2026-05-02T10:00:00' : row.timestamp })).join('\n'))
+    const { events, raw } = await collect()
+    expect(events.filter(e => e.messageKey === message.id)).toHaveLength(1)
+    expect.soft(raw.models[message.model]).toMatchObject({ input: 42, messages: 2 })
+    expect(raw.days['2026-05-01'].tokens.input).toBe(42)
+  })
+
+it('excludes the billed date from cache when chunks cross midnight', async () => {
+  await rm(join(dir, 'projects/sample'), { recursive: true })
+  await rm(join(dir, 'history.jsonl'))
+  const row = { type: 'assistant', sessionId: 'split', message: { id: 'm', model: 'm' } }
+  await writeFile(join(dir, 'projects/split.jsonl'), [
+    { ...row, timestamp: '2026-05-01T23:59:59' },
+    { ...row, timestamp: '2026-05-02T00:00:01', message: { ...row.message, usage: { input_tokens: 42 } } },
+  ].map(r => JSON.stringify(r)).join('\n'))
+  await writeFile(join(dir, 'stats-cache.json'), JSON.stringify({
+    dailyModelTokens: [{ date: '2026-05-02', tokensByModel: { m: 42 } }],
+  }))
+  const { raw } = await collect()
+  expect.soft(raw.models.m).toMatchObject({ input: 42, messages: 1 })
+  expect(raw.days['2026-05-01'].tokens.input).toBe(42)
+  expect(raw.coverage['claude-code']).toEqual({ from: '2026-05-01', to: '2026-05-02', transcriptFrom: '2026-05-01' })
+})
+
+it('an unbilled first event keeps the session project separate from the stretch', async () => {
+  await writeFile(join(dir, 'projects/resume.jsonl'), [
+    { type: 'assistant', cwd: '/u/apple', timestamp: '2026-06-01T09:00:00', message: { id: 'm' } },
+    ...['17:00', '17:15'].map(time => ({ type: 'user', cwd: '/u/pear', timestamp: '2026-06-01T' + time, message: { content: 'Continue' } })),
+  ].map(row => JSON.stringify({ ...row, sessionId: 'resume' })).join('\n'))
+  const { raw } = await collect()
+  expect(raw.sessions[raw.projects.apple.sessions[0]]).toMatchObject({ project: 'apple', stretchProject: 'pear' })
+})
+
+it('a pending assistant keeps its source position even at a timestamp tie', async () => {
+  await writeFile(join(dir, 'projects/tie.jsonl'), [
+    { type: 'assistant', cwd: '/u/apple', timestamp: '2026-06-01T09:00:00', message: { id: 'pending' } },
+    ...['09:00', '09:15'].map(time => ({ type: 'user', cwd: '/u/pear', timestamp: '2026-06-01T' + time, message: { content: 'Continue' } })),
+  ].map(row => JSON.stringify({ ...row, sessionId: 'tie' })).join('\n'))
+  const { raw } = await collect()
+  expect(raw.sessions[raw.projects.apple.sessions[0]].project).toBe('apple')
 })

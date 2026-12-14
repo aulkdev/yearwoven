@@ -2,6 +2,7 @@ import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { makeCodexFixture } from '../../../fixtures/gen/codex.js'
+import { mergeRaw } from '../../../src/core/merge.js'
 import { codexCwds, codexEvents } from '../../../src/core/sources/codex.js'
 import { StatsBuilder } from '../../../src/core/stats-builder.js'
 import type { ActivityEvent } from '../../../src/core/types.js'
@@ -188,4 +189,102 @@ it('includes Jan 3 resumption in a December 20 rollout and discovers its cwd', a
   ].map(row => JSON.stringify(row)).join('\n'))
   expect((await collect()).raw.days['2026-01-03']?.prompts).toBe(1)
   expect(await codexCwds(dir, 2026)).toContain('/old')
+})
+
+async function snapshotTokens(readings: Partial<Record<string, number>>[]) {
+  const rows = [
+    { type: 'session_meta', payload: { id: 'baseline' } },
+    ...readings.map(total_token_usage => ({
+      type: 'event_msg', timestamp: '2026-05-03T12:00:00',
+      payload: { type: 'token_count', info: { total_token_usage } },
+    })),
+  ]
+  await writeFile(join(dir, 'sessions', '2026', 'baseline.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'))
+  return (await collect()).raw.days['2026-05-03'].tokens
+}
+
+it('an empty usage snapshot preserves the cumulative baseline', async () => {
+  expect((await snapshotTokens([{ input_tokens: 100 }, {}, { input_tokens: 110 }])).input).toBe(110)
+})
+
+it.each([
+  { middle: { output_tokens: 5 }, input: 110, output: 7 },
+  { middle: { output_tokens: 0 }, input: 110, output: 12 },
+  { middle: { input_tokens: 0 }, input: 210, output: 7 },
+])('partial snapshots distinguish omitted counters from zero with $middle', async ({ middle, input, output }) => {
+  const totals = await snapshotTokens([{ input_tokens: 100, output_tokens: 5 }, middle, { input_tokens: 110, output_tokens: 7 }])
+  expect(totals).toMatchObject({ input, output })
+})
+
+it.each([
+  { middle: { input_tokens: 105 }, cacheRead: 30 },
+  { middle: { cached_input_tokens: 30 }, cacheRead: 30 },
+  { middle: { cached_input_tokens: 35 }, cacheRead: 35 },
+])('partial snapshots preserve the input split with $middle', async ({ middle, cacheRead }) => {
+  const totals = await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 }, middle, { input_tokens: 110, output_tokens: 7 },
+  ])
+  expect(totals).toMatchObject({ input: 110 - cacheRead, cacheRead, output: 7 })
+})
+
+it('a separate cache zero dedupes with the same zero on the initial gross reading', async () => {
+  const folder = join(home, 'sessions/2026')
+  await mkdir(folder, { recursive: true })
+  async function saved(separate: boolean) {
+    const first = { input_tokens: 100000, output_tokens: 5 }
+    const zero = { cached_input_tokens: 0 }
+    const readings = [
+      ...(separate ? [first, zero] : [{ ...first, ...zero }]),
+      { input_tokens: 110000, cached_input_tokens: 10000, output_tokens: 7 },
+    ]
+    const rows = [
+      { type: 'session_meta', payload: { id: 'roll' } },
+      { type: 'turn_context', payload: { model: 'gpt-5.3-codex' } },
+      ...readings.map(total_token_usage => ({
+        type: 'event_msg', timestamp: '2026-05-03T12:00:00Z',
+        payload: { type: 'token_count', info: { total_token_usage } },
+      })),
+    ]
+    await writeFile(join(folder, 'test.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'))
+    return (await collect(false, home)).raw
+  }
+  const separate = await saved(true), inline = await saved(false)
+  for (const raw of [separate, mergeRaw(separate, inline), mergeRaw(inline, separate)]) {
+    expect.soft(raw.models['gpt-5.3-codex']).toMatchObject({ input: 100000, cacheRead: 10000, output: 7 })
+    expect.soft(raw.warnings).toEqual([])
+  }
+})
+
+it('a positive intervening cache reading bounds an unknown prior split', async () => {
+  expect(await snapshotTokens([
+    { input_tokens: 100 }, { cached_input_tokens: 3 }, { cached_input_tokens: 5 },
+    { input_tokens: 110, cached_input_tokens: 10 },
+  ])).toMatchObject({ input: 103, cacheRead: 7 })
+})
+
+it('a gross reset without a cache reading invalidates the previous split', async () => {
+  expect(await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 },
+    { input_tokens: 10, output_tokens: 1 },
+    { input_tokens: 20, cached_input_tokens: 0, output_tokens: 2 },
+  ])).toMatchObject({ input: 80, cacheRead: 30, output: 6 })
+})
+
+it('a late cache reading cannot erase gross input or output increases', async () => {
+  const totals = await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 30, output_tokens: 5 },
+    { input_tokens: 110, output_tokens: 6 },
+    { input_tokens: 115, cached_input_tokens: 40, output_tokens: 7 },
+  ])
+  expect([totals.input + totals.cacheRead, totals.output]).toEqual([115, 7])
+})
+
+it('a partial reset discards even a small pending cache reading', async () => {
+  expect(await snapshotTokens([
+    { input_tokens: 100, cached_input_tokens: 2, output_tokens: 5 },
+    { cached_input_tokens: 3 },
+    { input_tokens: 10, output_tokens: 1 },
+    { input_tokens: 20, cached_input_tokens: 8, output_tokens: 2 },
+    { input_tokens: 30, cached_input_tokens: 9, output_tokens: 3 },
+  ])).toMatchObject({ input: 117, cacheRead: 3, output: 7 })
 })
