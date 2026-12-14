@@ -39,7 +39,7 @@ The CLI and viewer in `dist/` are committed so people can run yearwoven straight
 
 - [ ] Open a filled mini in ChatGPT’s native HTML preview and play through to **Save as PNG**.
 - [ ] In a Claude artifact, **Save as PNG** shows the save dialog (artifacts block downloads; native saving needs a documented API first).
-- [ ] On a physical touch device, check that a tap creates a ripple and that idle controls fade out and return on tap.
+- [ ] On a physical touch device with normal motion (Reduce Motion off): on the cover, wait four seconds for the controls to fade, then tap to bring them back; on the summary, tap the story area and check for a ripple.
 
 Keep `mini/mini.html` at or below 24,576 bytes because plain chats have to retype the template. Check with `wc -c mini/mini.html`.
 
