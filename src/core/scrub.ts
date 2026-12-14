@@ -7,7 +7,7 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '
 // needs a known root or a second segment to distinguish an absolute path.
 const pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/
 const ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi
-const phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell|ph|fax)\.?(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi
+const phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g
 const longToken = /[\w+/-]{32,}={0,2}/g
 const assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi
 
@@ -29,21 +29,29 @@ function looksLikeToken(value: string) {
   return /[a-z]/i.test(value) && /[\d+=]/.test(value)
 }
 
-const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
+// Check only the command at this flag and its complete, whitespace-delimited
+// arguments. The base flag rule already ignores "-p --" (two characters).
+const mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my
+const mkdirArgument = /([^ \t\r\n]+)[ \t]*/y
 
-const attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi
-const mysqlPassword = /(?<=\bmysql[ \t]+)-p/iy
-// Stop recognizing SSH options at the destination. A remote command may
-// itself take a password, even if the command line starts with ssh.
-const sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+(?:-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[bBcDEeFIiJLlmOoQRSWw][ \t]*[\w./~@:=,-]+)[ \t]+)*$/
-const sshPort = /-p(?:"\d+"|'\d+'|\d+)(?=\s|[;&|`]|$)/y
-const findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/
-const pathCommand = /(?:^|[;&|`\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i
-const passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i
+function isRelativeMkdir(text: string, start: number) {
+  mkdirFlag.lastIndex = start
+  if (!mkdirFlag.test(text)) return false
+  mkdirArgument.lastIndex = mkdirFlag.lastIndex
+  let match, hasPath = false
+  while ((match = mkdirArgument.exec(text))) {
+    const arg = match[1]
+    if ([';', '&&', '||', '|'].includes(arg)) break
+    if (!/^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/.test(arg) || arg.split('/').includes('..')) return false
+    hasPath = true
+  }
+  return hasPath
+}
 
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
-  credentialFlag, attachedPassword,
+  credentialFlag,
   // Home names and path components can contain spaces, quotes and operators.
   // Keep the entire uncertain tail private, including for bare home names.
   /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
@@ -58,31 +66,17 @@ const patterns = [
   ipv6, /\b(?:\d{1,3}\.){3}\d{1,3}\b/g, phone, longToken, assignment,
 ]
 
-function identityPattern({ redact = [] }: ScrubOptions = {}) {
-  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length)
-  if (!terms.length) return
-  const literals = terms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', 'giu')
-}
-
-// An attached password may combine quoted pieces and escaped spaces.
-function passwordEnd(text: string, start: number) {
-  let quote = ''
-  let i = start
-  for (; i < text.length; i++) {
-    const ch = text[i]
-    if (ch === '\n' || ch === '\r' || (!quote && /\s/.test(ch))) break
-    const escape = ch === '`' || (ch === '\\' && (quote || /[ \t\\`]/.test(text[i + 1])))
-    if (quote !== "'" && escape && i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++
-    else if (ch === quote) quote = ''
-    else if (!quote && (ch === "'" || ch === '"')) quote = ch
-  }
-  return i
+function identityPatterns({ redact = [] }: ScrubOptions = {}) {
+  // A repository identity can overlap a global one. Scan each literal independently.
+  return new Set(redact.map(normalize).filter(Boolean).map(term => {
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp('(?<![\\p{L}\\p{N}_])' + literal + '(?![\\p{L}\\p{N}_])', 'giu')
+  }))
 }
 
 export function createScrubber(options?: ScrubOptions) {
-  const identity = identityPattern(options)
-  const checks = identity ? [...patterns, identity] : patterns
+  const identities = identityPatterns(options)
+  const checks = [...patterns, ...identities]
 
   return (raw: string) => {
     const text = normalize(raw)
@@ -92,38 +86,12 @@ export function createScrubber(options?: ScrubOptions) {
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
-        // A second identity may start inside this one. Resume one Unicode character
-        // after the start so the range merger sees both, even for repeated terms.
-        if (pattern === identity) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
-        if (pattern === phone && match[1]) continue // scan numbers after an ISO date separately
+        if (pattern === credentialFlag && isRelativeMkdir(text, match.index)) continue
+        // A literal may also overlap itself. Advance by one Unicode character.
+        if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
+        if (pattern === phone && match[1]) continue // ISO date before a time
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue
         if (pattern === longToken && !looksLikeToken(match[0])) continue
-        if (pattern === attachedPassword) {
-          const value = match[1] ?? match[2] ?? match[3]
-          sshPort.lastIndex = match.index
-          if (sshPort.test(text) && sshCommand.test(text.slice(0, match.index))) continue
-          const end = passwordEnd(text, match.index)
-          mysqlPassword.lastIndex = match.index
-          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex && !mysqlPassword.test(text)) continue
-          if (/^-print0?$/.test(match[0]) && findCommand.test(text.slice(0, match.index))) continue
-          // An escaped space can make another -p look like a new flag inside
-          // this same argument. Skip the covered suffix to avoid rescanning it.
-          pattern.lastIndex = Math.max(end, pattern.lastIndex)
-          ranges.push({ start: match.index, end: pattern.lastIndex })
-          continue
-        }
-        if (pattern === credentialFlag && match[1]) {
-          const command = pathCommand.exec(text.slice(0, match.index))
-          if (command && /^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue
-          if (command?.[1].toLowerCase() === 'mkdir' && /^[\w./-]+(?:[;&|`]|$)/.test(match[2])) continue
-        }
-        if (pattern === assignment && /^pass:[ \t]+$/i.test(match[1])) {
-          const line = text.slice(match.index).split(/[\r\n]/, 1)[0]
-          if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text.slice(0, match.index))) continue
-          // The apparent status word may precede the actual secret.
-          ranges.push({ start: match.index + match[1].length, end: match.index + line.length })
-          continue
-        }
         const start = match.index + (pattern === assignment ? match[1].length : 0)
         ranges.push({ start, end: match.index + match[0].length })
       }

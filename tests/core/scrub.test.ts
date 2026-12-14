@@ -63,8 +63,38 @@ test.each(['Authorization: Basic YWJjOg==', 'Authorization: Bearer abc1234', '--
     expect(scrub('Check ' + value)).not.toMatch(/Doe|YWJj|abc1234|short word/)
   })
 
-test.each(['mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'mkdir -p a/b/c'])('keeps %s', command => {
+test.each([
+  'mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'mkdir -p a/b/c',
+  'mkdir -p -- src/x .cache', 'mkdir -p ./src/ _a/b-2 2logs a..b', 'mkdir -p src/a src/b && echo ok',
+  'mkdir -p .cache/data', 'mkdir -p _src/a', 'mkdir -p 1234',
+  '  mkdir\t-p\tsrc/x\t', 'mkdir -p src/x\r\nnext line', 'echo ok && mkdir -p src/x',
+])('keeps %s', command => {
   expect(scrub(command)).toBe(command)
+})
+
+test.each([';', '&&', '||', '|'])('requires a standalone mkdir separator %s', separator => {
+  const command = 'mkdir -p src/x'
+  expect(scrub(command + ' ' + separator)).toBe(command + ' ' + separator)
+  expect(scrub(command + ' ' + separator + ' tool -p plain')).toBe(command + ' ' + separator + ' tool «redacted»')
+  expect(scrub(command + separator + ' echo done')).toBe('mkdir «redacted» echo done')
+  expect(scrub(command + ' ' + separator + 'echo done')).toBe('mkdir «redacted» ' + separator + 'echo done')
+})
+
+test.each([
+  '../x', 'src/../x', 'src/..', 'src/../', '/etc/x', '~/abc', '-etc', 'src/x=abc', 'src/$foo',
+  '"abc def"', "'abc'", 'src/`cmd`', 'src/x&&', 'src/x;', 'src/x|cmd', 'src/x\\foo',
+])('uses base redaction for mkdir -p %s', arg => {
+  expect(scrub('mkdir -p ' + arg)).toBe('mkdir «redacted»')
+})
+
+test.each(['../x', '..', 'src/../x', 'name=value', '"a b"', '$foo', '-opt', 'src/b&&cmd'])(
+  'rejects the entire mkdir exemption when a later argument is %s', arg => {
+    expect(scrub('mkdir -p src/a ' + arg)).toBe('mkdir «redacted» ' + arg)
+  })
+
+test('mkdir never suppresses independent checks', () => {
+  expect(scrub('mkdir -p src/Demo', { redact: ['Demo'] })).toBe('mkdir -p src/«redacted»')
+  expect(scrub('mkdir -p ghp_example')).toBe('mkdir -p «redacted»')
 })
 
 test('redacts prose and relative paths after a home path', () => {
@@ -78,14 +108,9 @@ test('redacts the line after split home paths', () => {
   expect(scrub('/Users/' + 'Jane Doe/Work Files/ClientApp and /tmp/data remain')).toBe('«redacted»')
 })
 
-test('keeps Pass status prose', () => {
-  expect(scrub('Pass: tests completed')).toBe('Pass: tests completed')
-  expect(scrub('Pass: build succeeded')).toBe('Pass: build succeeded')
-})
-
-test('separates ISO dates from counts and phone numbers', () => {
-  expect(scrub('2026-12-12 42 commits')).toBe('2026-12-12 42 commits')
-  expect(scrub('2026-12-12 415-555-0101')).toBe('2026-12-12 «redacted»')
+test('uses the base phone rule for dates followed by digits', () => {
+  expect(scrub('2026-12-12 42 commits')).toBe('«redacted» commits')
+  expect(scrub('2026-12-12 415-555-0101')).toBe('«redacted»')
 })
 
 test.each(['-p abc1234', '-p S!mple', '-p "two words"', '--password plain'])(
@@ -107,56 +132,66 @@ test.each([
   expect(scrub(input)).toBe(expected)
 })
 
-test.each(['Pass: test hunter22', 'pass: build Secret123', 'Pass: tests passwordX', 'Pass: check abc',
-  'Pass: tests passed hunter22', 'Pass: tests passed!!'])('redacts the complete ambiguous value in %s', input => {
-  expect(scrub(input)).toBe(input.slice(0, 6) + '«redacted»')
-})
-
-test.each(['Pass: tests', 'PASS: CHECKS GREEN!', 'Pass: lint ok.', 'Pass: typecheck done  ',
-  'Pass: test passed\nnext line'])('keeps complete status %s', input => {
-  expect(scrub(input)).toBe(input)
-})
-
-test.each(['cp', 'mv', 'cd', 'install', 'rsync', 'ln'])('keeps relative paths for %s', command => {
-  expect(scrub(command + ' -p a/b/c')).toBe(command + ' -p a/b/c')
-})
-
 test.each([
-  ['-p my/secret', '«redacted»'],
-  ['tool -p a/b', 'tool «redacted»'],
-  ['tool -p correct/horse', 'tool «redacted»'],
-  ['tool -p src/components', 'tool «redacted»'],
-  ['-pS3cretPass!', '«redacted»'],
-  ['mysql -pabc1', 'mysql «redacted»'],
-  ['mysql -pAb3 < ./run.sql', 'mysql «redacted» < ./run.sql'],
-  ['ssh -p2222', 'ssh -p2222'],
-  ['tool -pabc', 'tool -pabc'],
-])('handles short flags in %s', (input, expected) => {
+  ['Pass: tests completed', 'Pass: «redacted» completed'],
+  ['Pass: build succeeded', 'Pass: «redacted» succeeded'],
+  ['Pass: test hunter22', 'Pass: «redacted» hunter22'],
+  ['pass: build Secret123', 'pass: «redacted» Secret123'],
+  ['Pass: tests passwordX', 'Pass: «redacted» passwordX'],
+  ['Pass: check abc', 'Pass: «redacted» abc'],
+  ['Pass: tests passed hunter22', 'Pass: «redacted» passed hunter22'],
+  ['Pass: tests passed!!', 'Pass: «redacted» passed!!'],
+  ['Pass: tests', 'Pass: «redacted»'],
+  ['PASS: CHECKS GREEN!', 'PASS: «redacted» GREEN!'],
+  ['Pass: lint ok.', 'Pass: «redacted» ok.'],
+  ['Pass: typecheck done  ', 'Pass: «redacted» done  '],
+  ['Pass: test passed\nnext line', 'Pass: «redacted» passed\nnext line'],
+  ['log\r\n  Pass: tests\nnext', 'log\r\n  Pass: «redacted»\nnext'],
+  ['Pass: test password=\nhunter2', 'Pass: «redacted» password=\n«redacted»'],
+])('uses base assignment redaction in %s', (input, expected) => {
   expect(scrub(input)).toBe(expected)
 })
 
-test('keeps scanning assignments inside ambiguous Pass lines', () => {
-  expect(scrub('Pass: test password=\nhunter2')).toBe('Pass: «redacted»\n«redacted»')
-})
+test.each(['cp', 'mv', 'cd', 'install', 'rsync', 'ln', 'notmkdir', 'tool mkdir', 'MKDIR'])(
+  'does not exempt relative paths for %s', command => {
+    expect(scrub(command + ' -p a/b/c')).toBe(command + ' «redacted»')
+  })
 
-test('redacts attached quoted passwords with spaces', () => {
-  expect(scrub('mysql -p"ab cd"')).toBe('mysql «redacted»')
-})
-
-test('limits Pass status to a whole logical line', () => {
-  expect(scrub('User: demo Pass: tEsTs')).toBe('User: demo Pass: «redacted»')
-  expect(scrub('log\r\n  Pass: tests\nnext')).toBe('log\r\n  Pass: tests\nnext')
+test.each([
+  ['-p my/secret', '«redacted»'],
+  ['tool -p correct/horse', 'tool «redacted»'],
+  ['tool -p src/components', 'tool «redacted»'],
+  ['tool -p src/x; echo done', 'tool «redacted» echo done'],
+  ['Use `tool -p src/x` before building', 'Use `tool «redacted» before building'],
+  ['tool -p src/x&& echo done', 'tool «redacted» echo done'],
+  ['mkdir -P src/x', 'mkdir «redacted»'],
+  ['mkdir -p\nsrc/x', 'mkdir «redacted»'],
+  ['mkdir --password src/x', 'mkdir «redacted»'],
+  ['ssh -p 2222 host', 'ssh «redacted» host'],
+])('redacts separated values in %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
 })
 
 const home = ['', 'home', 'demo'].join('/')
 const windowsHome = ['C:', 'Users', 'Test'].join('\\')
 
-test.each(['mysql -p123456', 'mysql -p"123456"', 'tool -p123456', 'mysql -p12'])(
-  'hides numeric passwords in %s', command => {
-    expect(scrub(command)).toBe(command.split(' ')[0] + ' «redacted»')
-    expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
-    expect(scrub('ssh -p123456')).toBe('ssh -p123456')
-  })
+// cfce189 only matches a separated -p followed by at least four non-space
+// characters. Keep the review inputs and also check them after a home path.
+test.each([
+  'tool -p a/b', 'mkdir -p "a b"', 'mkdir -p -- ../x', '-pS3cretPass!', 'mysql -pabc1',
+  'mysql -pAb3 < ./run.sql', 'mysql -u demo -pAb3 < ./run.sql', 'mysql -u demo -p"Ab3" < ./run.sql',
+  'mysql -p"ab cd"', 'mysql -p123456', 'mysql -p"123456"', 'tool -p123456', 'mysql -p12',
+  'mysql -p12; echo done', 'mysql -pabc\\ def -pSECRET', 'tool -pabc', 'ssh -p123456', 'ssh -p2222',
+  'Run find ./src -print0', 'find . -print', 'find . | mysql -print0', 'find . -p123456',
+  'find . -exec mysql -print0', 'find . -type f -print', 'find . -name "*.ts" -print0', 'find . -print; echo done',
+  'ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
+  'ssh -o BatchMode=yes -p22 | cat', 'ssh -o "BatchMode=yes" -p2222 host',
+  'tool -v -p2222;', 'ssh host mysql -p2222', 'ssh -v -p2222secret', 'ssh -v -p2222"more"',
+  'ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -p"2222"more',
+])('matches base for %s and hides it in a home tail', command => {
+  expect(scrub(command)).toBe(command)
+  expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
+})
 
 test.each([
   ['', 'home', 'Test van der Example', 'bin'].join('/'),
@@ -176,31 +211,18 @@ test.each(['Phone:', 'mobile:', 'Tel:', 'Tel.', 'Ph.', 'Phone', 'Mobile', 'Fax',
   expect(scrub(label + ' 0800-12-12 345')).toBe(label + ' «redacted»')
 })
 
-test('merges overlapping repository and global identities', () => {
-  const redact = ['Sample Surname', 'Demo Sample']
-  expect(scrub('Please credit Demo Sample Surname here', { redact })).toBe('Please credit «redacted» here')
+test.each([
+  ['Please credit Demo Sample Surname here', ['Sample Surname', 'Demo Sample'], 'Please credit «redacted» here'],
+  ['Demo Demo Demo', ['Demo Demo'], '«redacted»'],
+  ['Review changes by Local Author today', ['Local Author'], 'Review changes by «redacted» today'],
+  ['Linked Synthetic', ['Linked Synthetic'], '«redacted»'],
+] as const)('covers supplied identities including overlaps in %s', (input, redact, expected) => {
+  expect(scrub(input, { redact })).toBe(expected)
 })
 
 test.each(['"', "'"])('redacts through the closing %s of a bare home and the rest of the line', quote => {
   expect(scrub('Please use ' + quote + home + quote + ' then edit src/components'))
     .toBe('Please use «redacted»')
-})
-
-test('keeps find print actions only in command context', () => {
-  expect(scrub('Run find ./src -print0')).toBe('Run find ./src -print0')
-  expect(scrub('find . -print')).toBe('find . -print')
-  expect(scrub('find . | mysql -print0')).toBe('find . | mysql «redacted»')
-  expect(scrub('find . -p123456')).toBe('find . «redacted»')
-})
-
-test.each(['mkdir -p src/x; echo done', 'Use `mkdir -p src/x` before building', 'mkdir -p src/x&& echo done'])(
-  'keeps mkdir delimiters in %s', input => {
-    expect(scrub(input)).toBe(input)
-    expect(scrub(input.replace('mkdir', 'tool'))).not.toContain('src/x')
-  })
-
-test('keeps passwords private in commands launched by find', () => {
-  expect(scrub('find . -exec mysql -print0')).toBe('find . -exec mysql «redacted»')
 })
 
 test('keeps apostrophes inside a double-quoted home private', () => {
@@ -210,10 +232,6 @@ test('keeps apostrophes inside a double-quoted home private', () => {
 test('covers adjacent bare homes in a path list', () => {
   expect(scrub('PATH=' + home + ':' + home + ' van der Example')).toBe('PATH=«redacted»')
   expect(scrub('PATH=' + home + ';' + windowsHome + ' van der Example')).toBe('PATH=«redacted»')
-})
-
-test('keeps short numeric passwords private at shell boundaries', () => {
-  expect(scrub('mysql -p12; echo done')).not.toContain('12')
 })
 
 test('keeps doubled apostrophes inside PowerShell home paths private', () => {
@@ -240,25 +258,18 @@ test.each(['&&', '||', '|', ';'])('redacts commands after the shell operator %s 
   expect(scrub('cd ' + home + '/my private project/docs' + next)).toBe('cd «redacted»')
 })
 
-test.each(['ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
-  'ssh -o BatchMode=yes -p22 | cat'])('preserves numeric SSH ports in %s', command => {
-  expect(scrub(command)).toBe(command)
-})
-
-test.each(['tool -v -p2222;', 'ssh host mysql -p2222', 'ssh -v -p2222secret', 'ssh -v -p2222"more"'])(
-  'keeps ambiguous port-like values private in %s', command => {
-    expect(scrub(command)).not.toMatch(/2222|secret|more/)
-  })
-
 test.each([(home + '/bin:').repeat(500), ('"' + home + '/bin":').repeat(400)])(
   'bounds scanning while covering nested homes in long path list %#', entries => {
     const input = 'PATH=' + entries + home + ' van der Example/bin'
     expectBoundedScan(input, 'PATH=«redacted»')
   })
 
-test('bounds scanning of repeated password flags inside one escaped argument', () => {
-  expectBoundedScan('mysql ' + '-pabc\\ '.repeat(128), 'mysql «redacted»')
-  expect(scrub('mysql -pabc\\ def -pSECRET')).toBe('mysql «redacted» «redacted»')
+test('bounds scanning of repeated flags and commands', () => {
+  const escaped = 'mysql ' + '-pabc\\ '.repeat(128)
+  expectBoundedScan(escaped, escaped)
+  expect(scrub('Review ' + home + '/Docs ' + escaped)).toBe('Review «redacted»')
+  expectBoundedScan('PATH=' + (home + '/bin:').repeat(500), 'PATH=«redacted»')
+  expectBoundedScan('mkdir -p src/x; '.repeat(500), 'mkdir «redacted» '.repeat(500))
 })
 
 function expectBoundedScan(input: string, expected: string) {
@@ -268,6 +279,7 @@ function expectBoundedScan(input: string, expected: string) {
   const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, text) {
     const result = exec.call(this, text)
     if (text?.length === 1) matched++
+    if (text && text !== input && input.startsWith(text)) matched += text.length
     if (text === input && result) matched += result[0].length
     return result
   })
@@ -291,14 +303,28 @@ test('keeps ambiguous directories after a quoted home prefix private', () => {
   expect(scrub('Open "' + home + '"/my private project/Payroll.xlsx today')).toBe('Open «redacted»')
 })
 
-test.each(['ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -p"2222"more'])(
-  'hides the entire mixed argument in %s', input => {
-    expect(scrub(input)).toBe(input.slice(0, input.indexOf('-p')) + '«redacted»')
-  })
-
 const demoHome = ['C:', 'Users', 'Demo'].join('\\')
 
+// Synthetic PR #11 review probes. Exact cfce189 outputs except where home
+// tails now hide more. The digest samples only the first line of a login.
 test.each([
+  ['User: demo Pass: tEsTs', 'User: demo Pass: «redacted»'],
+  ['Review /Users/' + 'Demo User/Docs mysql -p123456', 'Review «redacted»'],
+  ['Review /Users/' + 'Demo User/Docs mysql -p"123456"', 'Review «redacted»'],
+  ['PATH=' + home + '/bin:/home/' + 'Test van der Example/bin', 'PATH=«redacted»'],
+  ['Review ' + windowsHome + '\\OneDrive - Example Corp\\Payroll.xlsx', 'Review «redacted»'],
+  ['Review ' + home + '/my private project/build.key', 'Review «redacted»'],
+  ['Phone: 0800-12-12 345', 'Phone: «redacted»'],
+  ['Please use "' + home + '" then edit src/components', 'Please use «redacted»'],
+  ['mkdir -p src/x; echo done', 'mkdir «redacted» echo done'],
+  ['Use `mkdir -p src/x` before building', 'Use `mkdir «redacted» before building'],
+  ['mkdir -p src/x&& echo done', 'mkdir «redacted» echo done'],
+  ["Get-Item '" + windowsHome.replace('Test', "O''Connor") + "\\Payroll.xlsx'", 'Get-Item «redacted»'],
+  ['Open "/home/' + 'Demo User"/Payroll.xlsx today', 'Open «redacted»'],
+  ['cd ' + home + '/docs && cat src/x', 'cd «redacted»'],
+  ['cd ' + home + '/docs; cat src/x', 'cd «redacted»'],
+  ['Tel. 0800-12-12 345', 'Tel. «redacted»'],
+  ['Review ' + home + '/OneDrive - Example Corp/Payroll Jane Smith.xlsx', 'Review «redacted»'],
   ['Review ' + demoHome + '\\OneDrive - Demo Corp && cat src/x', 'Review «redacted»'],
   ['Review ' + home + '/Payroll Jane Smith.xlsx || cat src/x', 'Review «redacted»'],
   ['Copy-Item "' + demoHome + '\\" "' + windowsHome + " O'Connor\\Payroll.xlsx\"", 'Copy-Item «redacted»'],
@@ -309,6 +335,14 @@ test.each([
   ['Review file://' + home + '/docs then edit src/x', 'Review «redacted»'],
   ['Review file:///C:/Users/' + 'Demo/docs then edit src/x', 'Review «redacted»'],
   ['Review ' + home + '/docs && cat src/x\r\nnext line', 'Review «redacted»\r\nnext line'],
-])('redacts the rest of the home path line in %s', (input, expected) => {
+  ['mkdir -p src/x&&REDISCLI_AUTH=DummyValue redis-cli ping', 'mkdir «redacted» redis-cli ping'],
+  ['mkdir -p src/x&&USER=DemoOnly make', 'mkdir «redacted» make'],
+  ['mkdir -p src/x;PIN=1472 tool', 'mkdir «redacted» tool'],
+  ['Pass:  tEsTs\nUsername: demo', 'Pass:  «redacted»\nUsername: demo'],
+  ['Pass:  tEsTs', 'Pass:  «redacted»'],
+  ['{"phone":"0800-12-12 345"}', '{"phone":"«redacted»"}'],
+  ['Please call 0800-12-12 345 tomorrow', 'Please call «redacted» tomorrow'],
+  ['Phone no. 0800-12-12 345', 'Phone no. «redacted»'],
+])('preserves or strengthens base redaction for %s', (input, expected) => {
   expect(scrub(input)).toBe(expected)
 })

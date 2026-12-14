@@ -2209,7 +2209,7 @@ var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
-var phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell|ph|fax)\.?(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi;
+var phone = /(\b\d{4}-\d{2}-\d{2}(?=\s+\d{1,2}:\d{2}))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/g;
 var longToken = /[\w+/-]{32,}={0,2}/g;
 var assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi;
 function looksLikeAddress(value) {
@@ -2224,18 +2224,25 @@ function looksLikeToken(value) {
   if (value.includes("/")) return /[+=]/.test(value);
   return /[a-z]/i.test(value) && /[\d+=]/.test(value);
 }
-var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
-var attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi;
-var mysqlPassword = /(?<=\bmysql[ \t]+)-p/iy;
-var sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+(?:-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[bBcDEeFIiJLlmOoQRSWw][ \t]*[\w./~@:=,-]+)[ \t]+)*$/;
-var sshPort = /-p(?:"\d+"|'\d+'|\d+)(?=\s|[;&|`]|$)/y;
-var findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/;
-var pathCommand = /(?:^|[;&|`\r\n])[ \t]*(mkdir|cp|mv|cd|install|rsync|ln)[ \t]+$/i;
-var passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+(?:passed|completed|succeeded|ok|green|done)\b[.!]?)\s*$/i;
+var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)|-p(?=\s+\S{4,}))\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
+var mkdirFlag = /(?<=(?:^|(?<!\S)(?:;|&&|\|\||\|)[ \t])[ \t]*mkdir[ \t]+)-p[ \t]+/my;
+var mkdirArgument = /([^ \t\r\n]+)[ \t]*/y;
+function isRelativeMkdir(text2, start) {
+  mkdirFlag.lastIndex = start;
+  if (!mkdirFlag.test(text2)) return false;
+  mkdirArgument.lastIndex = mkdirFlag.lastIndex;
+  let match, hasPath = false;
+  while (match = mkdirArgument.exec(text2)) {
+    const arg = match[1];
+    if ([";", "&&", "||", "|"].includes(arg)) break;
+    if (!/^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/.test(arg) || arg.split("/").includes("..")) return false;
+    hasPath = true;
+  }
+  return hasPath;
+}
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
-  attachedPassword,
   // Home names and path components can contain spaces, quotes and operators.
   // Keep the entire uncertain tail private, including for bare home names.
   /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
@@ -2253,61 +2260,26 @@ var patterns2 = [
   longToken,
   assignment
 ];
-function identityPattern({ redact = [] } = {}) {
-  const terms = redact.map(normalize).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!terms.length) return;
-  const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", "giu");
-}
-function passwordEnd(text2, start) {
-  let quote = "";
-  let i = start;
-  for (; i < text2.length; i++) {
-    const ch = text2[i];
-    if (ch === "\n" || ch === "\r" || !quote && /\s/.test(ch)) break;
-    const escape = ch === "`" || ch === "\\" && (quote || /[ \t\\`]/.test(text2[i + 1]));
-    if (quote !== "'" && escape && i + 1 < text2.length && !/[\r\n]/.test(text2[i + 1])) i++;
-    else if (ch === quote) quote = "";
-    else if (!quote && (ch === "'" || ch === '"')) quote = ch;
-  }
-  return i;
+function identityPatterns({ redact = [] } = {}) {
+  return new Set(redact.map(normalize).filter(Boolean).map((term) => {
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])", "giu");
+  }));
 }
 function createScrubber(options2) {
-  const identity = identityPattern(options2);
-  const checks = identity ? [...patterns2, identity] : patterns2;
+  const identities2 = identityPatterns(options2);
+  const checks = [...patterns2, ...identities2];
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
-        if (pattern === identity) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
+        if (pattern === credentialFlag && isRelativeMkdir(text2, match.index)) continue;
+        if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
         if (pattern === longToken && !looksLikeToken(match[0])) continue;
-        if (pattern === attachedPassword) {
-          const value = match[1] ?? match[2] ?? match[3];
-          sshPort.lastIndex = match.index;
-          if (sshPort.test(text2) && sshCommand.test(text2.slice(0, match.index))) continue;
-          const end = passwordEnd(text2, match.index);
-          mysqlPassword.lastIndex = match.index;
-          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex && !mysqlPassword.test(text2)) continue;
-          if (/^-print0?$/.test(match[0]) && findCommand.test(text2.slice(0, match.index))) continue;
-          pattern.lastIndex = Math.max(end, pattern.lastIndex);
-          ranges.push({ start: match.index, end: pattern.lastIndex });
-          continue;
-        }
-        if (pattern === credentialFlag && match[1]) {
-          const command = pathCommand.exec(text2.slice(0, match.index));
-          if (command && /^(?:[a-z_.-]+\/)+[a-z_.-]+\/?$/i.test(match[2])) continue;
-          if (command?.[1].toLowerCase() === "mkdir" && /^[\w./-]+(?:[;&|`]|$)/.test(match[2])) continue;
-        }
-        if (pattern === assignment && /^pass:[ \t]+$/i.test(match[1])) {
-          const line = text2.slice(match.index).split(/[\r\n]/, 1)[0];
-          if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text2.slice(0, match.index))) continue;
-          ranges.push({ start: match.index + match[1].length, end: match.index + line.length });
-          continue;
-        }
         const start = match.index + (pattern === assignment ? match[1].length : 0);
         ranges.push({ start, end: match.index + match[0].length });
       }
