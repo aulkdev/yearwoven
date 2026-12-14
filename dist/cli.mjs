@@ -2295,20 +2295,27 @@ function isRelativeMkdir(text2, start) {
   return hasPath;
 }
 function databasePasswords(text2, ranges) {
-  const databaseCommand = /\b(?<!(?:^|\s)--?name[ \t]+["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
-  const shellToken = /[<>]&|[;&|<>\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
-  while (databaseCommand.exec(text2)) {
-    shellToken.lastIndex = databaseCommand.lastIndex;
-    let token2;
-    while (token2 = shellToken.exec(text2)) {
-      if (/^[;&|\r\n]$/.test(token2[0])) break;
-      const arg = token2[0].replace(/\\(.)|"(?:\\.|[^"\\])*"?|'[^']*'?/g, (part, escaped) => escaped ?? part.slice(1, part.endsWith(part[0]) ? -1 : void 0));
-      if (/^(?:-p|--password=)./.test(arg))
-        ranges.push({ start: token2.index, end: shellToken.lastIndex });
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi;
+  const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g;
+  const prompts = /* @__PURE__ */ new Set();
+  const tail = /[^\r\n]*/y;
+  while (command.test(text2)) {
+    word.lastIndex = command.lastIndex;
+    let match;
+    while ((match = word.exec(text2)) && !match[1]) {
+      const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, "$1$2$3");
+      if (arg === "-p") prompts.add(match.index);
+      if (!/^(?:-p|--password=)./.test(arg)) continue;
+      tail.lastIndex = word.lastIndex;
+      tail.test(text2);
+      ranges.push({ start: match.index, end: tail.lastIndex });
+      word.lastIndex = tail.lastIndex;
+      break;
     }
-    if (!token2) return;
-    databaseCommand.lastIndex = shellToken.lastIndex;
+    if (!match) break;
+    command.lastIndex = word.lastIndex;
   }
+  return prompts;
 }
 var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
@@ -2342,11 +2349,17 @@ function createScrubber(options2) {
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
-    databasePasswords(text2, ranges);
+    const prompts = databasePasswords(text2, ranges);
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
-        if (pattern === credentialFlag && isRelativeMkdir(text2, match.index)) continue;
+        if (pattern === credentialFlag) {
+          if (prompts.has(match.index)) {
+            pattern.lastIndex = match.index + 2;
+            continue;
+          }
+          if (isRelativeMkdir(text2, match.index)) continue;
+        }
         if (identities2.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0) > 65535 ? 2 : 1);
         if (pattern === phone && match[1]) continue;
         if (pattern === ipv6 && !looksLikeAddress(match[0])) continue;
@@ -3153,7 +3166,7 @@ async function* gitEvents(locations, emails, opts) {
 import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename4, dirname as dirname4, isAbsolute, join as join3, relative, sep } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute, join as join3, relative, resolve as resolve3, sep } from "node:path";
 function physicalPath(path) {
   const suffix = [];
   for (; ; ) {
@@ -3169,15 +3182,24 @@ function physicalPath(path) {
 }
 function displayPath(path) {
   const quote = (value) => /^[\w./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
-  const home = physicalPath(homedir4());
-  const destination = physicalPath(path);
-  const cwd = physicalPath(".");
-  if (!home || !destination || !cwd) return "[unavailable path]";
   const inside = (value) => !isAbsolute(value) && value !== ".." && !value.startsWith(".." + sep);
+  let home = homedir4();
+  let destination = resolve3(path);
+  const hasParent = path.split(sep).includes("..");
+  if (hasParent || !inside(relative(home, destination))) {
+    const actual = physicalPath(path);
+    const physicalHome = physicalPath(home);
+    if (!actual || !physicalHome) return "[unavailable path]";
+    if (hasParent && physicalPath(destination) !== actual) destination = actual;
+    if (!inside(relative(home, destination))) {
+      home = physicalHome;
+      if (inside(relative(home, actual))) destination = actual;
+    }
+  }
   const fromHome = relative(home, destination);
-  if (inside(fromHome) && (isAbsolute(path) || !inside(relative(home, cwd))))
+  if (inside(fromHome) && (isAbsolute(path) || !inside(relative(home, "."))))
     return fromHome ? "~/" + quote(fromHome) : "~";
-  const fromCwd = relative(cwd, destination) || ".";
+  const fromCwd = relative(".", destination) || ".";
   return quote(fromCwd.startsWith("-") ? "./" + fromCwd : fromCwd);
 }
 function displayError(error) {

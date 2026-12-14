@@ -180,44 +180,60 @@ test.each(['mysql', 'mariadb'])('handles shell spelling and short long-form pass
   for (const arg of ['-pAb3', '"-"pAb3', '--password=x', '--password=Ab3', '--password="Ab3"', '--password="a b c"']) {
     expect.soft(scrub(cmd + arg), arg).toBe(cmd + '«redacted»')
   }
-  for (const redirect of ['2>&1', '0<&3']) {
+  expect.soft(scrub(cmd + '-p --token demo')).toBe(cmd + '-p «redacted»')
+  for (const redirect of ['2>&1', '0<&3', '&>log']) {
     expect.soft(scrub(cmd + redirect + ' -pAb3')).toBe(cmd + redirect + ' «redacted»')
   }
-  for (const arg of ['-p', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
+  for (const arg of ['-p', '-p --protocol TCP', '--password=', '--password=""', '-P3306', '--protocol TCP']) {
     expect.soft(scrub(cmd + arg)).toBe(cmd + arg)
   }
 })
 
 test.each([
   'find . -name mysql -print0',
+  'find . -iname mysql -print0',
+  'docker run --name=mysql -p3306:3306 mysql',
+  'docker run --name="mariadb" -p3306:3306 mariadb',
   'docker run --name mysql -p3306:3306 mysql',
 ])('keeps database names used as option operands in %s', command => {
   expect(scrub(command)).toBe(command)
 })
 
 test.each([
+  [String.raw`ssh host "mysql -u demo -p\"<Ab3\""`, 'ssh host "mysql -u demo «redacted»'],
+  ['mysql -u demo -p${PW:->Ab3}', 'mysql -u demo «redacted»'],
+  ['mariadb -u demo -p${PW:->Ab3}', 'mariadb -u demo «redacted»'],
+  ['mysql --password=x && echo done', 'mysql «redacted»'],
   ["Here's mysql -u demo -pAb3", "Here's mysql -u demo «redacted»"],
   ['mariadb -udemo "-pAb3"', 'mariadb -udemo «redacted»'],
   ['mariadb -u "demo; user" -pX', 'mariadb -u "demo; user" «redacted»'],
-  ['mysql -u demo -pAb3 < ./run.sql', 'mysql -u demo «redacted» < ./run.sql'],
-  ['mariadb --user=demo -p"Ab3" < ./run.sql', 'mariadb --user=demo «redacted» < ./run.sql'],
+  ['mysql -u demo -pAb3 < ./run.sql', 'mysql -u demo «redacted»'],
+  ['mariadb --user=demo -p"Ab3" < ./run.sql', 'mariadb --user=demo «redacted»'],
   ['mysql -p"ab cd"', 'mysql «redacted»'],
-  ['mysql -p12; echo done', 'mysql «redacted»; echo done'],
-  ['mysql -pabc\\ def -pSECRET', 'mysql «redacted» «redacted»'],
+  ['mysql -p12; echo done', 'mysql «redacted»'],
+  ['mysql -pabc\\ def -pSECRET', 'mysql «redacted»'],
   ['find . | mysql -print0', 'find . | mysql «redacted»'],
   ['find . -exec mysql -print0', 'find . -exec mysql «redacted»'],
   ['ssh demo-name mysql -pAb3', 'ssh demo-name mysql «redacted»'],
   ['ssh host mysql -p2222', 'ssh host mysql «redacted»'],
   ['mysql -p"2222"more', 'mysql «redacted»'],
   ['mysql -pabc1', 'mysql «redacted»'],
-  ['mysql -pAb3 < ./run.sql', 'mysql «redacted» < ./run.sql'],
-  ['mysql -u demo -p"Ab3" < ./run.sql', 'mysql -u demo «redacted» < ./run.sql'],
+  ['mysql -pAb3 < ./run.sql', 'mysql «redacted»'],
+  ['mysql -u demo -p"Ab3" < ./run.sql', 'mysql -u demo «redacted»'],
   ['mysql -p123456', 'mysql «redacted»'],
   ['mysql -p"123456"', 'mysql «redacted»'],
   ['mysql -p12', 'mysql «redacted»'],
 ])('redacts ambiguous attached passwords in %s', (command, expected) => {
   expect(scrub(command)).toBe(expected)
   expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
+})
+
+test('limits database password redaction to the current line and command context', () => {
+  expect(scrub('mysql -pX; echo done\r\nssh -p22')).toBe('mysql «redacted»\r\nssh -p22')
+  for (const op of [';', '&&', '||', '|', '&', '\n']) {
+    const line = 'mysql -P3306 ' + op + ' ssh -p22'
+    expect(scrub(line)).toBe(line)
+  }
 })
 
 test.each([

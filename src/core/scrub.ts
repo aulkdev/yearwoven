@@ -49,28 +49,33 @@ function isRelativeMkdir(text: string, start: number) {
   return hasPath
 }
 
-// A MySQL password can be a single character. Keep quoted and escaped
-// parts of the same argument together, including an unfinished quote.
+// Only parse up to the flag. Shell expansions and remote quoting make
+// the end of even a one-character password ambiguous.
 function databasePasswords(text: string, ranges: { start: number; end: number }[]) {
-  // A find -name or Docker --name operand is not a command.
-  const databaseCommand = /\b(?<!(?:^|\s)--?name[ \t]+["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
-  const shellToken = /[<>]&|[;&|<>\r\n]|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
-  // Start at the command so an apostrophe in preceding prose cannot
-  // swallow the flag. Resume after each command separator.
-  while (databaseCommand.exec(text)) {
-    shellToken.lastIndex = databaseCommand.lastIndex
-    let token
-    while ((token = shellToken.exec(text))) {
-      if (/^[;&|\r\n]$/.test(token[0])) break
-      // Match the shell argument but replace its entire original spelling.
-      const arg = token[0].replace(/\\(.)|"(?:\\.|[^"\\])*"?|'[^']*'?/g, (part, escaped) =>
-        escaped ?? part.slice(1, part.endsWith(part[0]) ? -1 : undefined))
-      if (/^(?:-p|--password=)./.test(arg))
-        ranges.push({ start: token.index, end: shellToken.lastIndex })
+  // A find or Docker naming operand is not a command.
+  const command = /\b(?<!(?:^|\s)(?:-iname[ \t]+|--?name[ \t]+|--name=)["']?)(?:mysql|mariadb)(?:\.exe)?["']?(?=[ \t])/gi
+  // Ignore redirections. Only unquoted command separators end the search.
+  const word = /([;|\r\n]|(?<![<>])&(?!>))|(?:\\[^\r\n]?|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|[^\s;&|<>"'\\])+/g
+  const prompts = new Set<number>()
+  const tail = /[^\r\n]*/y
+  while (command.test(text)) {
+    word.lastIndex = command.lastIndex
+    let match
+    while ((match = word.exec(text)) && !match[1]) {
+      // The flag itself can be split across quotes, as in "-"pAb3.
+      const arg = match[0].replace(/\\(.)|"((?:\\.|[^"\\])*)"?|'([^']*)'?/g, '$1$2$3')
+      if (arg === '-p') prompts.add(match.index)
+      if (!/^(?:-p|--password=)./.test(arg)) continue
+      tail.lastIndex = word.lastIndex
+      tail.test(text)
+      ranges.push({ start: match.index, end: tail.lastIndex })
+      word.lastIndex = tail.lastIndex
+      break
     }
-    if (!token) return
-    databaseCommand.lastIndex = shellToken.lastIndex
+    if (!match) break
+    command.lastIndex = word.lastIndex
   }
+  return prompts
 }
 
 const patterns = [
@@ -107,11 +112,18 @@ export function createScrubber(options?: ScrubOptions) {
     // Match against the same normalized line. Replacing a phone number inside
     // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
-    databasePasswords(text, ranges)
+    const prompts = databasePasswords(text, ranges)
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
-        if (pattern === credentialFlag && isRelativeMkdir(text, match.index)) continue
+        if (pattern === credentialFlag) {
+          // A bare database -p prompts interactively. Check the next flag independently.
+          if (prompts.has(match.index)) {
+            pattern.lastIndex = match.index + 2
+            continue
+          }
+          if (isRelativeMkdir(text, match.index)) continue
+        }
         // A literal may also overlap itself. Advance by one Unicode character.
         if (identities.has(pattern)) pattern.lastIndex = match.index + (match[0].codePointAt(0)! > 0xffff ? 2 : 1)
         if (pattern === phone && match[1]) continue // ISO date before a time

@@ -348,6 +348,37 @@ test('apply resolves symlink parents and home aliases in build suggestions', asy
   }
 })
 
+test('default summaries keep a symlinked yearwoven directory private and the suggestion builds', async () => {
+  const dir = join(home, 'physical-home/Finch'), backup = join(home, 'backup/Finch/private')
+  await mkdir(dir, { recursive: true })
+  await mkdir(backup, { recursive: true })
+  await symlink(backup, join(dir, 'yearwoven'), 'junction')
+  await writeFile(join(home, 'minimal.json'), '{"schemaVersion":1}')
+  await cp('dist/viewer.html', join(home, 'viewer.html'))
+  const env = { HOME: dir, USERPROFILE: dir }
+  const run = (...args: string[]) => {
+    const result = cliWithEnv(env, ...args)
+    expect(result.status, result.stderr).toBe(0)
+    expect.soft(result.stderr).not.toContain('Finch')
+    return result.stderr
+  }
+  expect.soft(run('digest', '--year', '2026')).toContain('~/yearwoven/2026/digest.json')
+  await symlink(backup, join(home, 'local-output'), 'junction')
+  expect.soft(run('digest', '--year', '2026', '--out', 'local-output/copy.json')).toContain('local-output/copy.json')
+  const explicit = join(dir, 'yearwoven') + '/2026/../other.json'
+  expect.soft(run('digest', '--year', '2026', '--out', explicit)).toContain('~/yearwoven/other.json')
+  run(...collect)
+  const summary = run('apply', 'minimal.json', '--year', '2026')
+  expect.soft(summary).toContain('Using default stats file: ~/yearwoven/2026/stats.')
+  expect.soft(summary).toContain('Wrote ~/yearwoven/2026/yearbook.json')
+  const arg = summary.match(/^yearwoven build --yearbook (.+) --open$/m)![1]
+  expect.soft(arg).toBe('~/yearwoven/2026/yearbook.json')
+  const expanded = execFileSync('sh', ['-c', 'printf "%s" ' + arg], { env, encoding: 'utf8', cwd: home })
+  expect(await realpath(isAbsolute(expanded) ? expanded : join(home, expanded)))
+    .toBe(await realpath(join(backup, '2026/yearbook.json')))
+  run('build', '--yearbook', expanded)
+})
+
 test('filesystem errors hide absolute home paths on reads and writes', async () => {
   const dir = join(home, 'private-home')
   await mkdir(join(dir, 'yearwoven/2026/digest.json'), { recursive: true })
