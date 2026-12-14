@@ -126,7 +126,7 @@ You can [merge digests separately](AGENT.md#3-include-other-computers) for theme
 
 ### More options
 
-- **Host your page.** Run `npx -y github:aulkdev/yearwoven build --stats stats.json --public --out site`. Review `site/index.html` before publishing it on GitHub Pages or GitLab Pages. Without `--public`, the page includes Reveal data.
+- **Host your page.** Run `npx -y github:aulkdev/yearwoven build --stats stats.json --public --out site`. Add `--no-cost` to omit prices and the **Show cost** switch. Hosting a yearbook with custom Public wording requires Git for identity checks. Review `site/index.html` before publishing it on GitHub Pages or GitLab Pages. Without `--public`, the page includes Reveal data.
 - **Skip commit counting:** add `--no-git` to both the collect and digest commands. Partial Git clones contribute commit counts only.
 - **Keep more Claude Code detail next year:** for a full year of transcripts, set `"cleanupPeriodDays": 400` in your existing `~/.claude/settings.json`. This keeps private text on disk longer. It can’t restore deleted sessions.
 - **Everything else:** run `npx -y github:aulkdev/yearwoven --help`.

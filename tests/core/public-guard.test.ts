@@ -72,3 +72,17 @@ test('distinctive project words and whole compounds are private in both modes', 
   }
   expect(mentions('garden and zorblaxes', projectLabels)).toBe(false)
 })
+
+test.each([
+  ['青空帳簿', '今年は青空帳簿を作った'],
+  ['そら', 'ことしそらを作った'],
+  ['ソラ', 'ソラを作った'],
+  ['하늘', '오늘하늘을'],
+  ['Blue & Bird', 'Blue &#38; Bird'],
+  ['Blue & Bird', 'Blue &#x26; Bird'],
+  ['Blue & Bird', 'Blue &amp; Bird'],
+  ['Blue &amp; Bird', 'Blue & Bird'],
+  ['Café', 'Caf&eacute;'],
+])('rejects project %s in continuous or entity-escaped text %s', (label, text) => {
+  expect(guardPublic(text, { projectLabels: [label], extraTerms: [] })).toEqual({ ok: false, reason: 'project' })
+})

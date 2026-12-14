@@ -20,8 +20,8 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
   if (book.kind === 'yearwoven.public') {
     for (const node of document.querySelectorAll('.switch, #chip, #hide, #include, #notice, #filters')) node.remove()
   }
-  if (book.kind === 'yearwoven.public' ? !book.scenes.length
-    : !book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
+  if (!('stats' in book) || (book.kind === 'yearwoven.public' ? !book.scenes.length
+    : !book.stats.sessions && !book.stats.prompts && !book.stats.commits.count)) {
     element('status').textContent = 'No activity found for this year.'
     return
   }
@@ -315,9 +315,11 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
       filters.showModal()
     }
   }
-  cost.onchange = () => { options.showCost = cost.checked; refresh(options.mode) }
-  element('estimate').textContent = `Lower-bound estimate · API prices as of ${book.stats.cost.asOf}`
-  cost.parentElement!.hidden = !book.stats.cost.usd
+  if (book.stats.cost) {
+    cost.onchange = () => { options.showCost = cost.checked; refresh(options.mode) }
+    element('estimate').textContent = `Lower-bound estimate · API prices as of ${book.stats.cost.asOf}`
+    cost.parentElement!.hidden = book.kind === 'yearwoven.yearbook' && !book.stats.cost.usd
+  }
   element('status').hidden = true
   document.querySelector('main')!.hidden = false
   progress()

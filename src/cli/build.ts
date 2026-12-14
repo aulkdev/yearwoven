@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { publicPayload, type PublicPayload } from '../core/viewmodel.js'
+import { hasPublicWording, publicPayload, type PublicPayload } from '../core/viewmodel.js'
 import { derive } from '../core/derive.js'
 import { writePrivate } from '../core/stats-file.js'
 import { mergeStatsWithMachines, overlapNote } from '../core/merge.js'
@@ -58,6 +58,8 @@ async function render(book: Yearbook | PublicPayload) {
       throw new Error('Missing viewer.html. Please run pnpm build', { cause: error })
     throw error
   }
+  if (book.kind === 'yearwoven.public' && (!('stats' in book) || !book.stats.cost))
+    template = template.replace(/<label><input id="cost"[^>]*> Show cost<\/label>/, '')
   const json = JSON.stringify(book).replaceAll('<', '\\u003c')
     .replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
     .replaceAll('__YEARBOOK__', '\\u005f_YEARBOOK__')
@@ -73,10 +75,11 @@ type BuildOptions = Omit<Extract<Args, { command: 'build' }>, 'command' | 'out' 
   yearbook?: string
 }
 
-export async function build({ stats, year, yearbook, publicOnly, out = './yearwoven-out', open, host, port }: BuildOptions) {
+export async function build({ stats, year, yearbook, publicOnly, noCost, out = './yearwoven-out', open, host, port }: BuildOptions) {
   const book = yearbook ? await readYearbook(yearbook) : (await loadStats(stats, year)).book
   if (year && book.meta.year !== year) throw new Error('Yearbook year does not match --year')
-  const html = await render(publicOnly ? publicPayload(book, book.enrichment ? await identities() : []) : book)
+  const names = publicOnly && hasPublicWording(book, noCost) ? await identities() : []
+  const html = await render(publicOnly ? publicPayload(book, names, noCost) : book)
   const path = join(out, 'index.html')
   // Use the same normalized destination for creation, writing and serving.
   out = dirname(path)

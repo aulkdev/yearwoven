@@ -1,3 +1,4 @@
+import { decodeHTMLStrict } from 'entities/decode'
 import { commonWord, projectTokens } from './common-words.js'
 import type { Enrichment, Stats } from './types.js'
 
@@ -39,12 +40,15 @@ function forms(text: string) {
   return { literal: text.trim(), words: ' ' + words + ' ', compact: words.replaceAll(' ', '') }
 }
 
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
 function matchingTerm(value: ReturnType<typeof forms>, terms: string[], projects = false) {
   return terms.find(term => {
     const needle = forms(fold(term))
     // A symbol-only label has no word tokens. Keep it hideable without matching empty terms.
     if (!needle.compact) return !!needle.literal && value.literal.includes(needle.literal)
-    const found = [...needle.compact].length < 5
+    // Short Latin words need boundaries. CJK labels can sit directly inside prose.
+    const found = [...needle.compact].length < 5 && !cjk.test(needle.compact)
       ? value.words.includes(needle.words) || (projects && value.words.includes(' ' + needle.compact + ' '))
       : value.compact.includes(needle.compact)
     if (found || !projects) return found
@@ -68,6 +72,19 @@ const key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AK
 const token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i
 
 export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: string) => void): { ok: true } | { ok: false; reason: string } {
+  // Keep the literal check too. An entity name can itself be a private label.
+  const literal = check(text, ctx, onMatch)
+  if (!literal.ok) return literal
+  const decoded = decodeHTMLStrict(text)
+  if (decoded === text && !ctx.projectLabels.some(label => label.includes('&')) && !ctx.extraTerms.some(term => term.includes('&')))
+    return literal
+  return check(decoded, {
+    projectLabels: ctx.projectLabels.map(label => decodeHTMLStrict(label)),
+    extraTerms: ctx.extraTerms.map(term => decodeHTMLStrict(term)),
+  }, onMatch)
+}
+
+function check(text: string, ctx: GuardContext, onMatch?: (term: string) => void) {
   const value = fold(text)
   const normalized = forms(value)
   // The viewer and persisted diagnostics never receive matching terms.
@@ -87,5 +104,5 @@ export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: st
   if (slash) return reject('path', slash[0])
   const tool = value.match(/mcp(?:__|\s*:)/i)
   if (tool) return reject('tool', tool[0])
-  return { ok: true }
+  return { ok: true } as const
 }

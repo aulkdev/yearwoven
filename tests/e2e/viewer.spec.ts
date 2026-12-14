@@ -63,8 +63,7 @@ test('reduced motion renders settled frames', async ({ page }) => {
   expect(await page.evaluate(() => [...document.fonts].map(f => f.status))).toEqual(['loaded', 'loaded'])
 })
 
-test('public mode: no planted string is ever drawn', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+async function recordDrawnText(page: Page) {
   await page.addInitScript(() => {
     const drawn: string[] = []
     Object.assign(window, { drawn })
@@ -75,6 +74,11 @@ test('public mode: no planted string is ever drawn', async ({ page }) => {
       draw.apply(this, args)
     }
   })
+}
+
+test('public mode: no planted string is ever drawn', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await recordDrawnText(page)
   const log = () => page.evaluate(() => window.drawn.splice(0).join('\n'))
   await openStory(page, 'planted')
   await walk(page)
@@ -562,4 +566,24 @@ test('hosted page stays Public through URL, keyboard, cost changes and image exp
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Download' }).click()
   expect((await download).suggestedFilename()).toBe('yearwoven-2026-summary.png')
+})
+
+test('hosted --no-cost has no switch or dollar amounts on any card', async ({ page }) => {
+  const out = test.info().outputPath('site')
+  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--no-cost',
+    '--yearbook', 'fixtures/yearbook.synthetic.json', '--out', out])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await recordDrawnText(page)
+  await page.goto(pathToFileURL(out + '/index.html').href)
+  await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', 'cover')
+  await expect(page.locator('#cost')).toHaveCount(0)
+  for (const [i, id] of order.entries()) {
+    if (i) await page.keyboard.press('ArrowRight')
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', id)
+    await expect(page.locator('#estimate')).toBeHidden()
+    await expect(page.locator('#caption')).not.toContainText('$')
+  }
+  const drawn = await page.evaluate(() => window.drawn.join('\n'))
+  expect(drawn).toContain('Tokens')
+  expect(drawn).not.toMatch(/\$|API list prices/)
 })

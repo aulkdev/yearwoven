@@ -420,7 +420,66 @@ test('public projection keeps the guarded Public cards with either cost setting,
   for (const showCost of [true, false]) {
     const expected = buildStory(book, { ...options, showCost })
     const actual = buildStory(JSON.parse(json), { ...reveal, showCost })
-    expect(actual.map(c => c.vm)).toEqual(JSON.parse(JSON.stringify(expected.map(c => c.vm))))
+    const visible = (cards: typeof actual) => cards.map(({ scene, vm }) => ({
+      id: vm.id, mode: vm.mode, heading: vm.texts.heading, copy: scene.copy(vm), note: vm.coverageNote,
+    }))
+    expect(visible(actual)).toEqual(visible(expected))
   }
   expect(book).toEqual(original)
+})
+
+test.each([
+  ['青空帳簿', '今年は青空帳簿を作った'],
+  ['Blue & Bird', 'Blue &amp; Bird'],
+  ['Blue & Bird', 'Blue &AMP; Bird'],
+])('normal and hosted Public replace project %s in %s', (label, text) => {
+  const book = fixture('synthetic')
+  book.stats.projects[0].label = label
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const hosted = publicPayload(book, [])
+  for (const scenes of [buildViewModel(book, options), hosted.scenes])
+    expect.soft(scenes.find(vm => vm.id === 'title')!.texts.title).toBe(fallbackTitle(book.stats))
+  for (const term of [label, text]) expect.soft(JSON.stringify(hosted).includes(term)).toBe(false)
+})
+
+test('hosted scenes omit suppressed prose, emoji, diagnostics and unused data', () => {
+  const book = fixture('synthetic')
+  book.enrichment!.bigOne = { public: 'Embervault migration took {biggestDay.prompts} prompts', reveal: 'test' }
+  book.enrichment!.title = { text: book.stats.projects[0].label, emoji: 'hiddenquill',
+    why: { public: 'A new chapter', reveal: 'test' } }
+  book.stats.longestSession.lowerBound = true
+  const payload = publicPayload(book, [])
+  const json = JSON.stringify(payload)
+  for (const term of ['Embervault', 'hiddenquill', 'lowerBound', 'guarded', 'repeatsBiggest', 'activeMinutes', 'categories', 'costUsd'])
+    expect.soft(json.includes(term), term).toBe(false)
+  const big = buildStory(payload, options).find(card => card.vm.id === 'bigOne')!
+  expect(big.scene.copy(big.vm)).toMatchObject({ headline: expect.stringContaining('18'), details: [expect.stringContaining('8'), ''] })
+  book.enrichment!.bigOne.public = 'A memorable afternoon'
+  expect(JSON.stringify(publicPayload(book, []))).toContain('A memorable afternoon')
+})
+
+test('legacy counters stay intact for normal playback and become numbers only when hosted', () => {
+  const book = fixture('synthetic')
+  const legacy = { quartzbramble: 0 }
+  Object.assign(book.stats.cost.bySource, { legacy })
+  for (const mode of [options, reveal]) {
+    const summary = buildViewModel(book, mode).find(vm => vm.id === 'summary')!
+    expect.soft(summary.data.textures).toMatchObject({ 'API list prices': Object.values(book.stats.cost.bySource) })
+  }
+  const summary = publicPayload(book, []).scenes.find(vm => vm.id === 'summary')!
+  expect(summary.data.textures).toMatchObject({ 'API list prices': [...Object.values(book.stats.cost.bySource).slice(0, -1), 0] })
+})
+
+test.each(['byModel', 'unpriced'] as const)('hosted wording rejects IDs found only in cost.%s', source => {
+  const book = fixture('synthetic')
+  const id = source === 'byModel' ? 'Novaquartz' : 'Lapisspark'
+  expect(JSON.stringify(book)).not.toContain(id)
+  if (source === 'byModel') book.stats.cost.byModel[id] = 5
+  else book.stats.cost.unpriced.push(id)
+  book.enrichment!.title = { text: id, why: { public: id, reveal: 'test' } }
+  const payload = publicPayload(book, [])
+  expect.soft(JSON.stringify(payload).includes(id)).toBe(false)
+  expect(payload.scenes.find(vm => vm.id === 'title')!.texts).toMatchObject({
+    title: fallbackTitle(book.stats), why: copy.why(book.stats),
+  })
 })

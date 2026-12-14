@@ -15,7 +15,7 @@ export const fuel = defineScene({
     }
     const unlinked = vm.data.unlinkedUsd
     if (typeof unlinked === 'number')
-      details.push('Not linked to a project · ' + (unlinked < .01 ? '<$0.01' : price(unlinked)))
+      details.push('Not linked to a project · ' + (unlinked < .01 ? '<' + price(.01) : price(unlinked)))
     if (models?.length) {
       detailInks[details.length] = 2
       details.push('Top models', ...models.slice(0, 3).map(m => m.name + ' · ' + price(m.costUsd)))

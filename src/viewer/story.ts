@@ -44,10 +44,11 @@ export interface Card { scene: Scene; vm: SceneVM }
 type Story = Yearbook | PublicPayload
 
 function isPublicPayload(value: unknown): value is PublicPayload {
-  return !!value && typeof value === 'object' && 'kind' in value && value.kind === 'yearwoven.public'
-    && 'scenes' in value && Array.isArray(value.scenes)
-    && 'withoutCost' in value && Array.isArray(value.withoutCost)
-    && [...value.scenes, ...value.withoutCost].every(vm => vm.mode === 'public' && vm.id !== 'topProjects')
+  if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'yearwoven.public'
+    || !('scenes' in value) || !Array.isArray(value.scenes) || !('meta' in value)) return false
+  const alternate = 'withoutCost' in value ? value.withoutCost : []
+  return (!value.scenes.length || 'stats' in value) && Array.isArray(alternate)
+    && [...value.scenes, ...alternate].every(vm => vm.mode === 'public' && vm.id !== 'topProjects')
 }
 
 export function loadYearbook(): Story {
@@ -56,8 +57,9 @@ export function loadYearbook(): Story {
 }
 
 export function buildStory(book: Story, options: ViewOptions): Card[] {
+  if (!('stats' in book)) return []
   const models = book.kind === 'yearwoven.public'
-    ? book.scenes.map(vm => options.showCost ? vm : book.withoutCost.find(other => other.id === vm.id) ?? vm)
+    ? book.scenes.map(vm => options.showCost ? vm : book.withoutCost?.find(other => other.id === vm.id) ?? vm)
     : buildViewModel(book, options)
   const ids = new Set(models.map(vm => vm.id))
   return models.flatMap((vm): Card[] => {
