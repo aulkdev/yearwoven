@@ -90,7 +90,7 @@ If you want a full year of transcripts, set `"cleanupPeriodDays": 400` in your e
 
 **Does this upload my data?** No. If you use an agent, it sees the reviewed digest and command summaries, including topic counts and generic reasons for dropped wording. Only use `--show-terms` yourself in a private terminal to inspect matches.
 
-**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail. The longest session measures a continuous stretch of events, capped at your total active time. Gaps over six hours start a new stretch. For history alone, only prompt times are available, so the duration is a lower bound.
+**Why only about 30 days of Claude Code detail?** [Claude Code’s default cleanup period](https://code.claude.com/docs/en/data-usage) is 30 days for CLI transcripts. History and cached totals may cover earlier months with less detail. The longest session measures a continuous stretch of events, capped at your total active time. Gaps over six hours start a new stretch. Older stats files may omit sessions longer than six hours from this comparison if the gaps can’t be verified. For history alone, only prompt times are available, so the duration is a lower bound.
 
 **Multiple computers?** Yes. [Combine stats](#multiple-computers) without moving raw logs.
 
