@@ -61,6 +61,8 @@ export interface SessionAgg extends SessionTrace {
   // prompts. Keep these separate from session totals and measured stretches.
   stretchHistoryOnly?: boolean
   legacyPrompts?: number
+  // Active time for growth when the dial's minutes come from history.
+  transcriptMinutes?: number
   historyOnly?: boolean
   interrupts?: number
   source: SourceId

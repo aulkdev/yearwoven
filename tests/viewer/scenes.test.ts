@@ -381,6 +381,7 @@ test('a sparse stretch winds only as far as its capped headline', () => {
   const { copy, dial } = planCard(card, viewport(1080, 1080))
   expect(copy.headline).toBe('Your longest session: 30 minutes.')
   expect(dial!.span).toBe(30)
+  expect(dial!.knots.map(k => k.count)).toEqual([1, 1])
   expect(dial!.ends[1].text).toBe('00:30')
 })
 
@@ -466,6 +467,42 @@ test('a saved sparse yearbook winds for the headline and center duration', () =>
   expect(dial!.minutes).toBe(30)
   expect.soft(dial!.span).toBe(30)
   expect(dial!.ends[1].text).toBe('00:30')
+})
+
+test('a saved 45-minute dial keeps all three prompts from 300 elapsed minutes clear of the clocks', () => {
+  const book = structuredClone(yearbook)
+  const activity = Array(20).fill(0)
+  activity[0] = activity[10] = activity[19] = 1
+  book.stats.longestSession = { minutes: 45, elapsedMinutes: 300, prompts: 3, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  expect(card.vm.data.longestSession).toMatchObject({ activity, elapsedMinutes: 300 })
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.ends[1].text).toBe('00:45')
+  expect.soft(dial.knots.map(k => k.count)).toEqual([1, 1, 1])
+  for (const knot of dial.knots) {
+    expect(knot.minute).toBeLessThan(dial.span)
+    for (const end of dial.ends) {
+      const p = dial.point(end.minute)
+      expect.soft(Math.hypot(knot.x - p.x, knot.y - p.y)).toBeGreaterThan(.032 * dial.r)
+    }
+  }
+})
+
+test.each([30, 31])('compressed quarters combine counts and keep the endpoint prompt clear at %i minutes', minutes => {
+  const book = structuredClone(yearbook)
+  const activity = Array(21).fill(0)
+  activity[0] = 2
+  activity[1] = 1
+  activity[20] = 4
+  book.stats.longestSession = { minutes, elapsedMinutes: 300, prompts: 7, start: '2026-01-01T00:00', activity }
+  const card = buildStory(parseYearbook(book), { mode: 'public', hiddenTopics: [], hiddenProjects: [], showCost: true })
+    .find(c => c.scene.id === 'bigOne')!
+  const dial = planCard(card, viewport(1080, 1080)).dial!
+  expect(dial.knots.map(k => k.count)).toEqual([3, 4])
+  const end = dial.point(dial.span)
+  const last = dial.knots[1]
+  expect(Math.hypot(last.x - end.x, last.y - end.y)).toBeGreaterThan(.032 * dial.r)
 })
 
 test('a quarter starting at the shortened lap endpoint folds exactly once', () => {

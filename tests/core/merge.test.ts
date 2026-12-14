@@ -415,6 +415,38 @@ test('measured history survives a gapped transcript without making the session h
   }
 })
 
+test('growth keeps transcript minutes when measured history wins the dial in either merge order', () => {
+  const a = builder(), b = builder()
+  a.setCoverage('claude-code', { from: date, transcriptFrom: date, to: '2026-12-31' })
+  const event = { source: 'claude-code', sessionKey: 's', kind: 'prompt' } as const
+  for (const minute of [0, 15, 421]) {
+    const ts = start + minute * 60000
+    a.add({ ...event, ts })
+    b.add({ ...event, ts, historyOnly: true })
+  }
+  a.add({ ...event, kind: 'assistant', ts: start + 25 * 60000 })
+  for (const minute of [0, 20])
+    a.add({ ...event, sessionKey: 'late', ts: Date.UTC(2026, 11, 15, 0, minute) })
+  const old = a.result(), history = b.result()
+  delete old.sessions.s.stretchPrompts
+  old.sessions.s.elapsedMinutes = 421
+  const pricing = { asOf: '', models: [] }
+  const expected = { early: 25, late: 20 }
+  expect(derive(old, pricing).growth.sessionMinutes).toEqual(expected)
+  expect(history.sessions.s.minutes).toBe(15)
+  const longer = builder()
+  for (const minute of [0, 15, 30])
+    longer.add({ ...event, ts: start + minute * 60000, historyOnly: true })
+  for (const raw of [mergeRaw(old, history), mergeRaw(history, old)]) {
+    const saved = parseStatsFile(createStatsFile(raw, 'test')).raw
+    expect(saved.sessions.s.stretchHistoryOnly).toBe(true)
+    expect.soft(derive(saved, pricing).growth.sessionMinutes).toEqual(expected)
+    const again = derive(mergeRaw(saved, longer.result()), pricing)
+    expect(again.longestSession).toMatchObject({ minutes: 30, lowerBound: true })
+    expect.soft(again.growth.sessionMinutes).toEqual(expected)
+  }
+})
+
 test('a pre-dial winner keeps its own prompts separately from the merged maximum', () => {
   const a = builder(), b = builder()
   const event = { source: 'codex', sessionKey: 's', kind: 'prompt' } as const
@@ -436,7 +468,10 @@ test('stats reject malformed merged recording metadata', () => {
   const b = builder()
   record(b, 's', 1)
   const file = createStatsFile(b.result(), 'test')
-  for (const extra of [{ stretchHistoryOnly: 'private' }, { legacyPrompts: -1 }, { legacyPrompts: 2 }]) {
+  for (const extra of [
+    { transcriptMinutes: 'private' }, { transcriptMinutes: -1 }, { transcriptMinutes: Infinity },
+    { stretchHistoryOnly: 'private' }, { legacyPrompts: -1 }, { legacyPrompts: 2 },
+  ]) {
     const sessions = { s: { ...file.raw.sessions.s, ...extra } }
     expect.soft(() => parseStatsFile({ ...file, raw: { ...file.raw, sessions } })).toThrow(/Incomplete/)
   }

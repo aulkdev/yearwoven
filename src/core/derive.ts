@@ -110,7 +110,7 @@ function growth(raw: RawAggregates, dates: string[]): Stats['growth'] {
       if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue
       if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue
       count++
-      minutes += s.minutes
+      minutes += s.transcriptMinutes ?? s.minutes
       prompts += s.prompts
       tools += s.tools
       interrupts += s.interrupts ?? 0

@@ -41,9 +41,23 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
     const theta = turn * ((first + minute) % day) / day
     return { x: x + radius * Math.sin(theta), y: y - radius * Math.cos(theta), radius }
   }
+  // Saved traces use elapsed quarters. For capped sessions without an
+  // explicit elapsed time, the last bin still gives a lower bound.
+  const source = activity ?? []
+  const elapsed = session.elapsedMinutes ?? (source.length - 1) * 15
+  const compressed = elapsed > minutes
+  // A partial quarter would crowd the last stitch against the end marker.
+  const quarters = Math.max(1, Math.floor(minutes / 15))
+  const bins = compressed ? Array<number>(Math.min(quarters, source.length)).fill(0) : source.slice()
+  if (compressed) {
+    for (const [i, prompts] of source.entries()) {
+      // Map bin centers, including an event exactly at the elapsed endpoint.
+      const slot = Math.min(quarters - 1, Math.floor((i + .5) * 15 / elapsed * quarters))
+      bins[slot] += prompts
+    }
+  }
   // Fold the omitted tail of day seven onto the preceding turn at the
   // same clock positions, combining stitches that share a quarter.
-  const bins = activity?.slice() ?? []
   if (extra) {
     const firstOmitted = Math.ceil(span / 15)
     for (let i = firstOmitted; i < bins.length; i++)
@@ -52,7 +66,10 @@ function spool(session: Stats['longestSession'], x: number, y: number, r: number
   }
   const knots = bins.flatMap((count, i) => {
     if (!count || i * 15 > span) return []
-    const minute = (i * 15 + Math.min(span, (i + 1) * 15)) / 2
+    // Leave space for both clock markers on the compressed thread.
+    const minute = compressed && !extra
+      ? span * (i + 1) / (quarters + 1)
+      : (i * 15 + Math.min(span, (i + 1) * 15)) / 2
     return [{ count, minute, ink: lapAt(minute).ink, ...point(minute) }]
   })
   // Separate nearby clocks along the rim, including at the midnight seam.

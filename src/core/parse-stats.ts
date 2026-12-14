@@ -49,6 +49,8 @@ function hasAggregates(raw: unknown): boolean {
     && isRecord(raw.sessions) && Object.values(raw.sessions).every(s => isRecord(s) && source(s.source)
       && (s.historyOnly === undefined || typeof s.historyOnly === 'boolean')
       && (s.stretchHistoryOnly === undefined || typeof s.stretchHistoryOnly === 'boolean')
+      && (s.transcriptMinutes === undefined || typeof s.transcriptMinutes === 'number'
+        && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0)
       && (s.legacyPrompts === undefined || count(s.legacyPrompts) && count(s.prompts) && s.legacyPrompts <= s.prompts)
       && (s.stretchPrompts === undefined || count(s.stretchPrompts) && count(s.prompts) && s.stretchPrompts <= s.prompts)
       && typeof s.minutes === 'number' && validTrace(s))
