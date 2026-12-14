@@ -4,8 +4,9 @@ export const usage = `Usage:
   yearwoven merge [--year 2026] <stats… | digests…> [--out <file>]
   yearwoven digest [--no-git] [--profile cli] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]… [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
-  yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
+  yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>…]…] [--out <dir>] [--public] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
+    Use --public to omit Reveal data for hosting. Review the page before publishing.
     Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`
 
 export class UsageError extends Error {}
@@ -17,7 +18,7 @@ const options = {
   merge: ['--year', '--out'],
   digest: ['--no-git', '--profile', '--out', '--year', '--claude-dir', '--codex-dir'],
   apply: ['--year', '--show-terms', '--stats', '--out', '--claude-dir', '--codex-dir'],
-  build: ['--year', '--yearbook', '--stats', '--out', '--open', '--host', '--port'],
+  build: ['--year', '--yearbook', '--stats', '--out', '--public', '--open', '--host', '--port'],
 }
 
 function isCommand(name: string): name is keyof typeof options {
@@ -48,7 +49,7 @@ export function parseArgs(argv: string[]) {
     if (!allowed.includes(flag)) throw new UsageError('Unknown flag: ' + flag)
     if (flags.has(flag) && flag !== '--git-email' && flag !== '--stats')
       throw new UsageError('Duplicate flag: ' + flag)
-    if (flag === '--no-git' || flag === '--open' || flag === '--show-terms') {
+    if (flag === '--no-git' || flag === '--open' || flag === '--public' || flag === '--show-terms') {
       flags.set(flag, [])
       continue
     }
@@ -96,6 +97,7 @@ export function parseArgs(argv: string[]) {
         throw new UsageError('Expected a port from 1 to 65535')
       return {
         command, year: requested, out, yearbook, stats, open: flags.has('--open'),
+        ...(flags.has('--public') && { publicOnly: true }),
         host: get('--host') ?? buildDefaults.host, port: Number(port),
       } as const
     }

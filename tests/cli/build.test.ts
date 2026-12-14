@@ -415,3 +415,48 @@ test('duplicating the only contributor’s history preserves one machine in buil
   expect(spawnSync(process.execPath, ['bin/cli.mjs', 'merge', ...files, '--out', 'repeated.json'], { cwd: home }).status).toBe(0)
   expect(JSON.parse(await readFile(join(home, 'repeated.json'), 'utf8')).machines).toEqual(['b'])
 })
+
+test('build --public strips private stats and enriched wording from the entire HTML', async () => {
+  const project = 'zebrafrost-ledger', repo = 'mistquartz-repo', model = 'gpt-firglint-preview'
+  const name = 'Lunafirth Vesper', email = 'vesper47@example.com'
+  const keyword = 'amberwisp', topic = 'Coraldrift', sample = 'fern<"lark">&'
+  await writeFile(join(home, '.gitconfig'), `[user]\nname = ${name}\nemail = ${email}\n`)
+  const builder = new StatsBuilder(2026, 'UTC')
+  const base = { source: 'codex', sessionKey: 'one', ts: Date.UTC(2026, 0, 1), project } as const
+  builder.add({ ...base, kind: 'prompt', text: sample })
+  for (const tool of [name, email, keyword, topic]) builder.add({ ...base, kind: 'tool', tool })
+  builder.add({ ...base, kind: 'assistant', model, tokens: { input: 100, output: 20, cacheWrite: 0, cacheRead: 0 } })
+  builder.add({ ...base, kind: 'commit', project: repo, commit: { key: 'abcdef123456', added: 5, deleted: 1 } })
+  await writeStatsFile(join(home, 'hosting.json'), createStatsFile(builder.result(), 'test'))
+  expect(cli('--stats', 'hosting.json', '--out', 'local').status).toBe(0)
+  const book = await injected('local')
+  expect(book.stats.projects.map(p => p.label)).toEqual(expect.arrayContaining([project, repo]))
+  expect(book.stats.models[0].name).toBe(model)
+  book.enrichment = {
+    schemaVersion: 1, rapidFire: [], eras: [],
+    topics: [{ label: topic, match: [keyword], category: 'Design', count: 1 }],
+    title: { text: name, why: { public: keyword, reveal: email } },
+    bigOne: { public: model, reveal: sample },
+  }
+  // Legacy yearbooks can carry empty counters for inactive sources.
+  book.stats.cost.usd = 1
+  Object.assign(book.stats.cost.bySource, { legacy: { quartzbramble: 0 } })
+  await writeFile(join(home, 'enriched.json'), JSON.stringify({ ...book, samples: [sample] }))
+  for (const [flag, file] of [['--stats', 'hosting.json'], ['--yearbook', 'enriched.json']]) {
+    const result = cli('--public', flag, file, '--out', 'hosted')
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toMatch(/hosting.*review.*publishing/i)
+    expect(result.stderr).not.toContain("Don't share")
+    const html = await readFile(join(home, 'hosted/index.html'), 'utf8')
+    for (const term of [project, repo, model, name, email, keyword, topic, sample, 'quartzbramble']) {
+      const json = JSON.stringify(term).slice(1, -1)
+      const escaped = term.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+      for (const value of [term, json, json.replaceAll('<', '\\u003c'), escaped])
+        expect(html.includes(value), value).toBe(false)
+    }
+    const payload = JSON.stringify(await injected('hosted'))
+    expect(payload).toContain('"GPT"')
+    if (flag === '--yearbook') expect(payload).toContain('"Design"')
+  }
+  expect(cli('--help').stdout).toContain('--public')
+})

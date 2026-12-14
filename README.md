@@ -75,7 +75,7 @@ Without arguments, `npx -y github:aulkdev/yearwoven` collects the previous year 
 - **Stats alone are enough.** You can make a yearbook without sharing any writing.
 - **You review before your AI reads.** Personalization uses a digest of short prompt excerpts and project labels that you check and edit first.
 - **Public filters likely private wording,** but check every image yourself before sharing.
-- **Keep the files private.** Data files, the viewer folder and its link stay with you. Share only reviewed images.
+- **Keep data files and the default viewer private.** Share reviewed images or [build a Public page](#more-options).
 
 Read [what’s read, what’s saved and how to verify it](docs/privacy.md).
 
@@ -126,6 +126,7 @@ You can [merge digests separately](AGENT.md#3-include-other-computers) for theme
 
 ### More options
 
+- **Host your page.** Run `npx -y github:aulkdev/yearwoven build --stats stats.json --public --out site`. Review `site/index.html` before publishing it on GitHub Pages or GitLab Pages. Without `--public`, the page includes Reveal data.
 - **Skip commit counting:** add `--no-git` to both the collect and digest commands. Partial Git clones contribute commit counts only.
 - **Keep more Claude Code detail next year:** for a full year of transcripts, set `"cleanupPeriodDays": 400` in your existing `~/.claude/settings.json`. This keeps private text on disk longer. It can’t restore deleted sessions.
 - **Everything else:** run `npx -y github:aulkdev/yearwoven --help`.

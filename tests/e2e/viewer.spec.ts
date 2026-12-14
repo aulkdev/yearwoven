@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { openStory } from './story.js'
 import { build } from 'esbuild'
 import { expect, test, type Page } from '@playwright/test'
@@ -397,6 +398,7 @@ test('transcript note clears the footer by 24 pixels in every layout', async ({ 
   const gaps = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.meta.coverage['claude-code']!.transcriptFrom = '2026-09-01'
     const card = buildStory(book, { mode: 'public', showCost: true, hiddenTopics: [], hiddenProjects: [] }).at(-1)!
     return [[360, 800], [1440, 900], [1080, 1080], [844, 390]].map(([w, h]) => {
@@ -425,6 +427,7 @@ test('the session thread counts up, shimmers and settles to the reduced-motion s
   const result = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer, renderSquare } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.stats.longestSession = { minutes: 1872, prompts: 8, start: '2026-03-10T23:10',
       activity: [1, 0, 3, ...Array(112).fill(0), 4], project: 'paper-kite' }
     const card = buildStory(book, { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true })
@@ -476,6 +479,7 @@ test('Reveal fits cost rows, dollar amounts and the attribution note on small sc
   const rows = await page.evaluate(() => {
     const { buildStory, loadYearbook, renderer } = window.squareTest
     const book = loadYearbook()
+    if (book.kind !== 'yearwoven.yearbook') throw new Error('Expected a full yearbook')
     book.stats.cost.usd = 26000
     book.stats.projects[0].costEstimated = true
     book.stats.cost.byModel = { 'a-long-model-name-that-may-require-truncation': 21000, middle: 4968, last: 32 }
@@ -532,4 +536,30 @@ test('neutral controls meet AA contrast and progress cycles the month palette', 
   expect([...colors]).toEqual([0, 1, 2, 3, 5, 6, 8, 10].map(i => result.progress[i]))
   expect(new Set(result.progress).size).toBe(12)
   expect(result.progress[12]).toBe(result.progress[0])
+})
+
+test('hosted page stays Public through URL, keyboard, cost changes and image export', async ({ page }) => {
+  const out = test.info().outputPath('site')
+  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--yearbook', 'fixtures/yearbook.synthetic.json', '--out', out])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(pathToFileURL(out + '/index.html').href + '?mode=reveal#reveal')
+  await expect(page.locator('canvas')).toHaveAttribute('data-scene', 'cover')
+  await page.keyboard.press('r')
+  await expect(page.locator('#reveal, #hide, #include, #notice, #filters, #chip')).toHaveCount(0)
+  await page.evaluate(() => { location.hash = 'mode=reveal' })
+  await page.keyboard.press('End')
+  await expect(page.locator('#estimate')).toBeVisible()
+  await page.getByLabel('Show cost').uncheck()
+  await expect(page.locator('#estimate')).toBeHidden()
+  await page.keyboard.press('Home')
+  for (const id of order.slice(1)) {
+    await page.keyboard.press('ArrowRight')
+    await expect(page.locator('main > canvas')).toHaveAttribute('data-scene', id)
+  }
+  await page.getByRole('button', { name: 'Share images' }).click()
+  await expect(page.locator('#mode')).toHaveText('Public')
+  await expect(page.locator('#include')).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download' }).click()
+  expect((await download).suggestedFilename()).toBe('yearwoven-2026-summary.png')
 })

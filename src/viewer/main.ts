@@ -17,7 +17,11 @@ export function start(book: ReturnType<typeof loadYearbook>) {
 }
 
 async function boot(book: ReturnType<typeof loadYearbook>) {
-  if (!book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
+  if (book.kind === 'yearwoven.public') {
+    for (const node of document.querySelectorAll('.switch, #chip, #hide, #include, #notice, #filters')) node.remove()
+  }
+  if (book.kind === 'yearwoven.public' ? !book.scenes.length
+    : !book.stats.sessions && !book.stats.prompts && !book.stats.commits.count) {
     element('status').textContent = 'No activity found for this year.'
     return
   }
@@ -27,7 +31,7 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const options: ViewOptions = { mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost: true }
   const notice = element<HTMLDialogElement>('notice')
-  if (!book.meta.sources.some(source => source === 'claude-code' || source === 'codex')) {
+  if (book.kind === 'yearwoven.yearbook' && !book.meta.sources.some(source => source === 'claude-code' || source === 'codex')) {
     const title = document.createElement('h2')
     title.textContent = 'Show specifics?'
     notice.prepend(title)
@@ -140,6 +144,10 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
   element('overlap').hidden = !book.meta.overlap
   element('overlap').textContent = overlapNote
   element('share').onclick = () => {
+    if (book.kind === 'yearwoven.public') {
+      void shareImages(images, book.meta.year, cards, index, options)
+      return
+    }
     const include = element('include')
     const box = include.querySelector('input')!
     include.hidden = options.mode !== 'reveal'
@@ -247,11 +255,14 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
   document.onvisibilitychange = () => { last = performance.now() }
 
   function refresh(mode: ViewMode) {
+    if (book.kind === 'yearwoven.public') mode = 'public'
+    else {
+      for (const id of ['public', 'reveal']) element(id).setAttribute('aria-pressed', String(mode === id))
+      if (mode === 'public') element('choices').replaceChildren()
+      element('chip').hidden = mode === 'public'
+      hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.some(t => t.count !== 0))
+    }
     options.mode = mode
-    for (const id of ['public', 'reveal']) element(id).setAttribute('aria-pressed', String(mode === id))
-    if (mode === 'public') element('choices').replaceChildren()
-    element('chip').hidden = mode === 'public'
-    hide.hidden = mode === 'public' || !(book.stats.projects.length || book.stats.longestSession.project || book.enrichment?.topics.some(t => t.count !== 0))
     const current = cards[index].vm
     cards = buildStory(book, options)
     progress()
@@ -280,26 +291,29 @@ async function boot(book: ReturnType<typeof loadYearbook>) {
     element('choices').append(group)
   }
 
-  element('public').onclick = () => refresh('public')
-  element('reveal').onclick = () => {
-    if (accepted) refresh('reveal')
-    else {
-      notice.returnValue = ''
-      notice.showModal()
+  if (book.kind === 'yearwoven.yearbook') {
+    element('public').onclick = () => refresh('public')
+    element('reveal').onclick = () => {
+      if (accepted) refresh('reveal')
+      else {
+        notice.returnValue = ''
+        notice.showModal()
+      }
     }
-  }
-  notice.onclose = () => {
-    if (notice.returnValue !== 'continue') return
-    accepted = true
-    refresh('reveal')
-  }
-  hide.onclick = () => {
-    element('choices').replaceChildren()
-    const projects = book.stats.projects.map(p => p.label)
-    if (book.stats.longestSession.project) projects.push(book.stats.longestSession.project)
-    choices('Projects', projects, 'hiddenProjects')
-    choices('Topics', book.enrichment?.topics.filter(t => t.count !== 0).map(t => t.label) ?? [], 'hiddenTopics')
-    filters.showModal()
+    notice.onclose = () => {
+      if (notice.returnValue !== 'continue') return
+      accepted = true
+      refresh('reveal')
+    }
+    hide.onclick = () => {
+      if (book.kind !== 'yearwoven.yearbook') return
+      element('choices').replaceChildren()
+      const projects = book.stats.projects.map(p => p.label)
+      if (book.stats.longestSession.project) projects.push(book.stats.longestSession.project)
+      choices('Projects', projects, 'hiddenProjects')
+      choices('Topics', book.enrichment?.topics.filter(t => t.count !== 0).map(t => t.label) ?? [], 'hiddenTopics')
+      filters.showModal()
+    }
   }
   cost.onchange = () => { options.showCost = cost.checked; refresh(options.mode) }
   element('estimate').textContent = `Lower-bound estimate · API prices as of ${book.stats.cost.asOf}`

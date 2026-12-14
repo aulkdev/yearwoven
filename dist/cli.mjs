@@ -56,6 +56,46 @@ function fallbackTitle(s) {
   const col = s.activeDays < 60 ? 0 : s.activeDays < 150 ? 1 : 2;
   return titles[row][col] + (s.badges.some((b) => b.id === "bilingual") ? " (Claude + Codex edition)" : "");
 }
+function rapidLines(s, transcripts3) {
+  const months = s.months.filter(Boolean).length;
+  const lines2 = [
+    { stat: "thanks", line: s.phrases.thanks && `You said thanks ${number(s.phrases.thanks)} times.` },
+    { stat: "interrupts", line: transcripts3 && s.interrupts && `${number(s.interrupts)} changes of course.` },
+    { stat: "toolCalls", line: transcripts3 && s.toolCalls && `${number(s.toolCalls)} tool calls.` },
+    { stat: "prompts", line: s.prompts && `${number(s.prompts)} prompts sent.` },
+    { stat: "sessions", line: s.sessions && `${number(s.sessions)} conversations started.` },
+    { stat: "longestStreak", line: s.longestStreak.days && `${number(s.longestStreak.days)} ${s.longestStreak.days === 1 ? "day" : "days"} in a row.` },
+    { stat: "months", line: months && `${months} ${months === 1 ? "month" : "months"} with activity.` },
+    { stat: "hours", line: s.hours.some(Boolean) && `You sent prompts in ${s.hours.filter(Boolean).length} of the 24 hours.` },
+    { stat: "commits", line: s.commits.count && copy.commits(s.commits.count) },
+    { stat: "average", line: s.prompts && s.activeDays && `${number(s.prompts / s.activeDays)} prompts per active day.` }
+  ];
+  return lines2.filter((item) => typeof item.line === "string");
+}
+function rapidKicker(stat4) {
+  switch (stat4) {
+    case "thanks":
+      return "Your AI felt very appreciated.";
+    case "interrupts":
+      return "A little \u201Cwait, actually\u2026\u201D goes a long way.";
+    case "toolCalls":
+      return "Your toolbox got a workout.";
+    case "prompts":
+      return "That send key earned a holiday.";
+    case "sessions":
+      return "Every chat started with a blank page.";
+    case "longestStreak":
+      return "You kept the conversation going.";
+    case "months":
+      return "One page of the calendar at a time.";
+    case "hours":
+      return "A little tour of the clock.";
+    case "commits":
+      return "Little snapshots of work in progress.";
+    default:
+      return "One more detail in the weave.";
+  }
+}
 var moves = /* @__PURE__ */ new Map([
   ["edit", "editing files"],
   ["read", "reading code"],
@@ -541,6 +581,9 @@ function matchingTerm(value, terms, projects = false) {
     if (found || !projects) return found;
     return projectTokens(term).some((token2) => [...token2].length >= 4 && !commonWord(token2) && value.words.includes(forms(fold(token2)).words));
   });
+}
+function mentions(text2, terms) {
+  return !!matchingTerm(forms(fold(text2)), terms, true);
 }
 function matchingWord(text2, terms) {
   const words = forms(fold(text2)).words;
@@ -1375,6 +1418,334 @@ async function countTopics(e, events) {
 import { chmod, mkdir as mkdir3, readFile as readFile4, realpath as realpath3, stat as stat3 } from "node:fs/promises";
 import { basename as basename4, dirname as dirname6, join as join6 } from "node:path";
 
+// src/core/viewmodel.ts
+function toolBars(s) {
+  const categories2 = ["edit", "read", "search", "shell", "web", "agent", "other"];
+  const mcp = s.mcpToolCalls ?? 0;
+  const bars = categories2.map((label) => ({
+    label: String(label),
+    count: s.toolCategories[label] - (label === "other" ? mcp : 0)
+  }));
+  if (mcp) bars.push({ label: copy.mcp, count: mcp });
+  return bars.filter((bar) => bar.count > 0).sort((a, b) => b.count - a.count);
+}
+function crewModels(s, reveal, visible) {
+  const rows = /* @__PURE__ */ new Map();
+  for (const model of s.models) {
+    if (reveal && !visible(model.name)) continue;
+    const name3 = reveal ? model.name : copy.model(model.family);
+    const row = rows.get(name3) ?? { name: name3, messages: 0, tokens: 0 };
+    const { input, output, cacheRead, cacheWrite } = model.tokens;
+    row.messages += model.messages;
+    row.tokens += input + output + cacheRead + cacheWrite;
+    rows.set(name3, row);
+  }
+  return [...rows.values()];
+}
+function ranked(rows, limit = 5) {
+  return rows.sort((a, b) => b.value - a.value).slice(0, limit);
+}
+function times(year, stats2) {
+  const weekdays = Array(7).fill(0);
+  const first = new Date(Date.UTC(year, 0)).getUTCDay();
+  stats2.daily.forEach((value, i) => {
+    weekdays[(first + i) % 7] += value;
+  });
+  function group(label, values, name3) {
+    return { label, rows: ranked(values.flatMap((value, i) => value ? [{ label: name3(i), value }] : []), 3) };
+  }
+  return [
+    group("Months", stats2.months, (i) => copy.months[i]),
+    group("Weekdays", weekdays, (i) => copy.weekdays[i]),
+    group("Hours", stats2.hours, copy.hour)
+  ];
+}
+function buildViewModel(y, o, privateTerms = []) {
+  const { meta, stats: s, enrichment: e } = y;
+  const reveal = o.mode === "reveal";
+  const hidden = [...o.hiddenProjects, ...o.hiddenTopics];
+  if (reveal) {
+    for (const t of e?.topics ?? []) {
+      if (mentions(t.label, o.hiddenTopics)) hidden.push(...t.match);
+    }
+  }
+  const ctx = guardContext(s, e, hidden);
+  ctx.extraTerms.push(...privateTerms);
+  const visible = (text2) => !mentions(text2, hidden);
+  const safe = (text2) => reveal ? visible(text2) : guardPublic(text2, ctx).ok;
+  const coverage2 = { ...s.coverage, ...meta.coverage };
+  const transcript2 = transcriptCoverage(coverage2);
+  const note = transcript2.since > meta.year + "-01-31" && transcript2.until >= transcript2.since ? copy.coverage(transcript2.since, transcript2.until, coverage2["claude-code"]?.transcriptFrom === transcript2.since) : void 0;
+  const full = transcript2.available;
+  const values = statValues(s, coverage2);
+  const scenes = [];
+  function untrusted(guarded, slot, text2, fallback) {
+    if (text2.trim() && safe(text2)) return text2;
+    guarded.push(slot);
+    return fallback;
+  }
+  function tierLine(guarded, slot, tier2, fallback, stat4) {
+    const line = tier2?.[o.mode];
+    return line ? untrusted(guarded, slot, interpolate(line, values, stat4), fallback) : fallback;
+  }
+  function add(id, texts, data, usesTranscript = false, guarded) {
+    const vm = { id, mode: o.mode, texts: { heading: copy[id], ...texts }, data };
+    if (usesTranscript && note) vm.coverageNote = note;
+    if (id === "topTopics" && meta.machines > 1 && e?.topics.some((t) => t.count))
+      vm.coverageNote = copy.localTopics;
+    if (guarded?.length) vm.data.guarded = guarded;
+    scenes.push(vm);
+    return vm;
+  }
+  const year = copy.year(meta.year);
+  const sessions = copy.sessions(s.sessions);
+  const days = copy.days(s.activeDays);
+  const streak = copy.streak(s.longestStreak.days);
+  const hours2 = {};
+  if (full && s.activeHours) hours2.hours = copy.hours(s.activeHours);
+  const cost = o.showCost && s.cost.usd > 0;
+  const price = {};
+  if (cost) price.cost = copy.cost(s.cost);
+  const title = (guarded) => e?.title ? untrusted(guarded, "title", interpolate(e.title.text, values), fallbackTitle(s)) : fallbackTitle(s);
+  const fingerprint = { year: meta.year, daily: s.daily, months: s.months };
+  add("cover", { year, sessions }, { ...fingerprint, sessions: s.sessions });
+  if (s.activeDays) {
+    const { from, to } = s.longestStreak;
+    add("showingUp", { days, streak, ...hours2 }, {
+      daily: s.daily,
+      activeDays: s.activeDays,
+      longestStreak: { from, to, days: s.longestStreak.days },
+      ...full && { activeHours: s.activeHours }
+    }, full);
+  }
+  if (s.hours.some(Boolean))
+    add("rhythm", { peak: copy.peak(s.peakHours) }, { hours: s.hours, peakHours: s.peakHours });
+  const groups = times(meta.year, s);
+  if (groups.some((g) => g.rows.length)) add("yourTop", {}, { groups: groups.filter((g) => g.rows.length) });
+  if (e?.eras.length) {
+    const guarded = [];
+    const start = Date.UTC(meta.year, 0);
+    const length = (Date.UTC(meta.year + 1, 0) - start) / 864e5;
+    const day = (date4) => (Date.parse(date4) - start) / 864e5;
+    const eras = e.eras.flatMap(({ from, to, label }, i) => {
+      const first = day(from), end = day(to) + 1;
+      if (!(first >= 0 && first < end && end <= length)) return [];
+      const a = copy.months[new Date(from).getUTCMonth()], b = copy.months[new Date(to).getUTCMonth()];
+      const total = s.daily.slice(first, end).reduce((sum, n) => sum + n, 0);
+      return [{
+        from,
+        to,
+        start: first / length,
+        end: end / length,
+        rate: total / (end - first),
+        range: a === b ? a : a + "\u2013" + b,
+        label: untrusted(guarded, `eras:${i}:label`, interpolate(label[o.mode], values), copy.era(i))
+      }];
+    });
+    if (eras.length) add("eras", {}, { eras, months: s.months }, false, guarded);
+  }
+  const cli = meta.sources.some((source5) => source5 === "claude-code" || source5 === "codex");
+  const projects = s.projects.filter((p) => visible(p.label) && (p.commits > 0 || cli && (p.prompts > 0 || (p.cliSessions ?? p.sessions) > 0)));
+  const commits2 = projects.reduce((total, p) => total + (p.commits || 0), 0);
+  const busiest = projects.reduce((peak2, p) => Math.max(peak2, p.activeDays), 0);
+  const activity2 = reveal ? "Busiest project: " + copy.days(busiest) : days + " across " + copy.projects(projects.length);
+  const bars = full ? toolBars(s) : [];
+  if (projects.length) {
+    add("built", {
+      projects: copy.projects(projects.length),
+      activity: activity2,
+      ...commits2 && { commits: copy.commits(commits2) }
+    }, {
+      projectCount: projects.length,
+      commits: commits2,
+      categories: bars,
+      ...reveal && { projects: projects.slice(0, 3).map(({ label, sessions: sessions2, prompts, commits: commits3, activeDays, peakHour, added, deleted }) => ({ label, sessions: sessions2, prompts, commits: commits3, activeDays, peakHour, added, deleted })) }
+    }, bars.length > 0);
+  }
+  if (reveal && projects.length) add("topProjects", { projects: copy.projects(projects.length), activity: activity2 }, {
+    rows: ranked(projects.map((p) => ({ label: p.label, value: p.activeDays, commits: p.commits }))),
+    projectCount: projects.length,
+    commits: commits2
+  });
+  if (e?.topics.length) {
+    const guarded = [];
+    const specific = e.topics.filter((t) => t.count !== 0 && (!reveal || visible(t.label))).map((t, i) => ({
+      label: reveal ? t.label : untrusted(guarded, `topics:${i}:label`, t.category, copy.category),
+      count: t.count
+    }));
+    const totals = /* @__PURE__ */ new Map();
+    for (const { label, count: count4 } of specific) {
+      if (count4 === void 0) continue;
+      const union2 = !reveal && e?.categoryCounts && Object.hasOwn(e.categoryCounts, label) ? e.categoryCounts[label] : count4;
+      totals.set(label, Math.max(totals.get(label) ?? 0, union2));
+    }
+    const rows = ranked(Array.from(totals, ([label, value]) => ({ label, value })));
+    if (rows.length) add("topTopics", {}, { rows }, false, guarded);
+  }
+  const big = s.biggestDay;
+  const longest = s.longestSession;
+  if (big.date) {
+    const guarded = [];
+    const biggest = copy.biggest(big);
+    add("bigOne", {
+      biggest,
+      ...longest.minutes > 0 && { session: copy.session(longest.minutes, reveal && longest.lowerBound) },
+      ...e?.bigOne && { line: tierLine(guarded, "line", e.bigOne, biggest) }
+    }, {
+      repeatsBiggest: /\{biggestDay(?:\.prompts)?\}/.test(e?.bigOne?.[o.mode] ?? ""),
+      daily: s.daily,
+      biggestDay: { date: big.date, prompts: big.prompts, ...full && { activeMinutes: big.activeMinutes } },
+      ...longest.minutes > 0 && { longestSession: {
+        minutes: longest.minutes,
+        prompts: longest.prompts,
+        ...longest.lowerBound && { lowerBound: true },
+        ...longest.start && { start: longest.start },
+        ...longest.activity && { activity: longest.activity },
+        ...longest.elapsedMinutes !== void 0 && { elapsedMinutes: longest.elapsedMinutes },
+        ...reveal && longest.project && visible(longest.project) && { project: longest.project }
+      } }
+    }, false, guarded);
+  }
+  const rapidGuarded = [];
+  const templates = rapidLines(s, full);
+  const facts = e?.rapidFire.slice(0, 6) ?? [];
+  const used = /* @__PURE__ */ new Set(["activeDays", "biggestDay", "tokens.total", "longestSession.minutes"]);
+  const kickers = [];
+  const lines2 = [];
+  for (let i = 0; i < Math.max(4, facts.length); i++) {
+    const fact = facts[i];
+    const stat4 = fact && canonicalStat(fact.stat).replace(/\.(days|prompts)$/, "");
+    const line = tierLine(rapidGuarded, "lines:" + i, fact?.line, "", fact?.stat);
+    const selected = line && values.get(fact.stat) && !used.has(stat4) ? { stat: stat4, line } : templates.find((t) => !used.has(t.stat));
+    if (!selected) continue;
+    used.add(selected.stat);
+    kickers.push(rapidKicker(selected.stat));
+    lines2.push(selected.line.replace(/\.{2,}$/, "."));
+  }
+  if (lines2.length) add("rapidFire", {}, { lines: lines2, kickers }, full, rapidGuarded);
+  const models = crewModels(s, reveal, visible);
+  const sources = meta.sources.map((source5) => {
+    const { sessions: sessions2, share, prompts } = s.bySource[source5];
+    return { source: source5, sessions: sessions2, share, prompts };
+  });
+  if (sources.length || models.length)
+    add("crew", {}, { sources, models });
+  const families2 = ranked(crewModels(s, false, visible).flatMap((m) => m.messages ? [{ label: m.name, value: m.messages }] : []));
+  if (families2.length) add("topModels", {}, {
+    rows: families2,
+    shares: sources.filter((s2) => s2.prompts).map((s2) => ({ label: copy.share(s2.source, s2.share), value: s2.share }))
+  });
+  if (s.tokens.total) {
+    const linked = Object.values(s.cost.byProject).reduce((sum, usd) => sum + usd, 0);
+    const descending = (a, b) => b.costUsd - a.costUsd;
+    const estimated = new Set(s.projects.filter((p) => p.costEstimated).map((p) => p.label));
+    const unlinkedUsd = s.cost.usd - linked;
+    const tolerance = 1e-9 * Math.max(1, s.cost.usd);
+    const fuel = add("fuel", { tokens: copy.tokens(s.tokens.total), ...price }, {
+      tokens: s.tokens.total,
+      ...cost && { costUsd: s.cost.usd, asOf: s.cost.asOf },
+      ...cost && reveal && {
+        byProject: Object.entries(s.cost.byProject).filter(([label, usd]) => usd > 0 && visible(label)).map(([label, costUsd2]) => ({ label, costUsd: costUsd2, costEstimated: estimated.has(label) })).sort(descending),
+        ...unlinkedUsd > tolerance && { unlinkedUsd },
+        byModel: Object.entries(s.cost.byModel).filter(([name3]) => visible(name3)).map(([name3, costUsd2]) => ({ name: name3, costUsd: costUsd2 })).sort(descending),
+        unpriced: s.cost.unpriced.filter(visible)
+      }
+    });
+    if (cost && reveal) {
+      const notes = [];
+      if (estimated.size) notes.push(copy.projectEstimate);
+      if (unlinkedUsd > s.cost.usd * 0.1 + tolerance) notes.push(copy.projectCoverage);
+      if (notes.length) fuel.coverageNote = notes.join("\n");
+    }
+  }
+  const moves2 = ranked(bars.filter((b) => b.label !== "other").map((b) => ({ label: copy.moveLabel(b.label), value: b.count })));
+  if (moves2.length) add("topMoves", {}, { rows: moves2 }, true);
+  const { sessionMinutes, autonomy, interruptsPerSession } = s.growth;
+  const comparison = ({ early, late }) => ({ early, late });
+  if (transcript2.comparable && [sessionMinutes, autonomy, interruptsPerSession].some((m) => m.early || m.late)) {
+    const guarded = [];
+    const fallback = copy.growthLine(s);
+    const line = tierLine(guarded, "line", e?.growth, fallback);
+    const format = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    const from = Date.parse(transcript2.since), to = Date.parse(transcript2.until);
+    const offset = (growthDays - 1) * 864e5;
+    const span = format.format(from) + "\u2013" + format.format(from + offset) + " vs. " + format.format(to - offset) + "\u2013" + format.format(to);
+    add("growth", { line, span }, {
+      sessionMinutes: comparison(sessionMinutes),
+      autonomy: comparison(autonomy),
+      interruptsPerSession: comparison(interruptsPerSession)
+    }, true, guarded);
+  }
+  const badges = s.badges.filter((b) => full || !["longHaul", "toolbox"].includes(b.id)).map(({ id, name: name3, tier: tier2, value }) => ({ id, name: name3, tier: tier2, value }));
+  if (badges.length) add("badges", {}, { badges }, badges.some((b) => ["longHaul", "toolbox"].includes(b.id)));
+  const titleGuarded = [];
+  add("title", {
+    title: title(titleGuarded),
+    why: tierLine(titleGuarded, "why", e?.title?.why, copy.why(s)),
+    ...e?.title?.emoji && { emoji: untrusted(titleGuarded, "emoji", e.title.emoji, copy.emoji) }
+  }, { hours: s.hours, daily: s.daily }, false, titleGuarded);
+  const panels = [
+    ["Active days", number(s.activeDays)],
+    ["Longest streak", number(s.longestStreak.days) + (s.longestStreak.days === 1 ? " day" : " days")],
+    full && s.activeHours ? ["Active hours", s.activeHours < 0.5 ? "< 1" : "\u2248 " + number(Math.round(s.activeHours))] : ["Sessions", number(s.sessions)],
+    families2.length ? ["Top model", families2[0].label] : ["Prompts", number(s.prompts)],
+    groups[0].rows.length ? ["Top month", groups[0].rows[0].label] : ["Commits", number(s.commits.count)],
+    ...moves2.length ? [["Top move", moves2[0].label]] : [],
+    ["Badges", number(badges.length)],
+    ...s.tokens.total ? [["Tokens", number(s.tokens.total)]] : [],
+    ...cost ? [["API list prices", "\u2248 " + copy.price(s.cost.usd)]] : []
+  ];
+  const textures = {
+    "Active days": s.daily,
+    "Longest streak": [s.longestStreak.days],
+    "Active hours": s.hours,
+    Sessions: sources.map((source5) => source5.sessions),
+    "Top model": families2.map((row) => row.value),
+    Prompts: s.daily,
+    "Top month": s.months,
+    Commits: [s.commits.count],
+    "Top move": moves2.map((row) => row.value),
+    Badges: [badges.length],
+    Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
+    // Legacy inactive sources may have empty counter objects. Only export numbers.
+    ...cost && { "API list prices": Object.values(s.cost.bySource).map((value) => typeof value === "number" ? value : 0) }
+  };
+  const summaryGuarded = [];
+  add("summary", { year, title: title(summaryGuarded), days, streak, sessions, ...hours2, ...price }, {
+    ...fingerprint,
+    panels,
+    textures,
+    sunHour: s.peakHours[0],
+    activeDays: s.activeDays,
+    sessions: s.sessions,
+    prompts: s.prompts,
+    ...cost && { costUsd: s.cost.usd }
+  }, full, summaryGuarded);
+  return scenes;
+}
+function publicPayload(book, identities2) {
+  const { meta, stats: stats2 } = book;
+  const { input, output, cacheRead, cacheWrite } = stats2.tokens;
+  const { usd, asOf, byModel, unpriced } = stats2.cost;
+  const privateTerms = [.../* @__PURE__ */ new Set([...identities2, ...stats2.models.map((m) => m.name), ...Object.keys(byModel), ...unpriced])];
+  const models = (showCost) => buildViewModel(book, {
+    mode: "public",
+    hiddenProjects: [],
+    hiddenTopics: [],
+    showCost
+  }, privateTerms);
+  const scenes = stats2.sessions || stats2.prompts || stats2.commits.count ? models(true) : [];
+  const rankedModels = scenes.some((vm) => vm.id === "topModels");
+  return {
+    kind: "yearwoven.public",
+    meta: { year: meta.year, overlap: meta.overlap },
+    stats: { peakHours: stats2.peakHours, tokens: { input, output, cacheRead, cacheWrite }, cost: { usd, asOf } },
+    scenes: scenes.filter((vm) => vm.id !== "crew" || !rankedModels),
+    // Only Fuel and Summary change when Show cost is unchecked.
+    withoutCost: usd && scenes.length ? models(false).filter((vm) => vm.id === "fuel" || vm.id === "summary") : []
+  };
+}
+
 // src/core/badges.ts
 var badgeNames = /* @__PURE__ */ new Map([
   ["streak7", "Seven Day Streak"],
@@ -1703,14 +2074,14 @@ function stretchMinutes(session) {
   if (session.stretchPrompts === void 0 && span > gapMinutes && span - session.minutes > gapMinutes) return void 0;
   return span;
 }
-function longestStretch(times, prompts) {
-  let best = { start: times[0], elapsed: 0, count: 0 };
+function longestStretch(times2, prompts) {
+  let best = { start: times2[0], elapsed: 0, count: 0 };
   let first = 0, nextPrompt = 0;
-  for (let i = 0; i < times.length; i++) {
-    if (i + 1 < times.length && times[i + 1] - times[i] <= gapMinutes * 6e4) continue;
-    const start = times[first], elapsed = times[i] - start;
+  for (let i = 0; i < times2.length; i++) {
+    if (i + 1 < times2.length && times2[i + 1] - times2[i] <= gapMinutes * 6e4) continue;
+    const start = times2[first], elapsed = times2[i] - start;
     const before = nextPrompt;
-    while (nextPrompt < prompts.length && prompts[nextPrompt] <= times[i]) nextPrompt++;
+    while (nextPrompt < prompts.length && prompts[nextPrompt] <= times2[i]) nextPrompt++;
     const count4 = nextPrompt - before;
     if (elapsed > best.elapsed || elapsed === best.elapsed && count4 > best.count)
       best = { start, elapsed, count: count4 };
@@ -1830,9 +2201,9 @@ var StatsBuilder = class {
     session.first = Math.min(session.first, ts);
     session.last = Math.max(session.last, ts);
     if (e.project !== void 0) session.project ??= e.project;
-    let times = this.times.get(sessionKey);
-    if (!times) this.times.set(sessionKey, times = []);
-    times.push(ts);
+    let times2 = this.times.get(sessionKey);
+    if (!times2) this.times.set(sessionKey, times2 = []);
+    times2.push(ts);
     this.include(day.sessions, sessionKey);
     const project = e.project === void 0 ? void 0 : raw.projects[e.project] ??= newProject();
     if (project) this.include(project.sessions, sessionKey);
@@ -1891,13 +2262,13 @@ var StatsBuilder = class {
   result() {
     const slots = /* @__PURE__ */ new Map();
     for (const day of Object.values(this.raw.days)) day.minutes = 0;
-    for (const [key2, times] of this.times) {
+    for (const [key2, times2] of this.times) {
       const session = this.raw.sessions[key2];
       const prompts = this.promptTimes.get(key2);
       if (!prompts) continue;
-      times.sort((a, b) => a - b);
+      times2.sort((a, b) => a - b);
       prompts.sort((a, b) => a - b);
-      const { start, elapsed, count: count4 } = longestStretch(session.historyOnly ? prompts : times, prompts);
+      const { start, elapsed, count: count4 } = longestStretch(session.historyOnly ? prompts : times2, prompts);
       session.stretchPrompts = count4;
       const { date: date4, hour: hour2, minute } = this.clock(start);
       session.start = date4 + "T" + pad(hour2) + ":" + pad(minute);
@@ -1909,12 +2280,12 @@ var StatsBuilder = class {
         if (slot < bins) session.activity[slot]++;
       }
       let active = 0;
-      for (let i = 0; i < times.length; i++) {
-        const { date: date5, hour: hour3, minute: minute2 } = this.clock(times[i]);
+      for (let i = 0; i < times2.length; i++) {
+        const { date: date5, hour: hour3, minute: minute2 } = this.clock(times2[i]);
         const slot = hour3 * 4 + Math.floor(minute2 / 15);
         slots.set(date5, (slots.get(date5) ?? 0n) | 1n << BigInt(slot));
         if (!i) continue;
-        const gap = times[i] - times[i - 1];
+        const gap = times2[i] - times2[i - 1];
         if (gap === 0 || gap > 30 * 6e4) continue;
         active += gap;
         this.raw.days[date5].minutes += gap / 6e4;
@@ -2850,8 +3221,9 @@ var usage2 = `Usage:
   yearwoven merge [--year 2026] <stats\u2026 | digests\u2026> [--out <file>]
   yearwoven digest [--no-git] [--profile cli] [--out <file>] [--year 2026] [--claude-dir <p>] [--codex-dir <p>]
   yearwoven apply [--year 2026] <enrichment.json> [--show-terms] [--stats <file>]\u2026 [--out <yearbook.json>] [--claude-dir <p>] [--codex-dir <p>]
-  yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--open] [--host 127.0.0.1] [--port 4173]
+  yearwoven build [--year 2026] [--yearbook <file> | --stats <file>[,<file>\u2026]\u2026] [--out <dir>] [--public] [--open] [--host 127.0.0.1] [--port 4173]
     Repeat --stats or separate files with commas. Defaults to this year's collect file (previous year in January).
+    Use --public to omit Reveal data for hosting. Review the page before publishing.
     Writes ./yearwoven-out/index.html by default. Use --open to serve the folder and open a browser.`;
 var UsageError = class extends Error {
 };
@@ -2861,7 +3233,7 @@ var options = {
   merge: ["--year", "--out"],
   digest: ["--no-git", "--profile", "--out", "--year", "--claude-dir", "--codex-dir"],
   apply: ["--year", "--show-terms", "--stats", "--out", "--claude-dir", "--codex-dir"],
-  build: ["--year", "--yearbook", "--stats", "--out", "--open", "--host", "--port"]
+  build: ["--year", "--yearbook", "--stats", "--out", "--public", "--open", "--host", "--port"]
 };
 function isCommand(name3) {
   return Object.hasOwn(options, name3);
@@ -2889,7 +3261,7 @@ function parseArgs(argv) {
     if (!allowed.includes(flag)) throw new UsageError("Unknown flag: " + flag);
     if (flags.has(flag) && flag !== "--git-email" && flag !== "--stats")
       throw new UsageError("Duplicate flag: " + flag);
-    if (flag === "--no-git" || flag === "--open" || flag === "--show-terms") {
+    if (flag === "--no-git" || flag === "--open" || flag === "--public" || flag === "--show-terms") {
       flags.set(flag, []);
       continue;
     }
@@ -2952,15 +3324,13 @@ function parseArgs(argv) {
         yearbook,
         stats: stats2,
         open: flags.has("--open"),
+        ...flags.has("--public") && { publicOnly: true },
         host: get("--host") ?? buildDefaults.host,
         port: Number(port)
       };
     }
   }
 }
-
-// src/cli/merge.ts
-import { readFile as readFile3 } from "node:fs/promises";
 
 // src/cli/digest.ts
 import { mkdir as mkdir2, open as open2 } from "node:fs/promises";
@@ -3206,6 +3576,7 @@ async function digest({
 }
 
 // src/cli/merge.ts
+import { readFile as readFile3 } from "node:fs/promises";
 async function readInput(path) {
   try {
     return JSON.parse(await readFile3(path, "utf8"));
@@ -3413,10 +3784,10 @@ async function render(book) {
     throw new Error("Expected exactly one __YEARBOOK__ placeholder in viewer.html. Please run pnpm build");
   return html;
 }
-async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", open: open4, host, port }) {
+async function build({ stats: stats2, year, yearbook, publicOnly, out = "./yearwoven-out", open: open4, host, port }) {
   const book = yearbook ? await readYearbook(yearbook) : (await loadStats(stats2, year)).book;
   if (year && book.meta.year !== year) throw new Error("Yearbook year does not match --year");
-  const html = await render(book);
+  const html = await render(publicOnly ? publicPayload(book, book.enrichment ? await identities() : []) : book);
   const path = join6(out, "index.html");
   out = dirname6(path);
   await mkdir3(dirname6(out), { recursive: true, mode: 448 });
@@ -3431,7 +3802,8 @@ async function build({ stats: stats2, year, yearbook, out = "./yearwoven-out", o
     await chmod(out, 448);
   await writePrivate(path, html);
   console.error("Wrote " + path);
-  console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
+  if (publicOnly) console.error("This page is meant for hosting. Review it before publishing.");
+  else console.error("This folder contains personal stats. Don't share it. Share the PNGs instead.");
   if (open4) await openStory(out, host, port);
 }
 

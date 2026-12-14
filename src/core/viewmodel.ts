@@ -66,7 +66,7 @@ function times(year: number, stats: Stats): Group[] {
   ]
 }
 
-export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
+export function buildViewModel(y: Yearbook, o: ViewOptions, privateTerms: string[] = []): SceneVM[] {
   const { meta, stats: s, enrichment: e } = y
   const reveal = o.mode === 'reveal'
   const hidden = [...o.hiddenProjects, ...o.hiddenTopics]
@@ -76,6 +76,7 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     }
   }
   const ctx = guardContext(s, e, hidden)
+  ctx.extraTerms.push(...privateTerms)
   const visible = (text: string) => !mentions(text, hidden)
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
   const coverage = { ...s.coverage, ...meta.coverage }
@@ -323,7 +324,8 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
     'Top move': moves.map(row => row.value),
     Badges: [badges.length],
     Tokens: [s.tokens.input, s.tokens.output, s.tokens.cacheRead, s.tokens.cacheWrite],
-    ...(cost && { 'API list prices': Object.values(s.cost.bySource) }),
+    // Legacy inactive sources may have empty counter objects. Only export numbers.
+    ...(cost && { 'API list prices': Object.values(s.cost.bySource).map(value => typeof value === 'number' ? value : 0) }),
   }
   const summaryGuarded: string[] = []
   add('summary', { year, title: title(summaryGuarded), days, streak, sessions, ...hours, ...price }, {
@@ -332,3 +334,27 @@ export function buildViewModel(y: Yearbook, o: ViewOptions): SceneVM[] {
   }, full, summaryGuarded)
   return scenes
 }
+
+// Resolve guarded wording while project labels and topic matches are still available.
+// The hosted viewer only needs the resulting scenes and a few inputs for playback.
+export function publicPayload(book: Yearbook, identities: string[]) {
+  const { meta, stats } = book
+  const { input, output, cacheRead, cacheWrite } = stats.tokens
+  const { usd, asOf, byModel, unpriced } = stats.cost
+  const privateTerms = [...new Set([...identities, ...stats.models.map(m => m.name), ...Object.keys(byModel), ...unpriced])]
+  const models = (showCost: boolean) => buildViewModel(book, {
+    mode: 'public', hiddenProjects: [], hiddenTopics: [], showCost,
+  }, privateTerms)
+  const scenes = stats.sessions || stats.prompts || stats.commits.count ? models(true) : []
+  const rankedModels = scenes.some(vm => vm.id === 'topModels')
+  return {
+    kind: 'yearwoven.public' as const,
+    meta: { year: meta.year, overlap: meta.overlap },
+    stats: { peakHours: stats.peakHours, tokens: { input, output, cacheRead, cacheWrite }, cost: { usd, asOf } },
+    scenes: scenes.filter(vm => vm.id !== 'crew' || !rankedModels),
+    // Only Fuel and Summary change when Show cost is unchecked.
+    withoutCost: usd && scenes.length ? models(false).filter(vm => vm.id === 'fuel' || vm.id === 'summary') : [],
+  }
+}
+
+export type PublicPayload = ReturnType<typeof publicPayload>

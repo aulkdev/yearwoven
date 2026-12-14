@@ -1,7 +1,8 @@
 import { built } from '../../src/viewer/scenes/built.js'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
-import { buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
+import { buildStory } from '../../src/viewer/story.js'
+import { publicPayload, buildViewModel, type ViewOptions } from '../../src/core/viewmodel.js'
 import type { Yearbook } from '../../src/core/yearbook.js'
 import { copy, fallbackTitle, rapidLines } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
@@ -406,4 +407,20 @@ test('a resumed session keeps both prompted projects in Built and Top Projects',
   expect(scenes.find(v => v.id === 'topProjects')?.data.rows).toContainEqual(
     expect.objectContaining({ label: 'second', value: 1 }))
   expect(JSON.stringify(buildViewModel(y, { ...reveal, hiddenProjects: ['second'] }))).not.toContain('second')
+})
+
+test('public projection keeps the guarded Public cards with either cost setting, even if Reveal is requested', () => {
+  const book = fixture()
+  const original = structuredClone(book)
+  const payload = publicPayload(book, [])
+  expect(payload.kind).toBe('yearwoven.public')
+  const json = JSON.stringify(payload)
+  for (const term of [project, topic, email, 'Zorblax', ...book.stats.models.map(m => m.name)])
+    expect(json.includes(term), term).toBe(false)
+  for (const showCost of [true, false]) {
+    const expected = buildStory(book, { ...options, showCost })
+    const actual = buildStory(JSON.parse(json), { ...reveal, showCost })
+    expect(actual.map(c => c.vm)).toEqual(JSON.parse(JSON.stringify(expected.map(c => c.vm))))
+  }
+  expect(book).toEqual(original)
 })
