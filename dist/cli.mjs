@@ -2208,10 +2208,8 @@ async function writePrivate(path, text2) {
 var marker = "\xABredacted\xBB";
 var normalize = (text2) => text2.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "");
 var pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/;
-var homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi;
-var homeContinuation = /[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))(?:(?!(?<!\S)(?:&&|\|\||[|;])[ \t])[^\\/"'\r\n])*[\\/]/iy;
 var ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi;
-var phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell)(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi;
+var phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell|ph|fax)\.?(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi;
 var longToken = /[\w+/-]{32,}={0,2}/g;
 var assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi;
 function looksLikeAddress(value) {
@@ -2228,6 +2226,7 @@ function looksLikeToken(value) {
 }
 var credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi;
 var attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi;
+var mysqlPassword = /(?<=\bmysql[ \t]+)-p/iy;
 var sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+(?:-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[bBcDEeFIiJLlmOoQRSWw][ \t]*[\w./~@:=,-]+)[ \t]+)*$/;
 var sshPort = /-p(?:"\d+"|'\d+'|\d+)(?=\s|[;&|`]|$)/y;
 var findCommand = /(?:^|[;&|`\r\n])[ \t]*(?:[Rr]un[ \t]+)?find(?:[ \t]+(?!-)[\w./-]+)*[ \t]+$/;
@@ -2237,7 +2236,9 @@ var patterns2 = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag,
   attachedPassword,
-  homePath,
+  // Home names and path components can contain spaces, quotes and operators.
+  // Keep the entire uncertain tail private, including for bare home names.
+  /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -2258,7 +2259,7 @@ function identityPattern({ redact = [] } = {}) {
   const literals = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return new RegExp("(?<![\\p{L}\\p{N}_])(?:" + literals + ")(?![\\p{L}\\p{N}_])", "giu");
 }
-function argumentEnd(text2, start) {
+function passwordEnd(text2, start) {
   let quote = "";
   let i = start;
   for (; i < text2.length; i++) {
@@ -2271,22 +2272,12 @@ function argumentEnd(text2, start) {
   }
   return i;
 }
-function homeEnd(text2, start) {
-  let end = argumentEnd(text2, start);
-  while (text2[end - 1] !== '"' && text2[end - 1] !== "'") {
-    homeContinuation.lastIndex = end;
-    if (!homeContinuation.test(text2)) break;
-    end = argumentEnd(text2, homeContinuation.lastIndex);
-  }
-  return end;
-}
 function createScrubber(options2) {
   const identity = identityPattern(options2);
   const checks = identity ? [...patterns2, identity] : patterns2;
   return (raw) => {
     const text2 = normalize(raw);
     const ranges = [];
-    let coveredHomeEnd = 0;
     for (const pattern of checks) {
       let match;
       while (match = pattern.exec(text2)) {
@@ -2298,10 +2289,12 @@ function createScrubber(options2) {
           const value = match[1] ?? match[2] ?? match[3];
           sshPort.lastIndex = match.index;
           if (sshPort.test(text2) && sshCommand.test(text2.slice(0, match.index))) continue;
-          const end = argumentEnd(text2, match.index);
-          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex) continue;
+          const end = passwordEnd(text2, match.index);
+          mysqlPassword.lastIndex = match.index;
+          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex && !mysqlPassword.test(text2)) continue;
           if (/^-print0?$/.test(match[0]) && findCommand.test(text2.slice(0, match.index))) continue;
-          ranges.push({ start: match.index, end: Math.max(end, pattern.lastIndex) });
+          pattern.lastIndex = Math.max(end, pattern.lastIndex);
+          ranges.push({ start: match.index, end: pattern.lastIndex });
           continue;
         }
         if (pattern === credentialFlag && match[1]) {
@@ -2313,23 +2306,6 @@ function createScrubber(options2) {
           const line = text2.slice(match.index).split(/[\r\n]/, 1)[0];
           if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text2.slice(0, match.index))) continue;
           ranges.push({ start: match.index + match[1].length, end: match.index + line.length });
-          continue;
-        }
-        if (pattern === homePath) {
-          const quote = text2[match.index - 1];
-          const quoted = quote === '"' || quote === "'";
-          const start2 = quoted ? match.index - 1 : match.index;
-          const nameEnd = homePath.lastIndex;
-          if (start2 >= coveredHomeEnd || !quoted && nameEnd >= coveredHomeEnd) {
-            const end = quoted ? homeEnd(text2, start2) : /[\\/]/.test(text2[nameEnd]) ? homeEnd(text2, nameEnd) : nameEnd;
-            coveredHomeEnd = Math.max(coveredHomeEnd, end);
-            ranges.push({ start: start2, end });
-          }
-          const close = quoted ? match[0].indexOf(quote) : -1;
-          const list2 = /[:;](?:[a-z]:)?$/i.exec(match[0]);
-          if (close >= 0) homePath.lastIndex = match.index + close + 1;
-          else if (list2) homePath.lastIndex = match.index + list2.index + 1;
-          else if (/[\\/]/.test(text2[nameEnd])) homePath.lastIndex++;
           continue;
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0);

@@ -3,7 +3,7 @@ import { scrub } from '../../src/core/scrub.js'
 
 test.each([
   'person+tag@example.com', 'https://user:pass@example.com/private', 'www.example.com/foo',
-  '/home/' + 'someone/docs', '/tmp/report', 'C:\\work\\doc', '~/docs', '$HOME/hidden', '\\\\server\\share\\x',
+  '/tmp/report', 'C:\\work\\doc', '~/docs', '$HOME/hidden', '\\\\server\\share\\x',
   'sk-proj-ABC123', 'ghp_abc123', 'xoxb-123-456-abc', 'a'.repeat(32), 'Zy5+'.repeat(12) + '==',
   '192.0.2.1', '2001:db8::1', '1:2::3:4', '::1', 'fe80::abcd:1234', '::ffff:192.0.2.2',
   '+1 (415) 555-0101', '123456789', 'eyJabc.def.ghi', 'AKIA' + '1'.repeat(16),
@@ -67,14 +67,15 @@ test.each(['mkdir -p src/x', 'mkdir -p src/components', 'mkdir -p build', 'mkdir
   expect(scrub(command)).toBe(command)
 })
 
-test('keeps prose and relative paths after a home path', () => {
-  expect(scrub('/home/' + 'someone/docs then edit src/x')).toBe('«redacted» then edit src/x')
-  expect(scrub('C:\\Users\\Jane\\docs and /tmp/data remain')).toBe('«redacted» and «redacted» remain')
+test('redacts prose and relative paths after a home path', () => {
+  expect(scrub('before /home/' + 'someone/docs after')).toBe('before «redacted»')
+  expect(scrub('/home/' + 'someone/docs then edit src/x')).toBe('«redacted»')
+  expect(scrub('C:\\Users\\Jane\\docs and /tmp/data remain')).toBe('«redacted»')
 })
 
-test('keeps prose after split home paths without exposing names', () => {
-  expect(scrub('/Users/' + 'Jane Mary Doe/Private then edit src/x')).toBe('«redacted» then edit src/x')
-  expect(scrub('/Users/' + 'Jane Doe/Work Files/ClientApp and /tmp/data remain')).toBe('«redacted» and «redacted» remain')
+test('redacts the line after split home paths', () => {
+  expect(scrub('/Users/' + 'Jane Mary Doe/Private then edit src/x')).toBe('«redacted»')
+  expect(scrub('/Users/' + 'Jane Doe/Work Files/ClientApp and /tmp/data remain')).toBe('«redacted»')
 })
 
 test('keeps Pass status prose', () => {
@@ -94,14 +95,14 @@ test.each(['Pass: hunter2', 'Pass: plain', 'Pass: test', 'pass=plain', 'password
   'keeps assignment values private in %s', value => expect(scrub(value)).toMatch(/[:=] ?«redacted»$/))
 
 test.each([
-  ['cd /Users/' + 'Jane van der Berg/Work then edit src/x', 'cd «redacted» then edit src/x'],
+  ['cd /Users/' + 'Jane van der Berg/Work then edit src/x', 'cd «redacted»'],
   ['/Users/' + 'Jane Doe some notes /x', '«redacted»'],
   ['/Users/' + 'Jane Doe', '«redacted»'],
   ['/Users/' + 'Jane Doe\r\nnext line /x', '«redacted»\r\nnext line /x'],
-  ['C:\\Users\\Ana de la Cruz\\Docs later', '«redacted» later'],
-  ['/home/' + 'jan ten Have/x later', '«redacted» later'],
+  ['C:\\Users\\Ana de la Cruz\\Docs later', '«redacted»'],
+  ['/home/' + 'jan ten Have/x later', '«redacted»'],
   ['/Users/' + 'jane/Library/Application Support/x', '«redacted»'],
-  ['/Users/' + 'Jane Doe/home/' + 'jan later', '«redacted» later'],
+  ['/Users/' + 'Jane Doe/home/' + 'jan later', '«redacted»'],
 ])('redacts the full home name in %s', (input, expected) => {
   expect(scrub(input)).toBe(expected)
 })
@@ -127,6 +128,7 @@ test.each([
   ['tool -p src/components', 'tool «redacted»'],
   ['-pS3cretPass!', '«redacted»'],
   ['mysql -pabc1', 'mysql «redacted»'],
+  ['mysql -pAb3 < ./run.sql', 'mysql «redacted» < ./run.sql'],
   ['ssh -p2222', 'ssh -p2222'],
   ['tool -pabc', 'tool -pabc'],
 ])('handles short flags in %s', (input, expected) => {
@@ -152,7 +154,7 @@ const windowsHome = ['C:', 'Users', 'Test'].join('\\')
 test.each(['mysql -p123456', 'mysql -p"123456"', 'tool -p123456', 'mysql -p12'])(
   'hides numeric passwords in %s', command => {
     expect(scrub(command)).toBe(command.split(' ')[0] + ' «redacted»')
-    expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted» ' + command.split(' ')[0] + ' «redacted»')
+    expect(scrub('Review ' + home + '/Docs ' + command)).toBe('Review «redacted»')
     expect(scrub('ssh -p123456')).toBe('ssh -p123456')
   })
 
@@ -167,10 +169,10 @@ test.each([
   windowsHome + '\\OneDrive - Example Corp\\Payroll.xlsx',
   home + '/my private project/build.key',
 ])('hides ambiguous directory continuations in %s', path => {
-  expect(scrub('Review ' + path + ' then edit src/x')).toBe('Review «redacted» then edit src/x')
+  expect(scrub('Review ' + path + ' then edit src/x')).toBe('Review «redacted»')
 })
 
-test.each(['Phone:', 'mobile:', 'Tel:'])('prioritizes %s over date-shaped phone digits', label => {
+test.each(['Phone:', 'mobile:', 'Tel:', 'Tel.', 'Ph.', 'Phone', 'Mobile', 'Fax', 'fAX:', 'pH.'])('prioritizes %s over date-shaped phone digits', label => {
   expect(scrub(label + ' 0800-12-12 345')).toBe(label + ' «redacted»')
 })
 
@@ -179,9 +181,9 @@ test('merges overlapping repository and global identities', () => {
   expect(scrub('Please credit Demo Sample Surname here', { redact })).toBe('Please credit «redacted» here')
 })
 
-test.each(['"', "'"])('ends a quoted bare home at its closing %s', quote => {
+test.each(['"', "'"])('redacts through the closing %s of a bare home and the rest of the line', quote => {
   expect(scrub('Please use ' + quote + home + quote + ' then edit src/components'))
-    .toBe('Please use «redacted» then edit src/components')
+    .toBe('Please use «redacted»')
 })
 
 test('keeps find print actions only in command context', () => {
@@ -202,7 +204,7 @@ test('keeps passwords private in commands launched by find', () => {
 })
 
 test('keeps apostrophes inside a double-quoted home private', () => {
-  expect(scrub('Use "' + home + " O'Example" + '" then edit src/x')).toBe('Use «redacted» then edit src/x')
+  expect(scrub('Use "' + home + " O'Example" + '" then edit src/x')).toBe('Use «redacted»')
 })
 
 test('covers adjacent bare homes in a path list', () => {
@@ -217,7 +219,7 @@ test('keeps short numeric passwords private at shell boundaries', () => {
 test('keeps doubled apostrophes inside PowerShell home paths private', () => {
   const path = windowsHome.replace('Test', "O''Connor")
   expect(scrub("Get-Item '" + path + "\\Payroll.xlsx'")).toBe('Get-Item «redacted»')
-  expect(scrub("Get-Item '" + path + " Smith' today")).toBe('Get-Item «redacted» today')
+  expect(scrub("Get-Item '" + path + " Smith' today")).toBe('Get-Item «redacted»')
 })
 
 test.each([
@@ -229,13 +231,13 @@ test.each([
   '"' + home + '"-private/Payroll.xlsx',
   '"' + home + '/docs && cat src/x"',
 ])('covers the entire quoted home argument in %s', path => {
-  expect(scrub('Open ' + path + ' today')).toBe('Open «redacted» today')
+  expect(scrub('Open ' + path + ' today')).toBe('Open «redacted»')
 })
 
-test.each(['&&', '||', '|', ';'])('resumes at the unquoted shell operator %s', operator => {
+test.each(['&&', '||', '|', ';'])('redacts commands after the shell operator %s following a home path', operator => {
   const next = ' ' + operator + ' cat src/x'
-  expect(scrub('cd ' + home + '/docs' + next)).toBe('cd «redacted»' + next)
-  expect(scrub('cd ' + home + '/my private project/docs' + next)).toBe('cd «redacted»' + next)
+  expect(scrub('cd ' + home + '/docs' + next)).toBe('cd «redacted»')
+  expect(scrub('cd ' + home + '/my private project/docs' + next)).toBe('cd «redacted»')
 })
 
 test.each(['ssh -v -p2222 host', 'ssh -p22; echo done', 'ssh -vv -i demo -p2222&& echo done',
@@ -251,36 +253,62 @@ test.each(['tool -v -p2222;', 'ssh host mysql -p2222', 'ssh -v -p2222secret', 's
 test.each([(home + '/bin:').repeat(500), ('"' + home + '/bin":').repeat(400)])(
   'bounds scanning while covering nested homes in long path list %#', entries => {
     const input = 'PATH=' + entries + home + ' van der Example/bin'
-    // Count matched characters instead of timing a shared CI worker.
-    const exec = RegExp.prototype.exec
-    let matched = 0
-    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, text) {
-      const result = exec.call(this, text)
-      if (text?.length === 1) matched++
-      if (text === input && result) matched += result[0].length
-      return result
-    })
-    let output
-    try {
-      output = scrub(input)
-    } finally {
-      spy.mockRestore()
-    }
-    expect(output).toBe('PATH=«redacted»')
-    expect(matched).toBeLessThan(input.length * 10)
+    expectBoundedScan(input, 'PATH=«redacted»')
   })
 
+test('bounds scanning of repeated password flags inside one escaped argument', () => {
+  expectBoundedScan('mysql ' + '-pabc\\ '.repeat(128), 'mysql «redacted»')
+  expect(scrub('mysql -pabc\\ def -pSECRET')).toBe('mysql «redacted» «redacted»')
+})
+
+function expectBoundedScan(input: string, expected: string) {
+  // Count matched characters instead of timing a shared CI worker.
+  const exec = RegExp.prototype.exec
+  let matched = 0
+  const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, text) {
+    const result = exec.call(this, text)
+    if (text?.length === 1) matched++
+    if (text === input && result) matched += result[0].length
+    return result
+  })
+  let output
+  try {
+    output = scrub(input)
+  } finally {
+    spy.mockRestore()
+  }
+  expect(output).toBe(expected)
+  expect(matched).toBeLessThan(input.length * 10)
+}
+
 test('keeps shell operators inside path components private', () => {
-  expect(scrub('cd ' + home + '/"docs && cat src/x" today')).toBe('cd «redacted» today')
-  expect(scrub('cd ' + home + '/Project A; Corp/Payroll.xlsx today')).toBe('cd «redacted» today')
-  expect(scrub('cd ' + home + '/docs later && cat src/x')).toBe('cd «redacted» later && cat src/x')
+  expect(scrub('cd ' + home + '/"docs && cat src/x" today')).toBe('cd «redacted»')
+  expect(scrub('cd ' + home + '/Project A; Corp/Payroll.xlsx today')).toBe('cd «redacted»')
+  expect(scrub('cd ' + home + '/docs later && cat src/x')).toBe('cd «redacted»')
 })
 
 test('keeps ambiguous directories after a quoted home prefix private', () => {
-  expect(scrub('Open "' + home + '"/my private project/Payroll.xlsx today')).toBe('Open «redacted» today')
+  expect(scrub('Open "' + home + '"/my private project/Payroll.xlsx today')).toBe('Open «redacted»')
 })
 
 test.each(['ssh -v -p"2222"more', 'ssh -v -p2222"more stuff"', 'mysql -p"2222"more'])(
   'hides the entire mixed argument in %s', input => {
     expect(scrub(input)).toBe(input.slice(0, input.indexOf('-p')) + '«redacted»')
   })
+
+const demoHome = ['C:', 'Users', 'Demo'].join('\\')
+
+test.each([
+  ['Review ' + demoHome + '\\OneDrive - Demo Corp && cat src/x', 'Review «redacted»'],
+  ['Review ' + home + '/Payroll Jane Smith.xlsx || cat src/x', 'Review «redacted»'],
+  ['Copy-Item "' + demoHome + '\\" "' + windowsHome + " O'Connor\\Payroll.xlsx\"", 'Copy-Item «redacted»'],
+  ['Use `' + home + '/docs` before running tests', 'Use «redacted»'],
+  ['Use `' + home + '/docs` then edit src/x', 'Use «redacted»'],
+  ['cd ' + home + '/docs && mysql -pAb3 < ./run.sql', 'cd «redacted»'],
+  ['cd ' + home + '/docs && echo Tel. 0800-12-12 345 > logs/contact', 'cd «redacted»'],
+  ['Review file://' + home + '/docs then edit src/x', 'Review «redacted»'],
+  ['Review file:///C:/Users/' + 'Demo/docs then edit src/x', 'Review «redacted»'],
+  ['Review ' + home + '/docs && cat src/x\r\nnext line', 'Review «redacted»\r\nnext line'],
+])('redacts the rest of the home path line in %s', (input, expected) => {
+  expect(scrub(input)).toBe(expected)
+})

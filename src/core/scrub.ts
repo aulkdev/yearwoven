@@ -6,13 +6,8 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '
 // Single-segment slash commands are common in prompts. A bare slash
 // needs a known root or a second segment to distinguish an absolute path.
 const pathStart = /(?:(?<!\w)[a-z]:[\\/]|\\\\|~\/|\$\{?HOME\}?\/|(?<![\w/:.])\/(?=(?:home|Users|etc|var|tmp|opt|mnt)\b|[^\s/<>"']+\/[^\s<>"']))/
-// A home name may contain arbitrary words. Without a separator, hide the rest of the line.
-const homePath = /(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\\/\r\n]*/gi
-// A space can be part of a directory name. Keep scanning to the next separator
-// unless prose clearly introduces a separate operation or an absolute path.
-const homeContinuation = /[ \t](?![ \t]*(?:then[ \t]+edit\b|and[ \t]+[\\/]))(?:(?!(?<!\S)(?:&&|\|\||[|;])[ \t])[^\\/"'\r\n])*[\\/]/iy
 const ipv6 = /(?<![\w:])(?:[\da-f]{0,4}:){2,8}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?:%[\w.-]+)?(?![\w:])/gi
-const phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell)(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi
+const phone = /(\b(?<!\b(?:phone|mobile|tel|telephone|cell|ph|fax)\.?(?:[ \t]+number)?[ \t]*(?:[:=][ \t]*)?)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=\s))|\+?\(?(?:\d[ ().-]*){8}\d(?:[ ().-]*\d)*/gi
 const longToken = /[\w+/-]{32,}={0,2}/g
 const assignment = /((?<![\w-])(?=[\w-]*(?:pass|pwd|token|secret|api[_ -]?key|private[_-]?key|access[_-]?key))[\w-]+(?: key)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n]){4,}"?|'(?:\\.|[^'\\\r\n]){4,}'?|(?!["'])[^\s,;]{4,})/gi
 
@@ -37,6 +32,7 @@ function looksLikeToken(value: string) {
 const credentialFlag = /(?<!\S)(?:--(?:token|password|api-key|secret)\s+|(-p)\s+(?=\S{4,}|\S*\/))("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)/gi
 
 const attachedPassword = /(?<!\S)-p(?:"([^"\r\n]*)"?|'([^'\r\n]*)'?|(\S+))/gi
+const mysqlPassword = /(?<=\bmysql[ \t]+)-p/iy
 // Stop recognizing SSH options at the destination. A remote command may
 // itself take a password, even if the command line starts with ssh.
 const sshCommand = /(?:^|[;&|`\r\n])[ \t]*ssh[ \t]+(?:-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[bBcDEeFIiJLlmOoQRSWw][ \t]*[\w./~@:=,-]+)[ \t]+)*$/
@@ -48,7 +44,9 @@ const passStatus = /^pass:\s+(?:tests|(?:tests?|checks?|build|lint|typecheck)\s+
 const patterns = [
   /\bauthorization:\s*(?:basic|bearer)\s+\S+/gi,
   credentialFlag, attachedPassword,
-  homePath,
+  // Home names and path components can contain spaces, quotes and operators.
+  // Keep the entire uncertain tail private, including for bare home names.
+  /["'`]?(?:[a-z]:[\\/]users[\\/]|\/Users\/|\/home\/)[^\r\n]*/gi,
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi,
   /(?:[a-z][\w+.-]{0,30}:\/\/|www\.)[^\s<>"']+/gi,
   /(?<![\w.-])[\w.-]+\.(?:com|net|org|io|dev|ai|co|app|me|info|biz|xyz)\b(?:\/[^\s<>"']*)?/gi,
@@ -67,32 +65,19 @@ function identityPattern({ redact = [] }: ScrubOptions = {}) {
   return new RegExp('(?<![\\p{L}\\p{N}_])(?:' + literals + ')(?![\\p{L}\\p{N}_])', 'giu')
 }
 
-// Concatenated quoted and unquoted pieces form one argument. In particular,
-// two adjacent single quotes keep a PowerShell string open. If a quote never
-// closes, keep the rest of the line private.
-function argumentEnd(text: string, start: number) {
+// An attached password may combine quoted pieces and escaped spaces.
+function passwordEnd(text: string, start: number) {
   let quote = ''
   let i = start
   for (; i < text.length; i++) {
     const ch = text[i]
     if (ch === '\n' || ch === '\r' || (!quote && /\s/.test(ch))) break
-    // Outside quotes a backslash can introduce a quoted Windows component.
     const escape = ch === '`' || (ch === '\\' && (quote || /[ \t\\`]/.test(text[i + 1])))
     if (quote !== "'" && escape && i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++
     else if (ch === quote) quote = ''
     else if (!quote && (ch === "'" || ch === '"')) quote = ch
   }
   return i
-}
-
-function homeEnd(text: string, start: number) {
-  let end = argumentEnd(text, start)
-  while (text[end - 1] !== '"' && text[end - 1] !== "'") {
-    homeContinuation.lastIndex = end
-    if (!homeContinuation.test(text)) break
-    end = argumentEnd(text, homeContinuation.lastIndex)
-  }
-  return end
 }
 
 export function createScrubber(options?: ScrubOptions) {
@@ -104,7 +89,6 @@ export function createScrubber(options?: ScrubOptions) {
     // Match against the same normalized line. Replacing a phone number inside
     // a key first could leave the key's suffix exposed (or corrupt the marker).
     const ranges: { start: number; end: number }[] = []
-    let coveredHomeEnd = 0
     for (const pattern of checks) {
       let match
       while ((match = pattern.exec(text))) {
@@ -118,10 +102,14 @@ export function createScrubber(options?: ScrubOptions) {
           const value = match[1] ?? match[2] ?? match[3]
           sshPort.lastIndex = match.index
           if (sshPort.test(text) && sshCommand.test(text.slice(0, match.index))) continue
-          const end = argumentEnd(text, match.index)
-          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex) continue
+          const end = passwordEnd(text, match.index)
+          mysqlPassword.lastIndex = match.index
+          if (value.length < 4 && !/^\d/.test(value) && end <= pattern.lastIndex && !mysqlPassword.test(text)) continue
           if (/^-print0?$/.test(match[0]) && findCommand.test(text.slice(0, match.index))) continue
-          ranges.push({ start: match.index, end: Math.max(end, pattern.lastIndex) })
+          // An escaped space can make another -p look like a new flag inside
+          // this same argument. Skip the covered suffix to avoid rescanning it.
+          pattern.lastIndex = Math.max(end, pattern.lastIndex)
+          ranges.push({ start: match.index, end: pattern.lastIndex })
           continue
         }
         if (pattern === credentialFlag && match[1]) {
@@ -134,27 +122,6 @@ export function createScrubber(options?: ScrubOptions) {
           if (passStatus.test(line) && /(?:^|[\r\n])[ \t]*$/.test(text.slice(0, match.index))) continue
           // The apparent status word may precede the actual secret.
           ranges.push({ start: match.index + match[1].length, end: match.index + line.length })
-          continue
-        }
-        if (pattern === homePath) {
-          const quote = text[match.index - 1]
-          const quoted = quote === '"' || quote === "'"
-          const start = quoted ? match.index - 1 : match.index
-          const nameEnd = homePath.lastIndex
-          // Keep looking for nested multiword usernames, but scan each
-          // already-covered suffix just once, even in a long PATH list.
-          if (start >= coveredHomeEnd || (!quoted && nameEnd >= coveredHomeEnd)) {
-            const end = quoted ? homeEnd(text, start)
-              : /[\\/]/.test(text[nameEnd]) ? homeEnd(text, nameEnd) : nameEnd
-            coveredHomeEnd = Math.max(coveredHomeEnd, end)
-            ranges.push({ start, end })
-          }
-          // Resume independently of the range, including after a bare home.
-          const close = quoted ? match[0].indexOf(quote) : -1
-          const list = /[:;](?:[a-z]:)?$/i.exec(match[0])
-          if (close >= 0) homePath.lastIndex = match.index + close + 1
-          else if (list) homePath.lastIndex = match.index + list.index + 1
-          else if (/[\\/]/.test(text[nameEnd])) homePath.lastIndex++
           continue
         }
         const start = match.index + (pattern === assignment ? match[1].length : 0)
