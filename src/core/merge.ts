@@ -185,8 +185,11 @@ function normalizeCache(file: StatsInput, notes: Set<string>): StatsInput {
     day.sessions = day.sessions.filter(id => id !== key)
     const models = Object.keys(day.usageBySource?.['claude-code']?.unlinkedByModel ?? {})
     // A previous merge can mix unlabelled transcript usage into this pool.
-    // Even a tools-only cache creates the reserved key.
-    if (models.length && day.sessions.some(id => file.raw.sessions[id]?.source === 'claude-code')) {
+    // History prompts also create sessions, even outside the transcript range.
+    const coverage = raw.coverage['claude-code']
+    const historyOnly = coverage && coverage.from <= date && date <= coverage.to &&
+      (!coverage.transcriptFrom || date < coverage.transcriptFrom || date > (coverage.transcriptTo ?? coverage.to))
+    if (models.length && !historyOnly && day.sessions.some(id => file.raw.sessions[id]?.source === 'claude-code')) {
       notes.add(cacheNote)
       continue
     }

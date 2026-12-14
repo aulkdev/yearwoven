@@ -1276,13 +1276,14 @@ function usageDelta(info, key2, totals) {
   if (input === void 0) {
     total.pendingCache = cached ?? prev?.pendingCache;
     total.cached = prev?.cached;
+    total.cacheLimit = Math.min(prev?.cacheLimit ?? gross, cached ?? gross);
   } else {
     const split = cached ?? (increase < 0 ? void 0 : prev?.pendingCache ?? prev?.cached);
     if (split !== void 0) total.cached = Math.min(gross, split);
   }
   totals.set(key2, total);
   if (increase < 0 || produced < 0 || !increase && !produced) return;
-  const priorCacheLimit = prev?.cached ?? prev?.gross ?? 0;
+  const priorCacheLimit = prev?.cached ?? prev?.cacheLimit ?? prev?.gross ?? 0;
   const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit));
   return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 };
 }
@@ -2720,7 +2721,9 @@ function normalizeCache(file, notes) {
     delete raw.sessions[key2];
     day.sessions = day.sessions.filter((id) => id !== key2);
     const models = Object.keys(day.usageBySource?.["claude-code"]?.unlinkedByModel ?? {});
-    if (models.length && day.sessions.some((id) => file.raw.sessions[id]?.source === "claude-code")) {
+    const coverage2 = raw.coverage["claude-code"];
+    const historyOnly = coverage2 && coverage2.from <= date4 && date4 <= coverage2.to && (!coverage2.transcriptFrom || date4 < coverage2.transcriptFrom || date4 > (coverage2.transcriptTo ?? coverage2.to));
+    if (models.length && !historyOnly && day.sessions.some((id) => file.raw.sessions[id]?.source === "claude-code")) {
       notes.add(cacheNote);
       continue;
     }

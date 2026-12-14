@@ -94,7 +94,7 @@ function userText(payload: Row): string | undefined {
 
 const injected = /^(?:<(?:environment_context|user_instructions|subagent_notification|turn_aborted|skill)\b|# AGENTS\.md instructions\b|Another language model started to solve this problem\b)/i
 
-type Baseline = { gross: number; output: number; cached?: number; pendingCache?: number }
+type Baseline = { gross: number; output: number; cached?: number; pendingCache?: number; cacheLimit?: number }
 
 function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): Tokens | undefined {
   if (!isRow(info) || !isRow(info.total_token_usage)) return
@@ -112,6 +112,8 @@ function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): 
     // Defer a cache-only reading until its gross input is known.
     total.pendingCache = cached ?? prev?.pendingCache
     total.cached = prev?.cached
+    // Each cumulative reading bounds how much of the previous gross was cached.
+    total.cacheLimit = Math.min(prev?.cacheLimit ?? gross, cached ?? gross)
   } else {
     // A gross reset invalidates both the old split and any pending reading.
     const split = cached ?? (increase < 0 ? undefined : prev?.pendingCache ?? prev?.cached)
@@ -121,7 +123,7 @@ function usageDelta(info: unknown, key: string, totals: Map<string, Baseline>): 
   if (increase < 0 || produced < 0 || (!increase && !produced)) return
   // A late split can describe input already counted. Charge only new input,
   // and only the provable cached portion when the previous split was unknown.
-  const priorCacheLimit = prev?.cached ?? prev?.gross ?? 0
+  const priorCacheLimit = prev?.cached ?? prev?.cacheLimit ?? prev?.gross ?? 0
   const cacheRead = Math.min(increase, Math.max(0, (total.cached ?? 0) - priorCacheLimit))
   return { input: increase - cacheRead, cacheRead, output: produced, cacheWrite: 0 }
 }

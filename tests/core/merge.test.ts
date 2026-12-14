@@ -803,6 +803,31 @@ test('a shorter recording cannot break a three-way dial tie in any order', () =>
   }
 })
 
+test.each([
+  { from: '2026-05-02', to: '2026-05-02' },
+  { from: '2026-05-02', to: '2026-05-03', transcriptFrom: '2026-05-03' },
+  { from: '2026-05-01', to: '2026-05-02', transcriptFrom: '2026-05-01', transcriptTo: '2026-05-01' },
+])('legacy cache and a history prompt dedupe outside transcript coverage %j', coverage => {
+  const date = '2026-05-02'
+  function saved(dailyTotal: boolean) {
+    const b = builder()
+    const source = 'claude-code'
+    b.setCoverage(source, coverage)
+    b.add({ source, sessionKey: 's', kind: 'prompt', ts: Date.UTC(2026, 4, 2, 13), project: 'pear', historyOnly: true })
+    b.add({ source, sessionKey: 'cache:' + date, kind: 'assistant', ts: Date.UTC(2026, 4, 2, 12), dailyTotal,
+      model: 'm', tokens: { input: 45, output: 0, cacheRead: 0, cacheWrite: 0 } })
+    return { raw: b.result(), machine: dailyTotal ? 'current' : 'legacy' }
+  }
+  const old = saved(false), current = saved(true)
+  for (const files of [[old], [old, current], [current, old]]) {
+    const raw = mergeStatsFiles(files)
+    expect.soft(raw.days[date]).toMatchObject({ prompts: 1, assistant: 0, tokens: { input: 45 } })
+    expect.soft(raw.models.m.messages).toBe(0)
+    expect.soft(raw.warnings).toEqual([])
+    expect.soft(raw.overlap).toBeFalsy()
+  }
+})
+
 test('legacy cached tools alongside a real Claude session preserve unlinked messages', () => {
   const date = '2026-05-02'
   function saved(dailyTotal: boolean, cachedModel = false) {
