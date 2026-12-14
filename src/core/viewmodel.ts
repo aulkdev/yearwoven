@@ -68,6 +68,7 @@ function times(year: number, stats: Stats): Group[] {
 }
 
 interface Hosting {
+  noCost: boolean
   privateTerms: string[]
   onWording?: () => void
 }
@@ -82,7 +83,10 @@ export function buildViewModel(y: Yearbook, o: ViewOptions, hosting?: Hosting): 
     }
   }
   const ctx = guardContext(s, e, hidden)
-  if (hosting) ctx.extraTerms.push(...hosting.privateTerms)
+  if (hosting) {
+    ctx.extraTerms.push(...hosting.privateTerms)
+    ctx.noCost = hosting.noCost
+  }
   const visible = (text: string) => !mentions(text, hidden)
   const safe = (text: string) => reveal ? visible(text) : guardPublic(text, ctx).ok
   const coverage = { ...s.coverage, ...meta.coverage }
@@ -366,8 +370,17 @@ function hasActivity({ stats }: Yearbook) {
 }
 
 function identityParts(identity: string) {
-  const parts = identity.includes('@') ? [identity.split('@')[0]] : identity.split(/[^\p{L}\p{N}]+/u)
+  const parts = identity.includes('@') ? [identity.split('@')[0]] : identity.normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u)
   return parts.filter(part => [...part].length >= 4 && !commonWord(part))
+}
+
+// The guard compacts separators, but month names and date order still vary.
+function pricingDates(asOf: string) {
+  if (!asOf) return []
+  const [year, month, day] = asOf.split('-')
+  const long = new Date(asOf).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+  const months = [month, String(+month), copy.months[+month - 1], long]
+  return [asOf, ...months.flatMap(m => [day, String(+day)].flatMap(d => [m + d + year, d + m + year]))]
 }
 
 function hostingTerms(stats: Stats, identities: string[], noCost: boolean) {
@@ -375,8 +388,7 @@ function hostingTerms(stats: Stats, identities: string[], noCost: boolean) {
   return [...new Set([
     ...identities, ...identities.flatMap(identityParts),
     ...stats.models.map(m => m.name), ...Object.keys(byModel), ...unpriced,
-    // Interpolation can put a dollar sign before an otherwise safe statistic.
-    ...(noCost ? ['$', 'USD', 'dollar', asOf] : []),
+    ...(noCost ? pricingDates(asOf) : []),
   ])]
 }
 
@@ -385,7 +397,7 @@ export function hasPublicWording(book: Yearbook, noCost = false) {
   if (!book.enrichment || !hasActivity(book)) return false
   let found = false
   buildViewModel(book, hostedOptions, {
-    privateTerms: hostingTerms(book.stats, [], noCost),
+    noCost, privateTerms: hostingTerms(book.stats, [], noCost),
     onWording: () => { found = true },
   })
   return found
@@ -399,7 +411,7 @@ export function publicPayload(book: Yearbook, identities: string[], noCost = fal
   const { input, output, cacheRead, cacheWrite } = stats.tokens
   const { usd, asOf } = stats.cost
   const privateTerms = hostingTerms(stats, identities, noCost)
-  const models = (showCost: boolean) => buildViewModel(book, { ...hostedOptions, showCost }, { privateTerms })
+  const models = (showCost: boolean) => buildViewModel(book, { ...hostedOptions, showCost }, { noCost, privateTerms })
   const cost = !noCost && usd > 0
   const scenes = models(cost)
   const rankedModels = scenes.some(vm => vm.id === 'topModels')

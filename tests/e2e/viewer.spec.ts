@@ -570,8 +570,19 @@ test('hosted page stays Public through URL, keyboard, cost changes and image exp
 
 test('hosted --no-cost has no switch or dollar amounts on any card', async ({ page }) => {
   const out = test.info().outputPath('site')
-  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--no-cost',
-    '--yearbook', 'fixtures/yearbook.synthetic.json', '--out', out])
+  const path = test.info().outputPath('book.json')
+  const book: Yearbook = JSON.parse(await readFile('fixtures/yearbook.synthetic.json', 'utf8'))
+  Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17' })
+  book.enrichment!.title = { text: 'Spent USD{prompts}', why: { public: 'Spent {sessions}USD', reveal: 'test' } }
+  book.enrichment!.topics = [
+    { category: 'API spend USD987654.321', label: 'Seashell', match: [], count: 2 },
+    { category: 'Rates as of March 17, 2098', label: 'Pebble', match: [], count: 1 },
+  ]
+  await writeFile(path, JSON.stringify(book))
+  execFileSync(process.execPath, ['dist/cli.mjs', 'build', '--public', '--no-cost', '--yearbook', path, '--out', out])
+  const html = await readFile(out + '/index.html', 'utf8')
+  for (const term of ['USD1,668', '1,084USD', 'USD987654.321', 'March 17, 2098'])
+    expect.soft(html.includes(term), term).toBe(false)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await recordDrawnText(page)
   await page.goto(pathToFileURL(out + '/index.html').href)
@@ -585,5 +596,6 @@ test('hosted --no-cost has no switch or dollar amounts on any card', async ({ pa
   }
   const drawn = await page.evaluate(() => window.drawn.join('\n'))
   expect(drawn).toContain('Tokens')
-  expect(drawn).not.toMatch(/\$|API list prices/)
+  expect(drawn).not.toMatch(/\$|API list prices|USD|2098/)
+  expect(drawn).toContain('Other interests')
 })

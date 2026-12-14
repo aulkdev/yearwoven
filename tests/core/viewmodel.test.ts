@@ -429,6 +429,9 @@ test('public projection keeps the guarded Public cards with either cost setting,
 })
 
 test.each([
+  ['Zylo', '今年はZyloを作った'],
+  ['Zylo', '今年はＺｙｌｏを作った'],
+  ['Blue & Bird', 'Blue &amp;amp; Bird'],
   ['青空帳簿', '今年は青空帳簿を作った'],
   ['Blue & Bird', 'Blue &amp; Bird'],
   ['Blue & Bird', 'Blue &AMP; Bird'],
@@ -482,4 +485,41 @@ test.each(['byModel', 'unpriced'] as const)('hosted wording rejects IDs found on
   expect(payload.scenes.find(vm => vm.id === 'title')!.texts).toMatchObject({
     title: fallbackTitle(book.stats), why: copy.why(book.stats),
   })
+})
+
+test.each([
+  'Spent USD{prompts}', 'Spent {sessions}USD', 'Spent U.S.D. {prompts}', 'Spent {sessions} U.S.D.',
+  'Spent EUR {sessions}', 'Spent {sessions}EUR', 'Spent €{sessions}', 'Spent {sessions} €',
+  'Spent ${prompts}', 'Spent {prompts}$', 'Spent {sessions} dollars',
+])('hosted --no-cost checks prices after interpolation in %s', text => {
+  const book = fixture('synthetic')
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  const title = (noCost: boolean) => publicPayload(book, [], noCost).scenes.find(vm => vm.id === 'title')!.texts.title
+  expect(title(false)).toMatch(/^Spent .*\d/)
+  expect(title(true)).toBe(fallbackTitle(book.stats))
+})
+
+test.each([
+  'API spend USD987654.321', 'Rates as of March 17, 2098', '17 March 2098', '2098-03-17', '03/17/2098',
+  'Mar 17, 2098', '17.03.2098', '03-17-2098', 'USD: 42', '42.50 EUR', '42 &euro;',
+])('hosted --no-cost replaces pricing category %s', category => {
+  const book = fixture('synthetic')
+  Object.assign(book.stats.cost, { usd: 987654.321, asOf: '2098-03-17' })
+  book.enrichment!.topics = [{ category, label: 'Seashell', match: [], count: 2 }]
+  const topics = publicPayload(book, [], true).scenes.find(vm => vm.id === 'topTopics')!
+  expect(topics.data.rows).toEqual([{ label: copy.category, value: 2 }])
+})
+
+test.each(['Shell $HOME tricks', 'Doll art', 'USD notes'])('hosted --no-cost keeps unrelated title %s', text => {
+  const book = fixture('synthetic')
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  expect(publicPayload(book, [], true).scenes.find(vm => vm.id === 'title')!.texts.title).toBe(text)
+})
+
+test('NFC and decomposed short Git names stay below the four-character cutoff', () => {
+  const book = fixture('synthetic')
+  const text = 'Winter work with Zév'
+  book.enrichment!.title = { text, why: { public: 'A new chapter', reveal: 'test' } }
+  for (const name of ['Zév Moon', 'Ze\u0301v Moon'])
+    expect(publicPayload(book, [name]).scenes.find(vm => vm.id === 'title')!.texts.title).toBe(text)
 })

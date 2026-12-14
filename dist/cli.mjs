@@ -1007,13 +1007,14 @@ for (const [latin, variants] of Object.entries({
   for (const variant of variants) lookalikes.set(variant, latin);
 }
 function fold(text2) {
-  return text2.normalize("NFKC").toLowerCase().normalize("NFD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (ch) => lookalikes.get(ch) ?? ch);
-}
-function forms(text2) {
-  const words = text2.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  return { literal: text2.trim(), words: " " + words + " ", compact: words.replaceAll(" ", "") };
+  return text2.normalize("NFKC").toLowerCase().normalize("NFD").replace(/(?![\u3099\u309a])[\p{M}\p{Cf}]/gu, "").normalize("NFC").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (ch) => lookalikes.get(ch) ?? ch);
 }
 var cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+var cjkRun = new RegExp(cjk.source + "+", "gu");
+function forms(text2) {
+  const words = text2.replace(cjkRun, " $& ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return { literal: text2.trim(), words: " " + words + " ", compact: words.replaceAll(" ", "") };
+}
 function matchingTerm(value, terms, projects = false) {
   return terms.find((term) => {
     const needle = forms(fold(term));
@@ -1034,17 +1035,27 @@ var url = /\bwww\.|[\p{L}\d-]+\.(?:com|net|org|io|dev|ai|co|app|me|de|uk|fr|eu|u
 var sensitive = /diagnos|therapy|lawsuit|divorce|salary|debt|pregnan|medicat|client|employer/i;
 var key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|bearer\s+)[\w-]{6,}/i;
 var token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i;
-function guardPublic(text2, ctx, onMatch) {
-  const literal = check(text2, ctx, onMatch);
-  if (!literal.ok) return literal;
-  const decoded = decodeHTMLStrict(text2);
-  if (decoded === text2 && !ctx.projectLabels.some((label) => label.includes("&")) && !ctx.extraTerms.some((term) => term.includes("&")))
-    return literal;
-  return check(decoded, {
-    projectLabels: ctx.projectLabels.map((label) => decodeHTMLStrict(label)),
-    extraTerms: ctx.extraTerms.map((term) => decodeHTMLStrict(term))
-  }, onMatch);
+function entityForms(text2) {
+  const variants = [text2];
+  for (let i = 0; i < 3 && text2.includes("&"); i++) {
+    const decoded = decodeHTMLStrict(text2);
+    if (decoded === text2) break;
+    variants.push(decoded);
+    text2 = decoded;
+  }
+  return variants;
 }
+function guardPublic(text2, ctx, onMatch) {
+  if (ctx.projectLabels.some((label) => label.includes("&")) || ctx.extraTerms.some((term) => term.includes("&")))
+    ctx = { ...ctx, projectLabels: ctx.projectLabels.flatMap(entityForms), extraTerms: ctx.extraTerms.flatMap(entityForms) };
+  for (const variant of entityForms(text2)) {
+    const result = check(variant, ctx, onMatch);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
+}
+var currency = new RegExp("[$\u20AC]|(?<!\\p{L})(?:u\\.?s\\.?d|e\\.?u\\.?r|dollars?|euros?)(?!\\p{L})", "u");
+var pricePattern = new RegExp(String.raw`(?:${currency.source})[^\p{L}\p{N}$€]*\p{Nd}|\p{Nd}[^\p{L}\p{N}$€]*(?:${currency.source})`, "u");
 function check(text2, ctx, onMatch) {
   const value = fold(text2);
   const normalized = forms(value);
@@ -1056,6 +1067,7 @@ function check(text2, ctx, onMatch) {
   if (project) return reject("project", project);
   const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0];
   if (topic) return reject("topic", topic);
+  if (ctx.noCost && pricePattern.test(value)) return reject("price", "[redacted]");
   if (value.includes("@")) return reject("email", "@");
   if (key.test(value) || token.test(value)) return reject("key", "[redacted]");
   const link = value.match(url);
@@ -1922,7 +1934,10 @@ function buildViewModel(y, o, hosting) {
     }
   }
   const ctx = guardContext(s, e, hidden);
-  if (hosting) ctx.extraTerms.push(...hosting.privateTerms);
+  if (hosting) {
+    ctx.extraTerms.push(...hosting.privateTerms);
+    ctx.noCost = hosting.noCost;
+  }
   const visible = (text2) => !mentions(text2, hidden);
   const safe = (text2) => reveal ? visible(text2) : guardPublic(text2, ctx).ok;
   const coverage2 = { ...s.coverage, ...meta.coverage };
@@ -2199,8 +2214,15 @@ function hasActivity({ stats: stats2 }) {
   return stats2.sessions || stats2.prompts || stats2.commits.count;
 }
 function identityParts(identity) {
-  const parts = identity.includes("@") ? [identity.split("@")[0]] : identity.split(/[^\p{L}\p{N}]+/u);
+  const parts = identity.includes("@") ? [identity.split("@")[0]] : identity.normalize("NFC").split(/[^\p{L}\p{M}\p{N}]+/u);
   return parts.filter((part) => [...part].length >= 4 && !commonWord(part));
+}
+function pricingDates(asOf) {
+  if (!asOf) return [];
+  const [year, month, day] = asOf.split("-");
+  const long = new Date(asOf).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+  const months = [month, String(+month), copy.months[+month - 1], long];
+  return [asOf, ...months.flatMap((m) => [day, String(+day)].flatMap((d) => [m + d + year, d + m + year]))];
 }
 function hostingTerms(stats2, identities2, noCost) {
   const { byModel, unpriced, asOf } = stats2.cost;
@@ -2210,14 +2232,14 @@ function hostingTerms(stats2, identities2, noCost) {
     ...stats2.models.map((m) => m.name),
     ...Object.keys(byModel),
     ...unpriced,
-    // Interpolation can put a dollar sign before an otherwise safe statistic.
-    ...noCost ? ["$", "USD", "dollar", asOf] : []
+    ...noCost ? pricingDates(asOf) : []
   ])];
 }
 function hasPublicWording(book, noCost = false) {
   if (!book.enrichment || !hasActivity(book)) return false;
   let found = false;
   buildViewModel(book, hostedOptions, {
+    noCost,
     privateTerms: hostingTerms(book.stats, [], noCost),
     onWording: () => {
       found = true;
@@ -2232,7 +2254,7 @@ function publicPayload(book, identities2, noCost = false) {
   const { input, output, cacheRead, cacheWrite } = stats2.tokens;
   const { usd, asOf } = stats2.cost;
   const privateTerms = hostingTerms(stats2, identities2, noCost);
-  const models = (showCost) => buildViewModel(book, { ...hostedOptions, showCost }, { privateTerms });
+  const models = (showCost) => buildViewModel(book, { ...hostedOptions, showCost }, { noCost, privateTerms });
   const cost = !noCost && usd > 0;
   const scenes = models(cost);
   const rankedModels = scenes.some((vm) => vm.id === "topModels");

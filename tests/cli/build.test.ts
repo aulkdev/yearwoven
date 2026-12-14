@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest'
 import { defaultYear } from '../../src/cli/args.js'
 import { build as buildStory } from '../../src/cli/build.js'
 import { isLoopback, serve } from '../../src/cli/serve.js'
-import { copy } from '../../src/core/copy.js'
+import { copy, fallbackTitle } from '../../src/core/copy.js'
 import { StatsBuilder } from '../../src/core/stats-builder.js'
 import { createStatsFile, writeStatsFile } from '../../src/core/stats-file.js'
 import { buildViewModel } from '../../src/core/viewmodel.js'
@@ -478,7 +478,7 @@ async function syntheticBook(): Promise<Yearbook> {
 }
 
 test('hosted wording filters Git name parts and email handle but keeps ordinary prose', async () => {
-  await writeFile(join(home, '.gitconfig'), '[user]\nname = Lunafirth Vesper\nemail = vesperfog@example.com\n')
+  await writeFile(join(home, '.gitconfig'), '[user]\nname = Lunafirth Moon\nemail = vesperfog@example.com\n')
   const book = await syntheticBook()
   const e = book.enrichment!
   e.eras[0].label.public = 'Lunafirth built this'
@@ -496,6 +496,21 @@ test('hosted wording filters Git name parts and email handle but keeps ordinary 
   await writeFile(join(home, 'identity.json'), JSON.stringify(book))
   expect(cli('--public', '--yearbook', 'identity.json', '--out', 'identity').status).toBe(0)
   expect(JSON.stringify(await injected('identity'))).toContain(e.title.text)
+})
+
+test.each(['Lúmina', 'Lu\u0301mina', 'Lu\u030dmina'])('hosted wording filters Git name part %s', async name => {
+  await writeFile(join(home, '.gitconfig'), '[user]\nname = ' + name + ' Moon\nemail = work@example.com\n')
+  const book = await syntheticBook()
+  const e = book.enrichment!
+  e.title = { text: name.normalize('NFC') + ' built this',
+    why: { public: name.normalize('NFD') + ' built this', reveal: 'test' } }
+  await writeFile(join(home, 'identity.json'), JSON.stringify(book))
+  const result = cli('--public', '--yearbook', 'identity.json', '--out', 'identity')
+  expect(result.status, result.stderr).toBe(0)
+  const json = JSON.stringify(await injected('identity'))
+  expect.soft(json.includes(fallbackTitle(book.stats))).toBe(true)
+  expect.soft(json.includes(copy.why(book.stats))).toBe(true)
+  expect(json.includes('built this')).toBe(false)
 })
 
 test('hosted build needs Git only for renderable Public wording', async () => {

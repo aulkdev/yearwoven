@@ -10,7 +10,7 @@ export const sensitiveWords = [
   'money', 'loan', 'loans', 'tax', 'taxes',
 ]
 
-export interface GuardContext { projectLabels: string[]; extraTerms: string[] }
+export interface GuardContext { projectLabels: string[]; extraTerms: string[]; noCost?: boolean }
 
 export function guardContext(s: Stats, e: Enrichment | undefined, hidden: string[]): GuardContext {
   return {
@@ -31,16 +31,18 @@ for (const [latin, variants] of Object.entries({
 
 function fold(text: string) {
   return text.normalize('NFKC').toLowerCase().normalize('NFD')
-    .replace(/[\p{M}\p{Cf}]/gu, '')
+    // Retain kana voicing and recompose Hangul before substring matching.
+    .replace(/(?![\u3099\u309a])[\p{M}\p{Cf}]/gu, '').normalize('NFC')
     .replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, ch => lookalikes.get(ch) ?? ch)
 }
 
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const cjkRun = new RegExp(cjk.source + '+', 'gu')
+
 function forms(text: string) {
-  const words = text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const words = text.replace(cjkRun, ' $& ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   return { literal: text.trim(), words: ' ' + words + ' ', compact: words.replaceAll(' ', '') }
 }
-
-const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 
 function matchingTerm(value: ReturnType<typeof forms>, terms: string[], projects = false) {
   return terms.find(term => {
@@ -71,18 +73,30 @@ const sensitive = /diagnos|therapy|lawsuit|divorce|salary|debt|pregnan|medicat|c
 const key = /(?:\bsk[-_]|pk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|bearer\s+)[\w-]{6,}/i
 const token = /[\w-]{32,}|[a-f\d]{24,}|(?:api[_ -]?key|token|password|secret)\s*[:=]|-----BEGIN .*PRIVATE KEY/i
 
-export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: string) => void): { ok: true } | { ok: false; reason: string } {
-  // Keep the literal check too. An entity name can itself be a private label.
-  const literal = check(text, ctx, onMatch)
-  if (!literal.ok) return literal
-  const decoded = decodeHTMLStrict(text)
-  if (decoded === text && !ctx.projectLabels.some(label => label.includes('&')) && !ctx.extraTerms.some(term => term.includes('&')))
-    return literal
-  return check(decoded, {
-    projectLabels: ctx.projectLabels.map(label => decodeHTMLStrict(label)),
-    extraTerms: ctx.extraTerms.map(term => decodeHTMLStrict(term)),
-  }, onMatch)
+function entityForms(text: string) {
+  const variants = [text]
+  for (let i = 0; i < 3 && text.includes('&'); i++) {
+    const decoded = decodeHTMLStrict(text)
+    if (decoded === text) break
+    variants.push(decoded)
+    text = decoded
+  }
+  return variants
 }
+
+export function guardPublic(text: string, ctx: GuardContext, onMatch?: (term: string) => void): { ok: true } | { ok: false; reason: string } {
+  // Compare every layer, since a literal entity name can itself be private.
+  if (ctx.projectLabels.some(label => label.includes('&')) || ctx.extraTerms.some(term => term.includes('&')))
+    ctx = { ...ctx, projectLabels: ctx.projectLabels.flatMap(entityForms), extraTerms: ctx.extraTerms.flatMap(entityForms) }
+  for (const variant of entityForms(text)) {
+    const result = check(variant, ctx, onMatch)
+    if (!result.ok) return result
+  }
+  return { ok: true }
+}
+
+const currency = /[$€]|(?<!\p{L})(?:u\.?s\.?d|e\.?u\.?r|dollars?|euros?)(?!\p{L})/u
+const pricePattern = new RegExp(String.raw`(?:${currency.source})[^\p{L}\p{N}$€]*\p{Nd}|\p{Nd}[^\p{L}\p{N}$€]*(?:${currency.source})`, 'u')
 
 function check(text: string, ctx: GuardContext, onMatch?: (term: string) => void) {
   const value = fold(text)
@@ -96,6 +110,7 @@ function check(text: string, ctx: GuardContext, onMatch?: (term: string) => void
   if (project) return reject('project', project)
   const topic = matchingTerm(normalized, ctx.extraTerms) ?? matchingWord(value, sensitiveWords) ?? value.match(sensitive)?.[0]
   if (topic) return reject('topic', topic)
+  if (ctx.noCost && pricePattern.test(value)) return reject('price', '[redacted]')
   if (value.includes('@')) return reject('email', '@')
   if (key.test(value) || token.test(value)) return reject('key', '[redacted]')
   const link = value.match(url)
