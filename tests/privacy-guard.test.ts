@@ -67,6 +67,8 @@ function createRepo() {
   const cwd = mkdtempSync(join(tmpdir(), 'guard-'))
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }))
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+  env.GIT_CONFIG_GLOBAL = join(cwd, 'gitconfig')
+  env.GIT_CONFIG_NOSYSTEM = '1'
   const git = (...args: string[]) => execFileSync('git', args, { cwd, env })
   git('init', '-q')
   const check = () => spawnSync(process.execPath, [resolve('scripts/check-private.mjs')], {
@@ -173,8 +175,14 @@ it('checks checkout privacy before the CI build', () => {
   expect(scan).toBeLessThan(unitSteps.indexOf('pnpm build'))
 })
 
-it('rejects changed and untracked dist files in CI without printing contents or names', () => {
+it.each([
+  ['default settings', ''],
+  ['required signing', '[gpg]\nformat = ssh\n[commit]\ngpgSign = true\n'],
+  ['hidden untracked files', '[status]\nshowUntrackedFiles = no\n'],
+])('rejects changed and untracked dist files in CI without printing contents or names (%s)', (_, config) => {
   const { cwd, env, git, commit } = createRepo()
+  env.HOME = cwd
+  writeFileSync(join(cwd, '.gitconfig'), config)
   const step = unitSteps[unitSteps.indexOf('pnpm build') + 1].replace(/^\|/, '')
   const run = () => spawnSync('bash', ['-e', '-c', step], { cwd, env, encoding: 'utf8' })
   mkdirSync(join(cwd, 'dist'))
