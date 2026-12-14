@@ -1676,11 +1676,24 @@ function validTrace({ start, activity: activity2, elapsedMinutes }) {
   }
   return (activity2 === void 0 || Array.isArray(activity2) && activity2.length <= maxSlots && activity2.every((n) => Number.isSafeInteger(n) && n >= 0)) && (elapsedMinutes === void 0 || typeof elapsedMinutes === "number" && Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0);
 }
+var gapMinutes = 6 * 60;
+function stretchFromHistory(session) {
+  return !!(session.historyOnly || session.stretchHistoryOnly);
+}
+function transcriptMinutes(session) {
+  if (!session.prompts || session.historyOnly) return void 0;
+  return session.transcriptMinutes ?? (session.stretchHistoryOnly ? void 0 : session.minutes);
+}
+function stretchMinutes(session) {
+  const span = session.elapsedMinutes ?? (session.start ? session.minutes : (session.last - session.first) / 6e4);
+  if (session.stretchPrompts === void 0 && span > gapMinutes && span - session.minutes > gapMinutes) return void 0;
+  return span;
+}
 function longestStretch(times, prompts) {
   let best = { start: times[0], elapsed: 0, count: 0 };
   let first = 0, nextPrompt = 0;
   for (let i = 0; i < times.length; i++) {
-    if (i + 1 < times.length && times[i + 1] - times[i] <= 6 * 36e5) continue;
+    if (i + 1 < times.length && times[i + 1] - times[i] <= gapMinutes * 6e4) continue;
     const start = times[first], elapsed = times[i] - start;
     const before = nextPrompt;
     while (nextPrompt < prompts.length && prompts[nextPrompt] <= times[i]) nextPrompt++;
@@ -2009,18 +2022,22 @@ function growth(raw, dates) {
   const span = dates.filter((d) => d >= since && d <= until);
   const clock = localClock(raw.timeZone);
   function window(days) {
-    let count4 = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0;
-    if (!comparable || span.length < 2 * growthDays) return { count: count4, minutes, prompts, tools, interrupts };
+    let count4 = 0, measured = 0, minutes = 0, prompts = 0, tools = 0, interrupts = 0;
+    if (!comparable || span.length < 2 * growthDays) return { count: count4, measured, minutes, prompts, tools, interrupts };
     for (const s of Object.values(raw.sessions)) {
       if (!s.prompts || s.historyOnly || !raw.coverage[s.source]?.transcriptFrom) continue;
       if (clock(s.first).date < days[0] || clock(s.last).date > days[days.length - 1]) continue;
       count4++;
-      minutes += s.minutes;
+      const active = transcriptMinutes(s);
+      if (active !== void 0) {
+        measured++;
+        minutes += active;
+      }
       prompts += s.prompts;
       tools += s.tools;
       interrupts += s.interrupts ?? 0;
     }
-    return { count: count4, minutes, prompts, tools, interrupts };
+    return { count: count4, measured, minutes, prompts, tools, interrupts };
   }
   const early = window(span.slice(0, growthDays));
   const late = window(span.slice(-growthDays));
@@ -2029,7 +2046,7 @@ function growth(raw, dates) {
     return { early: early[metric] / early[denominator], late: late[metric] / late[denominator] };
   }
   return {
-    sessionMinutes: compare2("minutes", "count"),
+    sessionMinutes: compare2("minutes", "measured"),
     autonomy: compare2("tools", "prompts"),
     interruptsPerSession: compare2("interrupts", "count")
   };
@@ -2076,14 +2093,16 @@ function activity(raw) {
   }
   let longestSession;
   for (const session of Object.values(raw.sessions)) {
-    const { source: source5, project, start: start2, activity: activity2, historyOnly } = session;
+    const { source: source5, project, start: start2, activity: activity2 } = session;
     if (session.prompts === 0) {
       bySource2[source5].agentRuns++;
       continue;
     }
     bySource2[source5].sessions++;
-    const minutes = session.elapsedMinutes ?? (start2 ? session.minutes : (session.last - session.first) / 6e4);
-    const prompts2 = session.stretchPrompts ?? session.prompts;
+    const minutes = stretchMinutes(session);
+    if (minutes === void 0) continue;
+    const historyOnly = stretchFromHistory(session);
+    const prompts2 = session.stretchPrompts ?? session.legacyPrompts ?? session.prompts;
     const winsTie = longestSession && minutes === longestSession.minutes && (!!longestSession.lowerBound !== !!historyOnly ? !historyOnly : prompts2 > longestSession.prompts);
     if (!longestSession || minutes > longestSession.minutes || winsTie)
       longestSession = { minutes, prompts: prompts2, project, start: start2, activity: activity2, ...historyOnly && { lowerBound: true } };
@@ -2170,7 +2189,7 @@ function validPool({ promptsByProject, unlinkedByModel }, projects) {
 function hasAggregates(raw) {
   if (!isRecord(raw) || !isRecord(raw.projects)) return false;
   const projects = raw.projects;
-  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
+  return Number.isInteger(raw.year) && typeof raw.timeZone === "string" && Array.isArray(raw.hours) && raw.hours.length === 24 && Array.isArray(raw.warnings) && isRecord(raw.models) && isRecord(raw.tokensBySource) && Object.keys(raw.tokensBySource).every(source3) && isRecord(raw.tools) && isRecord(raw.phrases) && isRecord(raw.coverage) && Object.keys(raw.coverage).every(source3) && isRecord(raw.days) && Object.values(raw.days).every((day) => isRecord(day) && dailyUsage2(day, projects) && typeof day.midnightPrompt === "boolean" && typeof day.slots === "string" && /^[0-9a-f]{24}$/i.test(day.slots)) && isRecord(raw.sessions) && Object.values(raw.sessions).every((s) => isRecord(s) && source3(s.source) && (s.historyOnly === void 0 || typeof s.historyOnly === "boolean") && (s.stretchHistoryOnly === void 0 || typeof s.stretchHistoryOnly === "boolean") && (s.transcriptMinutes === void 0 || typeof s.transcriptMinutes === "number" && Number.isFinite(s.transcriptMinutes) && s.transcriptMinutes >= 0) && (s.legacyPrompts === void 0 || count3(s.legacyPrompts) && count3(s.prompts) && s.legacyPrompts <= s.prompts) && (s.stretchPrompts === void 0 || count3(s.stretchPrompts) && count3(s.prompts) && s.stretchPrompts <= s.prompts) && typeof s.minutes === "number" && validTrace(s));
 }
 function parseStatsFile(file) {
   if (!file || typeof file !== "object" || !("kind" in file) || file.kind !== "yearwoven.stats")
@@ -2474,19 +2493,27 @@ function mergeUsage(a, b) {
 function mergeSession(a, b) {
   const project = [a.project, b.project].sort()[0];
   const recorded = (s) => s.stretchPrompts ?? s.activity?.reduce((sum, n) => sum + n, 0) ?? -1;
-  const [trace] = [a, b].sort((x, y) => Number(!!x.historyOnly) - Number(!!y.historyOnly) || (y.elapsedMinutes ?? y.minutes) - (x.elapsedMinutes ?? x.minutes) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)));
+  const [trace] = [a, b].sort((x, y) => {
+    const left = stretchMinutes(x), right = stretchMinutes(y);
+    return Number(y.prompts > 0) - Number(x.prompts > 0) || Number(left === void 0) - Number(right === void 0) || Number(stretchFromHistory(x)) - Number(stretchFromHistory(y)) || (right ?? -1) - (left ?? -1) || y.minutes - x.minutes || recorded(y) - recorded(x) || (x.start ?? "Z").localeCompare(y.start ?? "Z") || String(x.activity).localeCompare(String(y.activity)) || (y.legacyPrompts ?? y.prompts) - (x.legacyPrompts ?? x.prompts);
+  });
+  const historyOnly = a.historyOnly && b.historyOnly;
+  const totals = [a, b].map(transcriptMinutes).filter((n) => n !== void 0);
+  const elapsedMinutes = trace.elapsedMinutes ?? (trace.start ? void 0 : stretchMinutes(trace));
   return {
     source: a.source,
     first: Math.min(a.first, b.first),
     last: Math.max(a.last, b.last),
     prompts: Math.max(a.prompts, b.prompts),
     tools: Math.max(a.tools, b.tools),
-    ...a.historyOnly && b.historyOnly && { historyOnly: true },
+    ...historyOnly && { historyOnly: true },
+    ...!historyOnly && stretchFromHistory(trace) && { stretchHistoryOnly: true },
+    ...totals.length > 0 && { transcriptMinutes: Math.max(...totals) },
     ...(a.interrupts || b.interrupts) && { interrupts: Math.max(a.interrupts ?? 0, b.interrupts ?? 0) },
-    ...trace.stretchPrompts !== void 0 && { stretchPrompts: trace.stretchPrompts },
+    ...trace.stretchPrompts !== void 0 ? { stretchPrompts: trace.stretchPrompts } : { legacyPrompts: trace.legacyPrompts ?? trace.prompts },
     ...trace.start && { start: trace.start },
     ...trace.activity && { activity: [...trace.activity] },
-    ...trace.elapsedMinutes !== void 0 && { elapsedMinutes: trace.elapsedMinutes },
+    ...elapsedMinutes !== void 0 && { elapsedMinutes },
     minutes: trace.minutes,
     ...project !== void 0 && { project }
   };
@@ -2959,7 +2986,7 @@ async function* gitEvents(locations, emails, opts) {
     return;
   }
   if (partial) opts.onWarn("Line counts omitted for partial clones: " + partial);
-  if (oversized) opts.onWarn(oversized + " repos skipped: git output too large");
+  if (oversized) opts.onWarn(`${oversized} ${oversized === 1 ? "repo" : "repos"} skipped: git output too large`);
   if (skipped) opts.onWarn("Skipped Git locations: " + skipped);
 }
 
